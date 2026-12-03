@@ -95,13 +95,17 @@ final class ReaderViewController: NSViewController, ReaderPDFViewDelegate, NSPop
 
     override func loadView() {
         let root = NSView()
-        root.wantsLayer = true
-        root.layer?.backgroundColor = Theme.Color.readerBackground.cgColor
 
         pdfView.displayMode = .singlePageContinuous
         pdfView.displayDirection = .vertical
         pdfView.displaysPageBreaks = true
-        pdfView.backgroundColor = Theme.Color.readerBackground
+        // The pages sit on the window's background, the same as the toolbar
+        // above them, as in Preview. PDFKit's scroll view would still fill a
+        // clear background with white.
+        pdfView.backgroundColor = .clear
+        for case let scrollView as NSScrollView in pdfView.subviews {
+            scrollView.drawsBackground = false
+        }
         pdfView.minScaleFactor = Theme.Size.minZoom
         pdfView.maxScaleFactor = Theme.Size.maxZoom
         pdfView.autoScales = true

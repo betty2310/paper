@@ -32,18 +32,15 @@ final class ReaderOutlineViewController: NSViewController, NSOutlineViewDataSour
 
     private let outlineView = NSOutlineView()
     private let scrollView = NSScrollView()
-    private let emptyLabel = NSTextField(wrappingLabelWithString: "This PDF has no table of contents.")
     /// Every entry with a place in the document, in reading order.
     private var ordered: [Entry] = []
     private var suppressSelectionChange = false
 
-    @objc private func applyFonts() {
-        emptyLabel.font = Theme.Font.body
-    }
+    /// Whether the PDF has a table of contents. Without one, the sidebar
+    /// shows the pages instead.
+    var hasEntries: Bool { !group.children.isEmpty }
 
     override func loadView() {
-        let root = NSView()
-
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
         column.resizingMask = .autoresizingMask
         outlineView.addTableColumn(column)
@@ -62,27 +59,7 @@ final class ReaderOutlineViewController: NSViewController, NSOutlineViewDataSour
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
         scrollView.automaticallyAdjustsContentInsets = true
-
-        applyFonts()
-        NotificationCenter.default.addObserver(self, selector: #selector(applyFonts), name: Theme.Font.didChange, object: nil)
-        emptyLabel.textColor = Theme.Color.tertiaryText
-        emptyLabel.alignment = .center
-        emptyLabel.isHidden = true
-
-        for subview in [scrollView, emptyLabel] {
-            subview.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(subview)
-        }
-        NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: root.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            emptyLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: Theme.Size.padding),
-            emptyLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -Theme.Size.padding),
-            emptyLabel.centerYAnchor.constraint(equalTo: root.centerYAnchor),
-        ])
-        view = root
+        view = scrollView
     }
 
     /// Reads the document's outline. Top level entries start expanded, so
@@ -94,8 +71,6 @@ final class ReaderOutlineViewController: NSViewController, NSOutlineViewDataSour
         if let root = document.outlineRoot {
             group.children = entries(under: root, in: document, parent: group)
         }
-        emptyLabel.isHidden = !group.children.isEmpty
-        scrollView.isHidden = group.children.isEmpty
         suppressSelectionChange = true
         outlineView.reloadData()
         outlineView.expandItem(group)
@@ -229,7 +204,7 @@ private final class OutlineCellView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     @objc private func applyFonts() {
-        label.font = Theme.Font.sidebar
+        label.font = Theme.Font.outlineEntry
         page.font = Theme.Font.sidebarBadge
     }
 

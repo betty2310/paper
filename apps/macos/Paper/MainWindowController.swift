@@ -432,8 +432,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(openSelectedPaper(_:)):
             return activeReader == nil && store.selectedItemIds.count == 1
         case #selector(showSidebarView(_:)):
-            menuItem.state = activeReader != nil && menuItem.tag == ReaderSidebarViewController.mode.rawValue ? .on : .off
-            return activeReader != nil
+            guard let readerSidebar = activeReader?.sidebar else {
+                menuItem.state = .off
+                return false
+            }
+            menuItem.state = menuItem.tag == readerSidebar.shownMode.rawValue ? .on : .off
+            // A PDF without a table of contents has no Contents to show.
+            return menuItem.tag != ReaderSidebarViewController.Mode.contents.rawValue || readerSidebar.outline.hasEntries
         case #selector(zoomIn(_:)):
             return activeReader?.canZoomIn ?? false
         case #selector(zoomOut(_:)):

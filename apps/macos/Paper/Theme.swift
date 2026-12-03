@@ -120,14 +120,19 @@ enum Theme {
         /// A table of contents entry counts as on screen when it starts this
         /// far below the top of the view, in PDF points.
         static let outlinePositionSlop: CGFloat = 8
-        /// The sidebar's page strip: 88 px page images with the number under
-        /// each, and a 2 px accent outline just outside the current page.
-        static let thumbnailWidth: CGFloat = 88
-        static let thumbnailPadding: CGFloat = 12
-        static let thumbnailLabelHeight: CGFloat = 16
-        static let thumbnailOutlineWidth: CGFloat = 2
-        static let thumbnailOutlineGap: CGFloat = 2
-        static let thumbnailOutlineRadius: CGFloat = 4
+        /// The sidebar's page strip, measured from Preview's: each page fills
+        /// the sidebar's width less these insets, with its number under it,
+        /// and the current page sits on a rounded selection highlight.
+        static let thumbnailHighlightInset: CGFloat = 16
+        static let thumbnailHighlightRadius: CGFloat = 8
+        /// Between the highlight's edges and the page image.
+        static let thumbnailInset: CGFloat = 6
+        static let thumbnailTopInset: CGFloat = 8
+        static let thumbnailCornerRadius: CGFloat = 4
+        /// Room for the number under the page, inside the highlight.
+        static let thumbnailLabelHeight: CGFloat = 21
+        /// Between one page's highlight and the next.
+        static let thumbnailRowGap: CGFloat = 10
         /// The find field in the reader's controls, with the match count
         /// ("128 of 340") inside it.
         static let findFieldWidth: CGFloat = 240
@@ -222,10 +227,10 @@ enum Theme {
         static let tabHover = NSColor.labelColor.withAlphaComponent(0.06)
         static let tabPressed = NSColor.labelColor.withAlphaComponent(0.1)
         /// The page strip: a page's paper behind its image while it draws,
-        /// and the page border under the pointer and while pressed.
+        /// and the current page's highlight, matched to Preview's.
         static let thumbnailPage = NSColor.white
-        static let thumbnailHoverBorder = NSColor.labelColor.withAlphaComponent(0.3)
-        static let thumbnailPressedBorder = NSColor.labelColor.withAlphaComponent(0.5)
+        static let thumbnailHighlightShade = perAppearance(.labelColor, opacity: Opacity.thumbnailHighlightShade)
+        static let thumbnailHighlightTint = perAppearance(.controlAccentColor, opacity: Opacity.thumbnailHighlightTint)
         /// Find matches on the page; the current one is the selection.
         static let findMatch = NSColor.findHighlightColor
         static let referenceTint = NSColor.controlAccentColor.withAlphaComponent(Opacity.tint)
@@ -250,17 +255,18 @@ enum Theme {
         /// per appearance: `withAlphaComponent` on a system color keeps the
         /// shade of the appearance it first ran in, so a palette first shown
         /// in Dark Mode stayed dark, and looked gray, in Light Mode.
-        static let paletteTint = glassTint(Opacity.glassTint)
+        static let paletteTint = perAppearance(.windowBackgroundColor, opacity: Opacity.glassTint)
         /// A light frost on the reader's floating controls, so their icons
         /// stay readable over dense page text and the page still shows
         /// through.
-        static let floatingGlassTint = glassTint(Opacity.floatingGlassTint)
+        static let floatingGlassTint = perAppearance(.windowBackgroundColor, opacity: Opacity.floatingGlassTint)
 
-        private static func glassTint(_ opacity: Double) -> NSColor {
+        /// A system color at an opacity, resolved again in each appearance.
+        private static func perAppearance(_ base: NSColor, opacity: Double) -> NSColor {
             NSColor(name: nil) { appearance in
-                var color = NSColor.windowBackgroundColor
+                var color = base
                 appearance.performAsCurrentDrawingAppearance {
-                    color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? color
+                    color = base.usingColorSpace(.sRGB) ?? base
                 }
                 return color.withAlphaComponent(opacity)
             }
@@ -274,6 +280,9 @@ enum Theme {
         static let pressedTint: Double = 0.24
         static let glassTint: Double = 0.6
         static let floatingGlassTint: Double = 0.25
+        /// The current page's highlight in the page strip, matched to Preview's.
+        static let thumbnailHighlightShade: Double = 0.2
+        static let thumbnailHighlightTint: Double = 0.18
     }
 
     /// Paper titles use the title font, the system serif (New York) unless
@@ -302,6 +311,10 @@ enum Theme {
         static var caption: NSFont { interface(size: NSFont.smallSystemFontSize - 1, weight: .medium) }
         static var sidebar: NSFont { interface(size: NSFont.systemFontSize) }
         static var sidebarBadge: NSFont { monospacedDigits(interface(size: NSFont.smallSystemFontSize, weight: .medium)) }
+        /// A PDF's table of contents entries, as small as Preview's.
+        static var outlineEntry: NSFont { interface(size: NSFont.smallSystemFontSize) }
+        /// A page's number under its thumbnail, as large as Preview's.
+        static var thumbnailNumber: NSFont { monospacedDigits(interface(size: NSFont.systemFontSize)) }
         static let monospaced = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
 
         static var swiftUIInspectorTitle: SwiftUI.Font { swiftUITitle(size: 20, weight: .semibold) }
