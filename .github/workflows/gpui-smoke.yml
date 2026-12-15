@@ -1,6 +1,6 @@
 # Runs the packaged GPUI app on Linux and Windows, as a user would, and keeps
 # screenshots and checks as an artifact. It takes the packages from the last
-# successful "GPUI app" run on main (or the run given), so it tests what ships.
+# "GPUI app" run on main (or the run given), so it tests what ships.
 #
 # Each system:
 #   1. Seeds a library with 40 papers and three arXiv PDFs.
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: "GPUI app run to take the packages from (default: last success on main)"
+        description: "GPUI app run to take the packages from (default: the last run on main)"
         required: false
   push:
     branches: [proof-smoke]
@@ -41,21 +41,26 @@ jobs:
             libx11-xcb-dev libxcb-xkb-dev libvulkan-dev libfontconfig-dev pkg-config clang \
             xvfb mesa-vulkan-drivers imagemagick
       - uses: Swatinem/rust-cache@v2
-      - name: Download the package
-        run: |
-          run="${{ inputs.run_id }}"
-          run="${run:-$(gh run list -R "$GITHUB_REPOSITORY" -w gpui-app.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId')}"
-          echo "packages from run $run"
-          gh run download "$run" -R "$GITHUB_REPOSITORY" -n package-linux -D work/pkg
       - name: Seed a library
         run: |
-          mkdir -p pdfs
+          mkdir -p pdfs work
           for id in $PDFS; do curl -fsSL --retry 5 -o "pdfs/$id.pdf" "https://arxiv.org/pdf/$id"; done
           PAPER_SETTINGS_DIR="$RUNNER_TEMP/seed" cargo run --release -p paper-engine --example seed -- "$PWD/seeded" 40 pdfs/*.pdf
           cp -R seeded work/lib
           cp -R seeded driver-lib
           sha=$(sha256sum seeded/files/*/Deep*.pdf | cut -d' ' -f1)
           echo "PDF_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Download the package
+        run: |
+          run="${{ inputs.run_id }}"
+          run="${run:-$(gh run list -R "$GITHUB_REPOSITORY" -w gpui-app.yml -b main -L 1 --json databaseId --jq '.[0].databaseId')}"
+          echo "packages from run $run"
+          # The run may still be building: wait up to 30 minutes for the package.
+          for try in $(seq 60); do
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n package-linux -D work/pkg && break
+            [ "$try" = 60 ] && exit 1
+            sleep 30
+          done
       - name: Run the package on a clean Ubuntu 24.04
         run: |
           cp packaging/smoke/linux-clean.sh packaging/smoke/check.py work/
@@ -94,13 +99,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - name: Download the package
-        run: |
-          run="${{ inputs.run_id }}"
-          run="${run:-$(gh run list -R "$GITHUB_REPOSITORY" -w gpui-app.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId')}"
-          echo "packages from run $run"
-          gh run download "$run" -R "$GITHUB_REPOSITORY" -n package-windows -D pkg
-          7z x -opkg pkg/paper-*-windows-x86_64.zip > /dev/null
       - name: Seed a library
         run: |
           mkdir -p pdfs
@@ -110,6 +108,18 @@ jobs:
           cp -R seeded driver-lib
           sha=$(sha256sum seeded/files/*/Deep*.pdf | cut -d' ' -f1)
           echo "PDF_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Download the package
+        run: |
+          run="${{ inputs.run_id }}"
+          run="${run:-$(gh run list -R "$GITHUB_REPOSITORY" -w gpui-app.yml -b main -L 1 --json databaseId --jq '.[0].databaseId')}"
+          echo "packages from run $run"
+          # The run may still be building: wait up to 30 minutes for the package.
+          for try in $(seq 60); do
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n package-windows -D pkg && break
+            [ "$try" = 60 ] && exit 1
+            sleep 30
+          done
+          7z x -opkg pkg/paper-*-windows-x86_64.zip > /dev/null
       - name: Run the package
         run: |
           mkdir -p out
