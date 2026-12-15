@@ -107,9 +107,16 @@ If the agent says it cannot open the library, open it in Paper once: the server 
 
 ## Releases
 
-Pushing a tag such as `v0.2.0` runs [`.github/workflows/release.yml`](.github/workflows/release.yml) on a macOS runner. It calls `scripts/package-macos-app.sh 0.2.0`, which builds a universal `Paper.app`, signs it, zips it, and writes a Sparkle `appcast.xml`. Then it publishes both files as the GitHub release. A tag run cannot restore caches that other tags saved, so [`.github/workflows/rust-cache.yml`](.github/workflows/rust-cache.yml) compiles the Rust dependencies on `main` (when a `Cargo.toml` or `Cargo.lock` changes, and weekly) and the release restores them. A tag pushed before that run finishes builds them from scratch. The app checks `releases/latest/download/appcast.xml` once a day and offers the update. Paper › Check for Updates… checks right away. Sparkle installs an update only when the zip's EdDSA signature matches the public key built into the running app.
+Paper ships as the Rust GPUI app (`crates/paper-app`) from version 0.13.0. Set the version in the root `Cargo.toml`, then push a matching tag such as `v0.13.0`. [`.github/workflows/release.yml`](.github/workflows/release.yml) calls [`gpui-app.yml`](.github/workflows/gpui-app.yml) in release mode, which builds and tests the app on macOS, Windows, and Linux. On macOS, [`packaging/macos/package.sh`](packaging/macos/package.sh) signs `Paper.app` with the release certificate and writes the Sparkle zip and `appcast.xml`. The release has these files:
 
-Paper.app asks on first launch whether to send crash reports, and Settings can change the answer later. A yes starts the Sentry SDK with everything but crash reporting turned off: no tracing, sessions, breadcrumbs, hang reports, or failed request reports. Before a report leaves, [`CrashReports.swift`](apps/macos/Paper/CrashReports.swift) drops the installation id and the hash of the Mac and app, and replaces the home folder in file paths with `~`. The DSN is the `SentryDSN` key in `Info.plist`, which `swift run` does not read, so development builds never report. The release workflow uploads the dSYMs that `package-macos-app.sh` leaves in `dist/`, so reports name Paper's functions and lines.
+- `paper-<version>-macos-universal.dmg`, for people to download.
+- `Paper-<version>.zip` and `appcast.xml`, for Sparkle.
+- `paper-<version>-windows-x86_64.zip`.
+- `paper-<version>-linux-x86_64.tar.gz`.
+
+The Swift app (0.12.0 and older) checks `releases/latest/download/appcast.xml` once a day, and Paper › Check for Updates… checks at once. Sparkle installs the new app over the Swift app only when the zip's EdDSA signature matches the public key in the running app, and when the new app still has that key. So `package.sh` writes `SUPublicEDKey` into the Rust app. The Rust app has the Swift app's bundle ID, so it keeps its library, settings, and privacy grants. It has no update checker yet, so later versions are downloaded by hand.
+
+The Rust app sends no crash reports.
 
 There is no Apple Developer ID yet. The app is signed with a self-signed certificate (or ad hoc if none is set up) and is not notarized.
 
@@ -127,14 +134,11 @@ scripts/create-signing-cert.sh '<password>'
 base64 -i signing/paper-signing.p12 | gh secret set MACOS_CERT_P12
 gh secret set MACOS_CERT_PASSWORD --body '<password>'
 security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.keychain-db signing/paper-signing.cer
-
-# Sentry organization token (Settings › Organization Tokens), for the dSYM upload.
-gh secret set SENTRY_AUTH_TOKEN
 ```
 
 Keep the Sparkle key and `signing/` safe. If you lose the Sparkle key, installed copies cannot verify new updates.
 
-The first install needs one manual step because the app is not notarized. Unzip the release into `/Applications`, then run `xattr -dr com.apple.quarantine /Applications/Paper.app` (or right-click › Open). Updates through Sparkle need no extra step.
+The first install needs one manual step because the app is not notarized. Drag Paper from the dmg into `/Applications`, then run `xattr -dr com.apple.quarantine /Applications/Paper.app` (or right-click › Open). An update through Sparkle needs no extra step.
 
 ## Documents
 
