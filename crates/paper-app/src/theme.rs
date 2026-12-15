@@ -1,10 +1,14 @@
-//! The look of the app. On macOS the theme follows the system: the accent
-//! color the user picked in System Settings, Light or Dark Mode, and the
-//! system fonts. gpui-component's parts read `cx.theme()`; Paper's own views
-//! read [`metrics`] for sizes and `cx.theme()` for colors, and never write a
-//! literal color or size.
+//! The look of the app. The colors come from Eldir's themes in
+//! `themes.json`; Settings picks one for Light Mode and one for Dark Mode,
+//! and whether to follow the system. Each part of the window has its own
+//! color of the theme: `sidebar` for the side panels, `tab_bar` and
+//! `tab_active` for the tabs, and `background` for the content. gpui-component's parts
+//! read `cx.theme()`; Paper's own views read [`metrics`] for sizes and
+//! `cx.theme()` for colors, and never write a literal color or size.
 
-use gpui_kit::component::{Theme, ThemeMode};
+use std::rc::Rc;
+
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::*;
 
 /// Sizes of the layout.
@@ -17,7 +21,7 @@ pub mod metrics {
     pub const INSPECTOR_WIDTH: Pixels = px(340.);
     /// The top row of each column: the traffic lights over the sidebar, the
     /// tabs over the content, and the panel button over the inspector.
-    pub const TITLE_BAR_HEIGHT: Pixels = px(40.);
+    pub const TITLE_BAR_HEIGHT: Pixels = px(44.);
     /// A reader tab shrinks to its minimum before the tabs scroll.
     pub const TAB_MIN_WIDTH: Pixels = px(96.);
     pub const TAB_MAX_WIDTH: Pixels = px(220.);
@@ -26,10 +30,12 @@ pub mod metrics {
     pub const SIDEBAR_ROW_HEIGHT: Pixels = px(28.);
     pub const PADDING: Pixels = px(16.);
     pub const GAP: Pixels = px(8.);
-    pub const CARD_GAP: f32 = 12.;
-    pub const ROW_GAP: Pixels = px(16.);
+    /// The library's margin around the cards, and the space between them.
+    pub const LIBRARY_PADDING: Pixels = px(32.);
+    pub const CARD_GAP: f32 = 28.;
+    pub const ROW_GAP: Pixels = px(36.);
     /// The figure well height a row starts from before it is justified.
-    pub const CARD_TARGET_HEIGHT: f32 = 140.;
+    pub const CARD_TARGET_HEIGHT: f32 = 150.;
     pub const CARD_RADIUS: Pixels = px(10.);
     /// The label column of the inspector's Details section.
     pub const DETAIL_LABEL_WIDTH: Pixels = px(88.);
@@ -151,36 +157,137 @@ pub fn set_fonts(fonts: Fonts, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The Settings window's background, under its grouped sections: AppKit's
-/// window background color.
+/// The Settings window's background, under its grouped sections.
 pub fn window_background(cx: &App) -> Hsla {
-    if cx.global::<Theme>().mode.is_dark() {
-        gray(0.196, 1.)
-    } else {
-        gray(0.925, 1.)
+    cx.global::<Theme>().colors.background
+}
+
+/// The color themes Settings picked, saved in `settings.json`.
+#[derive(Clone, Default, PartialEq)]
+pub struct ThemeChoice {
+    /// `Some(true)` keeps Dark Mode and `Some(false)` Light Mode; `None`
+    /// follows the system.
+    pub dark: Option<bool>,
+    /// The themes of each mode by name; `None`, or a name `themes.json`
+    /// does not have, gives the mode's first theme.
+    pub light_theme: Option<String>,
+    pub dark_theme: Option<String>,
+}
+
+impl Global for ThemeChoice {}
+
+impl ThemeChoice {
+    /// Reads the saved mode: `light`, `dark`, or anything else for System.
+    pub fn new(
+        mode: Option<&str>,
+        light_theme: Option<String>,
+        dark_theme: Option<String>,
+    ) -> Self {
+        Self {
+            dark: match mode {
+                Some("dark") => Some(true),
+                Some("light") => Some(false),
+                _ => None,
+            },
+            light_theme,
+            dark_theme,
+        }
     }
 }
 
-/// Applies the system theme now, and again whenever the window's appearance
-/// changes (Light, Dark, or a new accent color).
+/// Every theme of `themes.json`, in its order. Each mode's first theme is
+/// its default: Misty Forest and Orchard Breeze, Eldir's defaults.
+struct Themes(Vec<Rc<ThemeConfig>>);
+
+impl Global for Themes {}
+
+impl Themes {
+    fn load() -> Self {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("themes.json")).expect("themes.json is JSON");
+        let themes = file["themes"].as_array().expect("themes.json lists themes");
+        Self(
+            themes
+                .iter()
+                .map(|theme| {
+                    Rc::new(
+                        serde_json::from_value(theme.clone())
+                            .expect("themes.json holds theme configs"),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn of_mode(&self, mode: ThemeMode) -> impl Iterator<Item = &Rc<ThemeConfig>> {
+        self.0.iter().filter(move |theme| theme.mode == mode)
+    }
+
+    fn find(&self, name: Option<&str>, mode: ThemeMode) -> Rc<ThemeConfig> {
+        self.of_mode(mode)
+            .find(|theme| Some(theme.name.as_ref()) == name)
+            .or_else(|| self.of_mode(mode).next())
+            .expect("themes.json has a light and a dark theme")
+            .clone()
+    }
+}
+
+/// The names of the Dark Mode themes, or of the Light Mode ones.
+pub fn theme_names(dark: bool, cx: &mut App) -> Vec<SharedString> {
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    themes(cx)
+        .of_mode(mode)
+        .map(|theme| theme.name.clone())
+        .collect()
+}
+
+fn themes(cx: &mut App) -> &Themes {
+    if !cx.has_global::<Themes>() {
+        cx.set_global(Themes::load());
+    }
+    cx.global::<Themes>()
+}
+
+/// Shows `choice` from now on, in every window.
+pub fn set_theme_choice(choice: ThemeChoice, cx: &mut App) {
+    cx.set_global(choice);
+    apply(cx);
+    cx.refresh_windows();
+}
+
+/// Applies the chosen theme now, and again whenever the system switches
+/// between Light and Dark Mode.
 pub fn follow_system(window: &mut Window, cx: &mut App) {
     load_system_serif(cx);
-    apply(is_dark(window.appearance()), cx);
+    cx.set_global(SystemDark(is_dark(window.appearance())));
+    apply(cx);
     window
-        .observe_window_appearance(|window, cx| apply(is_dark(window.appearance()), cx))
+        .observe_window_appearance(|window, cx| {
+            cx.set_global(SystemDark(is_dark(window.appearance())));
+            apply(cx);
+        })
         .detach();
     // Code that switches gpui-component's theme mode directly, such as
-    // gpui-kit's driver, gets its stock colors. Put the system colors back.
+    // gpui-kit's driver, acts as the system would.
     cx.observe_global::<Theme>(|cx| {
         let dark = cx.global::<Theme>().mode.is_dark();
         if cx.try_global::<Applied>().map(|applied| applied.0) != Some(dark) {
-            apply(dark, cx);
+            cx.set_global(SystemDark(dark));
+            apply(cx);
         }
     })
     .detach();
 }
 
-/// The mode the system colors were last applied for.
+/// Whether the system shows Dark Mode.
+struct SystemDark(bool);
+impl Global for SystemDark {}
+
+/// Whether the mode applied last is Dark Mode.
 struct Applied(bool);
 impl Global for Applied {}
 
@@ -191,8 +298,20 @@ fn is_dark(appearance: WindowAppearance) -> bool {
     )
 }
 
-fn apply(dark: bool, cx: &mut App) {
+fn apply(cx: &mut App) {
+    let choice = cx.try_global::<ThemeChoice>().cloned().unwrap_or_default();
+    let system = cx.try_global::<SystemDark>().is_some_and(|system| system.0);
+    let dark = choice.dark.unwrap_or(system);
+    let themes = themes(cx);
+    let light = themes.find(choice.light_theme.as_deref(), ThemeMode::Light);
+    let dark_theme = themes.find(choice.dark_theme.as_deref(), ThemeMode::Dark);
     cx.set_global(Applied(dark));
+    // `Theme::change` loads the colors of the mode's config again, also when
+    // the mode stays the same.
+    Theme::update(cx, |theme| {
+        theme.light_theme = light;
+        theme.dark_theme = dark_theme;
+    });
     Theme::change(
         if dark {
             ThemeMode::Dark
@@ -202,41 +321,10 @@ fn apply(dark: bool, cx: &mut App) {
         None,
         cx,
     );
-    let accent = system_accent();
     let family = interface_font(cx);
     Theme::update(cx, |theme| {
         theme.font_family = family;
         theme.font_size = px(13.);
-        // AppKit's dynamic colors at their documented values. The window
-        // background shows the blur, so the chrome is clear.
-        let label = if dark { gray(1., 0.85) } else { gray(0., 0.85) };
-        let secondary = if dark { gray(1., 0.55) } else { gray(0., 0.5) };
-        let separator = if dark { gray(1., 0.1) } else { gray(0., 0.1) };
-        let content = if dark { gray(0.12, 1.) } else { gray(1., 1.) };
-        let fill = if dark { gray(1., 0.06) } else { gray(0., 0.05) };
-        let colors = &mut theme.colors;
-        colors.foreground = label;
-        colors.muted_foreground = secondary;
-        colors.border = separator;
-        colors.background = content;
-        colors.muted = fill;
-        colors.title_bar = transparent_black();
-        colors.title_bar_border = separator;
-        colors.sidebar = transparent_black();
-        colors.sidebar_foreground = label;
-        colors.sidebar_border = separator;
-        colors.sidebar_accent = accent.opacity(0.16);
-        colors.sidebar_accent_foreground = accent;
-        colors.primary = accent;
-        colors.ring = accent;
-        colors.link = accent;
-        colors.selection = accent.opacity(0.22);
-        colors.accent = fill;
-        colors.list_hover = fill;
-        colors.list_active = accent.opacity(0.12);
-        colors.list_active_border = accent;
-        // A grouped form's section, over `window_background`.
-        colors.group_box = if dark { gray(1., 0.05) } else { gray(1., 0.6) };
     });
 }
 
@@ -256,38 +344,4 @@ fn load_system_serif(cx: &mut App) {
         }
         Err(error) => eprintln!("paper-app: cannot read {NEW_YORK}: {error}"),
     }
-}
-
-fn gray(lightness: f32, alpha: f32) -> Hsla {
-    hsla(0., 0., lightness, alpha)
-}
-
-/// The accent color from System Settings > Appearance.
-#[cfg(target_os = "macos")]
-fn system_accent() -> Hsla {
-    use objc2_app_kit::{NSColor, NSColorSpace};
-    #[allow(unused_unsafe)]
-    unsafe {
-        let color = NSColor::controlAccentColor();
-        match color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) {
-            Some(srgb) => Rgba {
-                r: srgb.redComponent() as f32,
-                g: srgb.greenComponent() as f32,
-                b: srgb.blueComponent() as f32,
-                a: 1.,
-            }
-            .into(),
-            None => default_accent(),
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn system_accent() -> Hsla {
-    default_accent()
-}
-
-/// macOS's default blue.
-fn default_accent() -> Hsla {
-    rgb(0x007aff).into()
 }

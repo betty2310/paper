@@ -165,6 +165,11 @@ fn main() {
             works::init(engine.clone(), cx);
             init_menus(cx);
             let saved = engine.settings();
+            cx.set_global(theme::ThemeChoice::new(
+                saved.theme_mode.as_deref(),
+                saved.light_theme.clone(),
+                saved.dark_theme.clone(),
+            ));
             cx.set_global(theme::Fonts {
                 title: saved.title_font,
                 interface: saved.interface_font,
@@ -190,10 +195,10 @@ fn main() {
                         title: Some("Paper".into()),
                         appears_transparent: true,
                         // Centered in the 44 px top row of the sidebar.
-                        traffic_light_position: Some(point(px(18.), px(14.))),
+                        traffic_light_position: Some(point(px(18.), px(16.))),
                     }),
-                    // macOS draws an NSVisualEffectView behind the whole window.
-                    window_background: WindowBackgroundAppearance::Blurred,
+                    // The theme paints one color over the whole window.
+                    window_background: WindowBackgroundAppearance::Opaque,
                     window_min_size: Some(size(px(760.), px(440.))),
                     // Linux desktops match the window to paper.desktop and
                     // its icon by this ID.

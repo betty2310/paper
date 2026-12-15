@@ -18,20 +18,16 @@ directories.workspace = true
 # GPUI's own image crate: page bitmaps reach it as `image::Frame`s, and
 # `--capture` saves PNGs with it.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Reads the color themes in `src/themes.json`.
+serde_json.workspace = true
 
 # Only for `--bench` (the `bench` feature).
 hdrhistogram = { version = "7", default-features = false, optional = true }
-serde_json = { workspace = true, optional = true }
 sysinfo = { version = "0.31", default-features = false, features = ["system"], optional = true }
 
 # Puts the app icon into the Windows exe (build.rs). GPUI already uses it.
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSColor", "NSColorSpace", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 
 [features]
 # `render_to_image` needs GPUI's test support. It draws only GPUI's scene,
@@ -41,4 +37,4 @@ capture = ["gpui-kit/test-support"]
 # the proof run. It works only in debug builds (see `scripts/proof`).
 driver = ["gpui-kit/driver"]
 # `--bench`: GPUI's frame profiler, memory, and a JSON report.
-bench = ["gpui-kit/profiler", "dep:hdrhistogram", "dep:serde_json", "dep:sysinfo"]
+bench = ["gpui-kit/profiler", "dep:hdrhistogram", "dep:sysinfo"]

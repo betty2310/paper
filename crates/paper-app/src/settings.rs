@@ -1,5 +1,6 @@
 //! The Settings window: General (what the metadata
-//! services see, and the topic list) and Appearance (the two fonts). Every
+//! services see, and the topic list) and Appearance (the color themes and
+//! the two fonts). Every
 //! change saves at once, as macOS settings do. One Settings window at most;
 //! ⌘, brings it to the front.
 
@@ -19,7 +20,7 @@ use paper_engine::{Engine, Topic};
 
 use crate::CloseTab;
 use crate::icons;
-use crate::theme::{self, Fonts, metrics};
+use crate::theme::{self, Fonts, ThemeChoice, metrics};
 
 type FontSelect = SelectState<SearchableVec<String>>;
 
@@ -40,6 +41,14 @@ const EMAIL_HELP: &str = "Sent in the user agent to Crossref and OpenAlex, as th
 const OPENALEX_HELP: &str = "Only needed if you have a key; lookups work without one.";
 const ANTHROPIC_HELP: &str = "With a key, a dropped PDF that names no DOI and whose title finds nothing is read by Claude Haiku from an image of page 1. Stored in Paper's settings file on this computer.";
 const JEV_HELP: &str = "With a key, every paper you add gets up to three tags from your topics, which TypeSafe's Jev model picks from its title, abstract, and keywords. Keys are at console.typesafe.ai.";
+/// The choices of the Appearance list, and what `settings.json` saves.
+const MODES: [(&str, Option<&str>); 3] = [
+    ("System", None),
+    ("Light", Some("light")),
+    ("Dark", Some("dark")),
+];
+const THEME_HELP: &str =
+    "System follows Light and Dark Mode in System Settings. Each mode shows its own theme.";
 const FONTS_HELP: &str = "The title font sets paper titles in the list, the tabs, and the inspector. The interface font sets everything else.";
 const TOPICS_HELP: &str = "Jev gives each new paper up to three of these topics as tags. A description that says what a topic does not cover, such as “Not radar jamming”, keeps look-alike papers out.";
 
@@ -117,6 +126,9 @@ pub struct SettingsView {
     jev_key: Entity<InputState>,
     title_font: Entity<FontSelect>,
     interface_font: Entity<FontSelect>,
+    mode: Entity<FontSelect>,
+    light_theme: Entity<FontSelect>,
+    dark_theme: Entity<FontSelect>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -162,6 +174,31 @@ impl SettingsView {
                 },
             ));
         }
+        let modes: Vec<String> = MODES.iter().map(|(label, _)| label.to_string()).collect();
+        let saved_mode = MODES
+            .iter()
+            .position(|(_, saved)| *saved == settings.theme_mode.as_deref())
+            .unwrap_or(0);
+        let mode = choice_select(modes, saved_mode, window, cx);
+        let theme_select =
+            |dark: bool, saved: Option<&String>, window: &mut Window, cx: &mut Context<Self>| {
+                let names: Vec<String> = theme::theme_names(dark, cx)
+                    .into_iter()
+                    .map(|name| name.to_string())
+                    .collect();
+                let selected = saved
+                    .and_then(|saved| names.iter().position(|name| name == saved))
+                    .unwrap_or(0);
+                choice_select(names, selected, window, cx)
+            };
+        let light_theme = theme_select(false, settings.light_theme.as_ref(), window, cx);
+        let dark_theme = theme_select(true, settings.dark_theme.as_ref(), window, cx);
+        for select in [&mode, &light_theme, &dark_theme] {
+            subscriptions.push(cx.subscribe(
+                select,
+                |this, _, _: &SelectEvent<SearchableVec<String>>, cx| this.save_theme(cx),
+            ));
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -174,6 +211,9 @@ impl SettingsView {
             jev_key,
             title_font,
             interface_font,
+            mode,
+            light_theme,
+            dark_theme,
             _subscriptions: subscriptions,
         }
     }
@@ -350,10 +390,47 @@ impl SettingsView {
         ]
     }
 
+    /// Saves the mode and the two themes, and shows them at once.
+    fn save_theme(&mut self, cx: &mut Context<Self>) {
+        let picked =
+            |select: &Entity<FontSelect>, cx: &App| select.read(cx).selected_value().cloned();
+        let mode = picked(&self.mode, cx)
+            .and_then(|label| MODES.iter().find(|(name, _)| *name == label))
+            .and_then(|(_, saved)| saved.map(str::to_string));
+        let mut settings = self.engine.settings();
+        settings.theme_mode = mode;
+        settings.light_theme = picked(&self.light_theme, cx);
+        settings.dark_theme = picked(&self.dark_theme, cx);
+        let choice = ThemeChoice::new(
+            settings.theme_mode.as_deref(),
+            settings.light_theme.clone(),
+            settings.dark_theme.clone(),
+        );
+        if let Err(error) = self.engine.update_settings(settings) {
+            eprintln!("paper-app: cannot save the settings: {error}");
+        }
+        theme::set_theme_choice(choice, cx);
+    }
+
     fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let select = |state: &Entity<FontSelect>, label: &'static str| {
+            div()
+                .w(metrics::FIELD_WIDTH)
+                .child(Select::new(state).small().accessibility_label(label))
+        };
+        let themes = section(
+            vec![
+                row("Appearance", select(&self.mode, "Appearance")),
+                row("Light theme", select(&self.light_theme, "Light theme")),
+                row("Dark theme", select(&self.dark_theme, "Dark theme")),
+                caption(THEME_HELP, cx),
+            ],
+            cx,
+        );
         let theme = cx.theme();
         let (muted, title_font) = (theme.muted_foreground, theme::title_font(cx));
         vec![
+            themes,
             section(
                 vec![
                     row(
@@ -531,6 +608,23 @@ fn font_select(
             cx,
         )
         .searchable(true)
+    })
+}
+
+/// A short list to pick one item from, such as a theme.
+fn choice_select(
+    items: Vec<String>,
+    selected: usize,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) -> Entity<FontSelect> {
+    cx.new(|cx| {
+        SelectState::new(
+            SearchableVec::new(items),
+            Some(IndexPath::new(selected)),
+            window,
+            cx,
+        )
     })
 }
 

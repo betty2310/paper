@@ -55,6 +55,12 @@ pub struct Settings {
     /// The font family for the rest of the interface, or `None` for the
     /// system's font.
     pub interface_font: Option<String>,
+    /// `light` or `dark` to keep one mode, or `None` to follow the system.
+    pub theme_mode: Option<String>,
+    /// The color themes for Light and Dark Mode by name, or `None` for the
+    /// app's defaults.
+    pub light_theme: Option<String>,
+    pub dark_theme: Option<String>,
 }
 
 /// What is written to disk: the settings plus the lists the engine

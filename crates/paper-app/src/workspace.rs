@@ -603,10 +603,13 @@ impl Workspace {
         let mut line = div()
             .flex()
             .gap(px(metrics::CARD_GAP))
-            .px(metrics::PADDING)
+            .px(metrics::LIBRARY_PADDING)
             .pb(metrics::ROW_GAP)
             // Inside the list, so a selected card's ring is not clipped.
-            .when(index == 0, |line| line.pt(metrics::PADDING));
+            .when(index == 0, |line| line.pt(metrics::LIBRARY_PADDING))
+            .when(index + 1 == self.rows.len(), |line| {
+                line.pb(metrics::LIBRARY_PADDING)
+            });
         for card_index in row.cards.clone() {
             let item = &self.items[card_index];
             let width =
@@ -687,34 +690,48 @@ impl Workspace {
         )
     }
 
-    /// The tabs over the content, as in Zed: the Library tab first and
-    /// always open, then a tab per open PDF. The tab in front joins the
-    /// content below it; the rest of the row has a line under it.
+    /// The tabs over the content, as in Zed and Eldir. The Library tab is
+    /// pinned first: it never closes, names the papers the library shows,
+    /// and counts them. Then comes a tab per open PDF. The tab in front
+    /// takes the content's color with a line in the accent on top, and joins
+    /// the content below it; the other tabs sit on the bar's color.
     fn tab_bar(&self, window_controls: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (content, border, foreground, muted, fill) = (
-            theme.background,
+        let (bar, border, active, active_fg, idle_fg, hover, accent) = (
+            theme.tab_bar,
             theme.border,
-            theme.foreground,
-            theme.muted_foreground,
-            theme.muted,
+            theme.tab_active,
+            theme.tab_active_foreground,
+            theme.tab_foreground,
+            theme.list_hover,
+            theme.primary,
         );
         let tab = move |id: ElementId, icon: Lucide, label: SharedString, front: bool| {
+            let color = if front { active_fg } else { idle_fg };
             div()
                 .id(id)
                 .role(Role::Tab)
                 .aria_label(label.clone())
                 .h_full()
-                .px(px(12.))
+                .pl(px(12.))
+                .pr(px(12.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .border_r_1()
                 .border_color(border)
                 .text_size(px(12.))
-                .text_color(if front { foreground } else { muted })
-                .when(front, |tab| tab.bg(content))
-                .when(!front, |tab| tab.border_b_1().hover(|tab| tab.bg(fill)))
+                .text_color(color)
+                .when(front, |tab| {
+                    tab.bg(active).shadow(vec![BoxShadow {
+                        color: accent,
+                        offset: point(px(0.), px(2.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(0.),
+                        inset: true,
+                    }])
+                })
+                .when(!front, |tab| tab.border_b_1().hover(|tab| tab.bg(hover)))
                 // A press on a tab must not move the window. On Windows a
                 // press on the bar starts the system move loop, which
                 // swallows the release, unless the tab occludes it.
@@ -723,13 +740,26 @@ impl Workspace {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
-                .child(
-                    Icon::new(icon)
-                        .size(metrics::ICON_SIZE)
-                        .text_color(if front { foreground } else { muted }),
-                )
+                .child(Icon::new(icon).size(metrics::ICON_SIZE).text_color(color))
                 .child(div().flex_1().min_w_0().truncate().child(label))
         };
+        let library = tab(
+            "tab-library".into(),
+            Lucide::LibraryBig,
+            self.scope_title().into(),
+            self.front.is_none(),
+        )
+        .flex_none()
+        .max_w(metrics::TAB_MAX_WIDTH)
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.))
+                .text_color(idle_fg)
+                .child(self.items.len().to_string()),
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.bring_to_front(None, cx)))
+        .test_support();
         let reader_tabs: Vec<AnyElement> = self
             .readers
             .iter()
@@ -776,19 +806,26 @@ impl Workspace {
                 .into_any_element()
             })
             .collect();
-        let underlined = move || div().h_full().border_b_1().border_color(border);
-        Self::top_row(window_controls).child(
+        // A stretch of the bar that is not a tab: it has the line under the
+        // tabs, and a press on it moves the window.
+        let strip = move || {
+            div()
+                .h_full()
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(border)
+        };
+        Self::top_row(window_controls).bg(bar).child(
             div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .flex()
-                .when(!self.left_open, |bar| {
-                    bar.child(
-                        underlined()
+                .when(!self.left_open, |row| {
+                    row.child(
+                        strip()
                             .flex_none()
-                            .flex()
-                            .items_center()
                             .pl(metrics::TITLE_BAR_START)
                             .pr(px(6.))
                             .child(Self::panel_button(
@@ -808,27 +845,14 @@ impl Workspace {
                         .h_full()
                         .flex()
                         .overflow_x_scroll()
-                        .child(
-                            tab(
-                                "tab-library".into(),
-                                Lucide::LibraryBig,
-                                "Library".into(),
-                                self.front.is_none(),
-                            )
-                            .flex_none()
-                            .on_click(cx.listener(|this, _, _, cx| this.bring_to_front(None, cx)))
-                            .test_support(),
-                        )
+                        .child(library)
                         .children(reader_tabs)
-                        // The free space after the tabs moves the window.
-                        .child(underlined().flex_1().min_w(px(24.))),
+                        .child(strip().flex_1().min_w(px(24.))),
                 )
-                .when(self.front.is_none() && !self.right_open, |bar| {
-                    bar.child(
-                        underlined()
+                .when(self.front.is_none() && !self.right_open, |row| {
+                    row.child(
+                        strip()
                             .flex_none()
-                            .flex()
-                            .items_center()
                             .px(metrics::GAP)
                             .child(Self::panel_button(
                                 "show-inspector",
@@ -849,12 +873,15 @@ impl Workspace {
             Some(reader) => self.reader_sidebar(&reader, window, cx),
             None => self.library_sidebar(cx),
         };
+        let theme = cx.theme();
         div()
             .w(metrics::SIDEBAR_WIDTH)
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
             .child(self.sidebar_header())
             .child(
                 div()
@@ -946,17 +973,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (foreground, muted, fill) = (theme.foreground, theme.muted_foreground, theme.muted);
+        let (foreground, muted, selected_bg, hover) = (
+            theme.sidebar_foreground,
+            theme.muted_foreground,
+            theme.sidebar_accent,
+            theme.list_hover,
+        );
         let modes = div()
             .id("reader-panels")
             .role(Role::TabList)
             .mx(px(8.))
             .mt(px(2.))
-            .p(px(2.))
             .flex()
             .gap(px(2.))
-            .rounded(px(8.))
-            .bg(fill)
             .children(ReaderPanel::ALL.into_iter().map(|panel| {
                 let selected = self.reader_panel == panel;
                 div()
@@ -969,8 +998,8 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .rounded(px(6.))
-                    .when(selected, |mode| mode.bg(cx.theme().background).shadow_xs())
-                    .when(!selected, |mode| mode.hover(|mode| mode.bg(fill)))
+                    .when(selected, |mode| mode.bg(selected_bg))
+                    .when(!selected, |mode| mode.hover(|mode| mode.bg(hover)))
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(panel.label()).build(window, cx)
                     })
@@ -1117,12 +1146,14 @@ impl Workspace {
 
     /// The right panel beside the Library tab: the selected paper's details.
     fn inspector_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = cx.theme().sidebar;
         div()
             .w(metrics::INSPECTOR_WIDTH)
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
+            .bg(panel)
             .child(
                 Self::top_row(true).child(
                     div()
@@ -1141,6 +1172,31 @@ impl Workspace {
                 ),
             )
             .child(div().flex_1().min_h_0().child(self.inspector(cx)))
+    }
+
+    /// The name of the papers the library shows now, for the Library tab.
+    fn scope_title(&self) -> String {
+        let name = match &self.query.scope {
+            Scope::All => "All Papers".to_string(),
+            Scope::Unread => "Unread".to_string(),
+            Scope::RecentlyAdded => "Recently Added".to_string(),
+            Scope::NoPdf => "No PDF".to_string(),
+            Scope::Collection { id } => self
+                .collections
+                .iter()
+                .find(|node| &node.id == id)
+                .map_or_else(|| "Collection".to_string(), |node| node.name.clone()),
+            Scope::Tag { id } => self
+                .tags
+                .iter()
+                .find(|tag| &tag.id == id)
+                .map_or_else(|| "Tag".to_string(), |tag| tag.name.clone()),
+        };
+        if self.query.text.trim().is_empty() {
+            name
+        } else {
+            format!("Search in {name}")
+        }
     }
 
     /// Adds dropped PDFs to the library. The engine copies each file into
@@ -1258,7 +1314,7 @@ impl Render for Workspace {
         }
         self.publish_chrome(cx);
         let center = metrics::center_width(window.viewport_size().width, cx)
-            - 2. * f32::from(metrics::PADDING);
+            - 2. * f32::from(metrics::LIBRARY_PADDING);
         self.layout_rows(center.max(100.), cx);
         if std::mem::take(&mut self.reveal_selected)
             && let Some(selected) = self.selected
@@ -1300,6 +1356,7 @@ impl Render for Workspace {
             .relative()
             .size_full()
             .flex()
+            .bg(content)
             .text_color(foreground)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::zoom_in))
