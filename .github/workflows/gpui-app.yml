@@ -1,13 +1,22 @@
 # Builds and tests the GPUI app (crates/paper-app) on macOS, Windows, and
 # Linux, and keeps a package for each system as an artifact of the run:
 #   macOS    paper-<version>-macos-universal.dmg   Paper.app, Apple Silicon and Intel
+#            Paper-<version>.zip                   the same app, for Sparkle
 #   Windows  paper-<version>-windows-x86_64.zip    paper.exe and pdfium.dll
 #   Linux    paper-<version>-linux-x86_64.tar.gz   bin/, lib/paper/, share/
-# It publishes nothing: release.yml still releases the Swift app.
+# It publishes nothing. release.yml calls it with `release: true`, which
+# signs Paper.app with the release certificate and writes appcast.xml.
 name: GPUI app
 
 on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
   push:
+    # Branches only: a version tag runs release.yml, which calls this.
+    branches: ["**"]
     paths:
       - .github/workflows/gpui-app.yml
       - Cargo.toml
@@ -15,7 +24,13 @@ on:
       - crates/**
       - packaging/**
       - apps/macos/Paper/Resources/AppIcon.icns
+  # A run by hand with `release` checks the release signing and appcast
+  # without a tag; it publishes nothing.
   workflow_dispatch:
+    inputs:
+      release:
+        type: boolean
+        default: false
 
 concurrency:
   group: gpui-app-${{ github.ref }}
@@ -120,8 +135,43 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p paper-app --target aarch64-apple-darwin --target x86_64-apple-darwin
-      - run: packaging/macos/package.sh "${{ needs.version.outputs.version }}" dist
+      # The MCP server for AI assistants ships inside Paper.app, as before.
+      - run: cargo build --release --locked -p paper-app -p paper-mcp --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Import the release signing certificate
+        if: inputs.release
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          # The Swift app's certificate: Sparkle and macOS see the same app.
+          if [[ -z "$MACOS_CERT_P12" ]]; then
+            echo "::error::A release needs the MACOS_CERT_P12 secret; see README.md, Releases."
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # The certificate is self-signed, so it is not "valid" (-v) here;
+          # codesign signs with it by its SHA-1 all the same.
+          identity="$(security find-identity -p codesigning "$keychain" | awk '/\)/ { print $2; exit }')"
+          echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Package
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          SPARKLE_PRIVATE_KEY: ${{ inputs.release && secrets.SPARKLE_PRIVATE_KEY || '' }}
+        run: |
+          if [[ "${{ inputs.release }}" == true && ( -z "$SPARKLE_PUBLIC_KEY" || -z "$SPARKLE_PRIVATE_KEY" ) ]]; then
+            echo "::error::A release needs the SPARKLE_PUBLIC_KEY variable and the SPARKLE_PRIVATE_KEY secret."
+            exit 1
+          fi
+          packaging/macos/package.sh "${{ needs.version.outputs.version }}" dist
       - uses: actions/upload-artifact@v4
         with:
           name: package-macos

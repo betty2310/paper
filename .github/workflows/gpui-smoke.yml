@@ -1,6 +1,7 @@
 # Runs the packaged GPUI app on Linux and Windows, as a user would, and keeps
 # screenshots and checks as an artifact. It takes the packages from the last
-# "GPUI app" run on main (or the run given), so it tests what ships.
+# "GPUI app" run on main (or the run given, such as a release run), so it
+# tests what ships.
 #
 # Each system:
 #   1. Seeds a library with 40 papers and three arXiv PDFs.
@@ -19,8 +20,6 @@ on:
       run_id:
         description: "GPUI app run to take the packages from (default: the last run on main)"
         required: false
-  push:
-    branches: [proof-smoke]
 
 permissions:
   contents: read

@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Info.plist of the GPUI Paper.app. packaging/macos/package.sh fills in
-     the version. Its own bundle ID keeps it apart from the Swift app and the
-     Swift app's Sparkle updates while both exist. -->
+<!-- Info.plist of Paper.app. packaging/macos/package.sh fills in the
+     version and adds SUPublicEDKey. The bundle ID is the Swift app's, so the
+     Swift app's Sparkle updater installs this app over it and both share
+     one identity for macOS (settings, privacy grants, and the Dock). -->
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
@@ -14,7 +15,7 @@
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.betty2310.paper.gpui</string>
+	<string>com.betty2310.paper</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
