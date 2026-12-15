@@ -18,7 +18,11 @@ pub mod metrics {
     /// The title bar row that holds the traffic lights, the list title, and the tabs.
     pub const TITLE_BAR_HEIGHT: Pixels = px(52.);
     pub const TAB_TRACK_HEIGHT: Pixels = px(32.);
+    /// The list's name and paper count, between the traffic lights and the tabs.
+    pub const TITLE_WIDTH: Pixels = px(140.);
     pub const SIDEBAR_ROW_HEIGHT: Pixels = px(28.);
+    /// A tag's color dot at the end of its sidebar row.
+    pub const TAG_DOT: Pixels = px(8.);
     pub const PADDING: Pixels = px(16.);
     pub const GAP: Pixels = px(8.);
     pub const CARD_GAP: f32 = 12.;
@@ -26,25 +30,139 @@ pub mod metrics {
     /// The figure well height a row starts from before it is justified.
     pub const CARD_TARGET_HEIGHT: f32 = 140.;
     pub const CARD_RADIUS: Pixels = px(10.);
-    /// macOS hides its system serif behind a dot, as it does `.SystemUIFont`.
+    /// The label column of the inspector's Details section.
+    pub const DETAIL_LABEL_WIDTH: Pixels = px(88.);
+    /// Between a selected card's well and its selection ring.
+    pub const RING_GAP: Pixels = px(3.);
+    /// Between a card's well and its picture.
+    pub const CARD_INSET: Pixels = px(4.);
+    /// The serif for paper titles. macOS hides its system serif behind a
+    /// dot, as it does `.SystemUIFont`. Windows ships Georgia, and nearly
+    /// every Linux desktop ships DejaVu.
+    #[cfg(target_os = "macos")]
     pub const TITLE_FONT: &str = ".New York";
+    #[cfg(target_os = "windows")]
+    pub const TITLE_FONT: &str = "Georgia";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    pub const TITLE_FONT: &str = "DejaVu Serif";
+    /// GPUI resolves this to each system's interface font.
+    pub const INTERFACE_FONT: &str = ".SystemUIFont";
+    /// The title bar's start padding: room for the traffic lights on macOS.
+    /// Elsewhere the window controls sit at the end, after `TITLE_BAR_END`.
+    #[cfg(target_os = "macos")]
+    pub const TITLE_BAR_START: Pixels = px(84.);
+    #[cfg(not(target_os = "macos"))]
+    pub const TITLE_BAR_START: Pixels = px(12.);
+    #[cfg(target_os = "macos")]
+    pub const TITLE_BAR_END: Pixels = PADDING;
+    #[cfg(not(target_os = "macos"))]
+    pub const TITLE_BAR_END: Pixels = GAP;
+    /// The Settings window, as in the Swift app.
+    pub const SETTINGS_WIDTH: Pixels = px(520.);
+    pub const SETTINGS_HEIGHT: Pixels = px(520.);
+    pub const SETTINGS_MIN_WIDTH: Pixels = px(420.);
+    pub const SETTINGS_MIN_HEIGHT: Pixels = px(280.);
+    /// The traffic lights' row and the row of pane buttons under it.
+    pub const SETTINGS_TITLE_HEIGHT: Pixels = px(28.);
+    pub const SETTINGS_TOOLBAR_HEIGHT: Pixels = px(56.);
+    pub const PANE_BUTTON_WIDTH: Pixels = px(72.);
+    /// A grouped form: its sections, rows, and the field beside a label.
+    pub const SECTION_RADIUS: Pixels = px(8.);
+    pub const SECTION_GAP: Pixels = px(20.);
+    pub const ROW_HEIGHT: Pixels = px(40.);
+    pub const FIELD_WIDTH: Pixels = px(240.);
+    pub const CAPTION_SIZE: Pixels = px(11.);
+    pub const TOPICS_WIDTH: Pixels = px(480.);
+    pub const TOPICS_LIST_HEIGHT: Pixels = px(320.);
+    /// The reader: space beside and between pages, and the floating capsule.
+    pub const PAGE_MARGIN: Pixels = px(24.);
+    pub const PAGE_GAP: Pixels = px(12.);
+    pub const CAPSULE_HEIGHT: Pixels = px(36.);
+    pub const CAPSULE_INSET: Pixels = px(16.);
+    /// Reader zoom limits and step, as in the Swift app.
+    pub const MIN_ZOOM: f32 = 0.5;
+    pub const MAX_ZOOM: f32 = 4.;
+    pub const ZOOM_STEP: f32 = 1.25;
+
+    /// The width of the center pane in a window this wide. The side panes
+    /// have fixed widths.
+    pub fn center_width(window_width: Pixels) -> f32 {
+        f32::from(window_width - SIDEBAR_WIDTH - INSPECTOR_WIDTH).max(100.)
+    }
+}
+
+/// The font families the user picked in Settings, `None` for the system's.
+#[derive(Default, Clone, PartialEq)]
+pub struct Fonts {
+    pub title: Option<String>,
+    pub interface: Option<String>,
+}
+
+impl Global for Fonts {}
+
+/// The family for paper titles.
+pub fn title_font(cx: &App) -> SharedString {
+    cx.try_global::<Fonts>()
+        .and_then(|fonts| fonts.title.clone())
+        .map_or(metrics::TITLE_FONT.into(), SharedString::from)
+}
+
+fn interface_font(cx: &App) -> SharedString {
+    cx.try_global::<Fonts>()
+        .and_then(|fonts| fonts.interface.clone())
+        .map_or(metrics::INTERFACE_FONT.into(), SharedString::from)
+}
+
+/// Uses `fonts` from now on, in every window.
+pub fn set_fonts(fonts: Fonts, cx: &mut App) {
+    cx.set_global(fonts);
+    let family = interface_font(cx);
+    Theme::update(cx, |theme| theme.font_family = family);
+    cx.refresh_windows();
+}
+
+/// The Settings window's background, under its grouped sections: AppKit's
+/// window background color.
+pub fn window_background(cx: &App) -> Hsla {
+    if cx.global::<Theme>().mode.is_dark() {
+        gray(0.196, 1.)
+    } else {
+        gray(0.925, 1.)
+    }
 }
 
 /// Applies the system theme now, and again whenever the window's appearance
 /// changes (Light, Dark, or a new accent color).
 pub fn follow_system(window: &mut Window, cx: &mut App) {
     load_system_serif(cx);
-    apply(window.appearance(), cx);
+    apply(is_dark(window.appearance()), cx);
     window
-        .observe_window_appearance(|window, cx| apply(window.appearance(), cx))
+        .observe_window_appearance(|window, cx| apply(is_dark(window.appearance()), cx))
         .detach();
+    // Code that switches gpui-component's theme mode directly, such as
+    // gpui-kit's driver, gets its stock colors. Put the system colors back.
+    cx.observe_global::<Theme>(|cx| {
+        let dark = cx.global::<Theme>().mode.is_dark();
+        if cx.try_global::<Applied>().map(|applied| applied.0) != Some(dark) {
+            apply(dark, cx);
+        }
+    })
+    .detach();
 }
 
-fn apply(appearance: WindowAppearance, cx: &mut App) {
-    let dark = matches!(
+/// The mode the system colors were last applied for.
+struct Applied(bool);
+impl Global for Applied {}
+
+fn is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
         appearance,
         WindowAppearance::Dark | WindowAppearance::VibrantDark
-    );
+    )
+}
+
+fn apply(dark: bool, cx: &mut App) {
+    cx.set_global(Applied(dark));
     Theme::change(
         if dark {
             ThemeMode::Dark
@@ -55,8 +173,9 @@ fn apply(appearance: WindowAppearance, cx: &mut App) {
         cx,
     );
     let accent = system_accent();
+    let family = interface_font(cx);
     Theme::update(cx, |theme| {
-        theme.font_family = ".SystemUIFont".into();
+        theme.font_family = family;
         theme.font_size = px(13.);
         // AppKit's dynamic colors at their documented values. The window
         // background shows the blur, so the chrome is clear.
@@ -86,6 +205,8 @@ fn apply(appearance: WindowAppearance, cx: &mut App) {
         colors.list_hover = fill;
         colors.list_active = accent.opacity(0.12);
         colors.list_active_border = accent;
+        // A grouped form's section, over `window_background`.
+        colors.group_box = if dark { gray(1., 0.05) } else { gray(1., 0.6) };
     });
 }
 

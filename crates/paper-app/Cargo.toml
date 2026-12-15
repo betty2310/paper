@@ -1,19 +1,32 @@
 [package]
 name = "paper-app"
-description = "The Paper desktop app in GPUI. Phase 0 spike: library window only."
+description = "The Paper desktop app in GPUI. The library and the reader."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 paper-engine.workspace = true
+paper-pdf.workspace = true
 # One dependency for GPUI (official 0.3.0), gpui-base, and gpui-component.
 # It turns on runtime shaders, so a Mac without full Xcode can build it.
 gpui-kit = "=1.0.0"
 # GPUI already uses it, so it adds no new crate to the build.
 async-channel = "2.5"
-# Only for `--capture`, which saves the window's own frame as a PNG.
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+# Finds the Documents folder for a first library.
+directories.workspace = true
+# GPUI's own image crate: page bitmaps reach it as `image::Frame`s, and
+# `--capture` saves PNGs with it.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Only for `--bench` (the `bench` feature).
+hdrhistogram = { version = "7", default-features = false, optional = true }
+serde_json = { workspace = true, optional = true }
+sysinfo = { version = "0.31", default-features = false, features = ["system"], optional = true }
+
+# Puts the app icon into the Windows exe (build.rs). GPUI already uses it.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -23,4 +36,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [features]
 # `render_to_image` needs GPUI's test support. It draws only GPUI's scene,
 # not the AppKit parts (blur, traffic lights, menus).
-capture = ["gpui-kit/test-support", "dep:image"]
+capture = ["gpui-kit/test-support"]
+# gpui-kit's driver: scripted input and screenshots of the real window, for
+# the proof run. It works only in debug builds (see `scripts/proof`).
+driver = ["gpui-kit/driver"]
+# `--bench`: GPUI's frame profiler, memory, and a JSON report.
+bench = ["gpui-kit/profiler", "dep:hdrhistogram", "dep:serde_json", "dep:sysinfo"]

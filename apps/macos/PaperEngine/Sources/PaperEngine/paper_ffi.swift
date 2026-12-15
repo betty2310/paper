@@ -2834,10 +2834,15 @@ public struct ItemRow: Equatable, Hashable {
     public var favorite: Bool
     public var lookupStatus: LookupStatus
     public var addedAt: Date
+    public var pdfId: String?
+    public var lastPage: Int32?
+    public var pageCount: Int32?
+    public var tagIds: [String]
+    public var collectionIds: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, kind: ItemKind, title: String, authors: String, journal: String?, year: Int32?, doi: String?, hasPdf: Bool, favorite: Bool, lookupStatus: LookupStatus, addedAt: Date) {
+    public init(id: String, kind: ItemKind, title: String, authors: String, journal: String?, year: Int32?, doi: String?, hasPdf: Bool, favorite: Bool, lookupStatus: LookupStatus, addedAt: Date, pdfId: String?, lastPage: Int32?, pageCount: Int32?, tagIds: [String], collectionIds: [String]) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -2849,6 +2854,11 @@ public struct ItemRow: Equatable, Hashable {
         self.favorite = favorite
         self.lookupStatus = lookupStatus
         self.addedAt = addedAt
+        self.pdfId = pdfId
+        self.lastPage = lastPage
+        self.pageCount = pageCount
+        self.tagIds = tagIds
+        self.collectionIds = collectionIds
     }
 
     
@@ -2877,7 +2887,12 @@ public struct FfiConverterTypeItemRow: FfiConverterRustBuffer {
                 hasPdf: FfiConverterBool.read(from: &buf), 
                 favorite: FfiConverterBool.read(from: &buf), 
                 lookupStatus: FfiConverterTypeLookupStatus.read(from: &buf), 
-                addedAt: FfiConverterTimestamp.read(from: &buf)
+                addedAt: FfiConverterTimestamp.read(from: &buf), 
+                pdfId: FfiConverterOptionString.read(from: &buf), 
+                lastPage: FfiConverterOptionInt32.read(from: &buf), 
+                pageCount: FfiConverterOptionInt32.read(from: &buf), 
+                tagIds: FfiConverterSequenceString.read(from: &buf), 
+                collectionIds: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -2893,6 +2908,11 @@ public struct FfiConverterTypeItemRow: FfiConverterRustBuffer {
         FfiConverterBool.write(value.favorite, into: &buf)
         FfiConverterTypeLookupStatus.write(value.lookupStatus, into: &buf)
         FfiConverterTimestamp.write(value.addedAt, into: &buf)
+        FfiConverterOptionString.write(value.pdfId, into: &buf)
+        FfiConverterOptionInt32.write(value.lastPage, into: &buf)
+        FfiConverterOptionInt32.write(value.pageCount, into: &buf)
+        FfiConverterSequenceString.write(value.tagIds, into: &buf)
+        FfiConverterSequenceString.write(value.collectionIds, into: &buf)
     }
 }
 
@@ -3656,10 +3676,12 @@ public struct Settings: Equatable, Hashable {
     public var detailWidth: Double?
     public var sidebarCollapsed: Bool
     public var detailCollapsed: Bool
+    public var titleFont: String?
+    public var interfaceFont: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(contactEmail: String, openalexApiKey: String, anthropicApiKey: String, jevApiKey: String, window: WindowState?, sidebarWidth: Double?, detailWidth: Double?, sidebarCollapsed: Bool, detailCollapsed: Bool) {
+    public init(contactEmail: String, openalexApiKey: String, anthropicApiKey: String, jevApiKey: String, window: WindowState?, sidebarWidth: Double?, detailWidth: Double?, sidebarCollapsed: Bool, detailCollapsed: Bool, titleFont: String?, interfaceFont: String?) {
         self.contactEmail = contactEmail
         self.openalexApiKey = openalexApiKey
         self.anthropicApiKey = anthropicApiKey
@@ -3669,6 +3691,8 @@ public struct Settings: Equatable, Hashable {
         self.detailWidth = detailWidth
         self.sidebarCollapsed = sidebarCollapsed
         self.detailCollapsed = detailCollapsed
+        self.titleFont = titleFont
+        self.interfaceFont = interfaceFont
     }
 
     
@@ -3695,7 +3719,9 @@ public struct FfiConverterTypeSettings: FfiConverterRustBuffer {
                 sidebarWidth: FfiConverterOptionDouble.read(from: &buf), 
                 detailWidth: FfiConverterOptionDouble.read(from: &buf), 
                 sidebarCollapsed: FfiConverterBool.read(from: &buf), 
-                detailCollapsed: FfiConverterBool.read(from: &buf)
+                detailCollapsed: FfiConverterBool.read(from: &buf), 
+                titleFont: FfiConverterOptionString.read(from: &buf), 
+                interfaceFont: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -3709,6 +3735,8 @@ public struct FfiConverterTypeSettings: FfiConverterRustBuffer {
         FfiConverterOptionDouble.write(value.detailWidth, into: &buf)
         FfiConverterBool.write(value.sidebarCollapsed, into: &buf)
         FfiConverterBool.write(value.detailCollapsed, into: &buf)
+        FfiConverterOptionString.write(value.titleFont, into: &buf)
+        FfiConverterOptionString.write(value.interfaceFont, into: &buf)
     }
 }
 

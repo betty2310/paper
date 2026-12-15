@@ -194,6 +194,16 @@ pub struct ItemRow {
     pub favorite: bool,
     pub lookup_status: LookupStatus,
     pub added_at: SystemTime,
+    /// The PDF attachment the reader opens, if the item has one.
+    pub pdf_id: Option<String>,
+    /// Where the reader left that PDF (0 based), and its page count, so a
+    /// card can show how far the user read. `None` until it was opened.
+    pub last_page: Option<i32>,
+    pub page_count: Option<i32>,
+    /// The item's tags and collections, so a card can show them without
+    /// another query.
+    pub tag_ids: Vec<String>,
+    pub collection_ids: Vec<String>,
 }
 
 /// A file attached to an item.
