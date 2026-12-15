@@ -1,15 +1,22 @@
-//! The main window: title bar with tabs, sidebar, the center (the paper
-//! cards in justified rows, or a reader tab), and the inspector.
+//! The main window, in three columns that each run the full height: the
+//! sidebar, the content with its tabs on top, and the inspector. There is no
+//! title bar; the top row of each column moves the window.
+//!
+//! The Library tab is always open and shows the paper cards; the sidebar
+//! lists the library's scopes and the inspector the selected paper. A reader
+//! tab shows a PDF; its sidebar switches between the PDF's contents, its
+//! highlights, the paper's notes, and its references, and it has no
+//! inspector. Both side panels can be hidden.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName, Sizable as _, TitleBar};
+use gpui_kit::component::{Icon, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
@@ -22,12 +29,48 @@ use crate::events::{ChannelObserver, EngineEvent};
 use crate::palette::{COMMAND_PREFIX, CommandPalette, PaletteContext, PaletteEvent};
 use crate::previews::Previews;
 use crate::reader::Reader;
-use crate::theme::metrics;
+use crate::theme::{Chrome, metrics};
 use crate::works::OpenItem;
 use crate::{
     CloseTab, Find, FitWidth, NextTab, OpenSelected, PreviousTab, ShowCommands,
-    ToggleCommandPalette, ZoomIn, ZoomOut,
+    ToggleCommandPalette, ToggleLeftPanel, ToggleRightPanel, ZoomIn, ZoomOut,
 };
+
+/// What a reader tab's sidebar shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReaderPanel {
+    Contents,
+    Highlights,
+    Notes,
+    References,
+}
+
+impl ReaderPanel {
+    const ALL: [Self; 4] = [
+        Self::Contents,
+        Self::Highlights,
+        Self::Notes,
+        Self::References,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Contents => "Contents",
+            Self::Highlights => "Highlights",
+            Self::Notes => "Notes",
+            Self::References => "References",
+        }
+    }
+
+    fn icon(self) -> Lucide {
+        match self {
+            Self::Contents => Lucide::TableOfContents,
+            Self::Highlights => Lucide::Highlighter,
+            Self::Notes => Lucide::StickyNote,
+            Self::References => Lucide::Quote,
+        }
+    }
+}
 
 pub struct Workspace {
     engine: Arc<Engine>,
@@ -37,7 +80,6 @@ pub struct Workspace {
     rows_shapes: u64,
     /// What the library shows: the sidebar's scope and the search text.
     query: ItemQuery,
-    search: Entity<InputState>,
     items: Vec<ItemRow>,
     collections: Vec<CollectionNode>,
     tags: Vec<Tag>,
@@ -50,6 +92,13 @@ pub struct Workspace {
     readers: Vec<Entity<Reader>>,
     /// The reader tab in front, or `None` for the library.
     front: Option<usize>,
+    left_open: bool,
+    /// Whether the Library tab shows the inspector. A reader tab has none.
+    right_open: bool,
+    reader_panel: ReaderPanel,
+    /// The Notes panel's paper and its note, read once per paper and engine
+    /// change.
+    note: Option<(String, Option<String>)>,
     focus: FocusHandle,
     /// The inspector's paper, read once per paper and engine change instead
     /// of on each frame.
@@ -59,7 +108,6 @@ pub struct Workspace {
     palette: Option<(Entity<CommandPalette>, Option<FocusHandle>, Subscription)>,
     /// Scroll the library to the selected card on the next frame.
     reveal_selected: bool,
-    _search_changed: Subscription,
     _save_on_quit: Subscription,
     #[cfg(feature = "bench")]
     bench: Option<crate::bench::Bench>,
@@ -106,24 +154,16 @@ impl Workspace {
         cx.observe(&previews, |_, _, cx| cx.notify()).detach();
         let works = crate::works::works(cx);
         cx.observe(&works, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&works, window, |this, _, event: &OpenItem, window, cx| {
-            this.show_item(&event.0, window, cx)
+        cx.subscribe(&works, |this, _, event: &OpenItem, cx| {
+            this.show_item(&event.0, cx)
         })
         .detach();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let search_changed = cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.query.text = search.read(cx).value().to_string();
-                this.show_new_items(cx);
-            }
-        });
         let mut workspace = Self {
             engine,
             pdf,
             previews,
             rows_shapes: 0,
             query: ItemQuery::default(),
-            search,
             items: Vec::new(),
             collections: Vec::new(),
             tags: Vec::new(),
@@ -133,12 +173,15 @@ impl Workspace {
             selected: Some(0),
             readers: Vec::new(),
             front: None,
+            left_open: true,
+            right_open: true,
+            reader_panel: ReaderPanel::Contents,
+            note: None,
             focus,
             detail: None,
             abstract_expanded: false,
             palette: None,
             reveal_selected: false,
-            _search_changed: search_changed,
             // Quitting closes no tab, so the front reader's page is saved
             // here too.
             _save_on_quit: cx.on_app_quit(|this: &mut Self, cx| {
@@ -160,6 +203,7 @@ impl Workspace {
     fn reload(&mut self, events: &[EngineEvent]) {
         if events.contains(&EngineEvent::Items) || events.contains(&EngineEvent::Tags) {
             self.detail = None;
+            self.note = None;
         }
         if events.contains(&EngineEvent::Items) {
             // A change can reorder the list (a new favorite moves to the
@@ -260,11 +304,9 @@ impl Workspace {
 
     /// Opens a library item from a card: its PDF in a tab, or the paper
     /// selected in the library. A search or a list that hides it is cleared.
-    fn show_item(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_item(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.items.iter().any(|item| item.id == id) {
             self.query = ItemQuery::default();
-            self.search
-                .update(cx, |search, cx| search.set_value("", window, cx));
             self.show_new_items(cx);
         }
         let Some(index) = self.items.iter().position(|item| item.id == id) else {
@@ -383,10 +425,44 @@ impl Workspace {
         }
     }
 
-    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_left_panel(&mut self, _: &ToggleLeftPanel, _: &mut Window, cx: &mut Context<Self>) {
+        self.left_open = !self.left_open;
+        cx.notify();
+    }
+
+    fn toggle_right_panel(&mut self, _: &ToggleRightPanel, _: &mut Window, cx: &mut Context<Self>) {
+        // A reader tab has no inspector, so there the shortcut shows the
+        // library's.
+        self.right_open = self.front.is_some() || !self.right_open;
         self.bring_to_front(None, cx);
-        self.search
-            .update(cx, |search, cx| search.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Whether the inspector shows now: only beside the Library tab.
+    fn right_visible(&self) -> bool {
+        self.right_open && self.front.is_none()
+    }
+
+    /// Tells the reader how wide the content is, through the `Chrome`
+    /// global, when a panel opened or closed.
+    fn publish_chrome(&self, cx: &mut App) {
+        // An open panel and the one-pixel border between it and the content.
+        let left = if self.left_open {
+            metrics::SIDEBAR_WIDTH + px(1.)
+        } else {
+            px(0.)
+        };
+        let right = if self.right_visible() {
+            metrics::INSPECTOR_WIDTH + px(1.)
+        } else {
+            px(0.)
+        };
+        let chrome = Chrome {
+            width: left + right,
+        };
+        if cx.try_global::<Chrome>() != Some(&chrome) {
+            cx.set_global(chrome);
+        }
     }
 
     /// Opens the command palette, or closes it when it is open.
@@ -401,6 +477,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.toggle_palette(window, cx);
+    }
+
+    /// The search box is gone; ⌘F opens the palette, which finds papers.
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_none() {
+            self.toggle_palette(window, cx);
+        }
     }
 
     fn show_commands(&mut self, _: &ShowCommands, window: &mut Window, cx: &mut Context<Self>) {
@@ -551,44 +634,101 @@ impl Workspace {
         line.into_any_element()
     }
 
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The top row of a column. It moves the window like a title bar, and
+    /// the last column's row holds the window controls on Windows and Linux.
+    fn top_row(window_controls: bool) -> TitleBar {
+        TitleBar::new()
+            .window_controls(window_controls)
+            .h(metrics::TITLE_BAR_HEIGHT)
+            .pl_0()
+            .pr_0()
+            .border_b_0()
+            .bg(transparent_black())
+    }
+
+    fn panel_button(
+        id: &'static str,
+        icon: Lucide,
+        tooltip: &'static str,
+        action: impl Action,
+    ) -> Button {
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(Icon::new(icon))
+            .tooltip(tooltip)
+            .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+    }
+
+    /// The sidebar's top row: room for the traffic lights, the button that
+    /// hides the sidebar, and at its end the command palette's button.
+    fn sidebar_header(&self) -> impl IntoElement {
+        Self::top_row(false).child(
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .pl(metrics::TITLE_BAR_START)
+                .pr(metrics::GAP)
+                .child(Self::panel_button(
+                    "hide-sidebar",
+                    Lucide::PanelLeft,
+                    "Hide Sidebar",
+                    ToggleLeftPanel,
+                ))
+                .child(div().flex_1())
+                .child(Self::panel_button(
+                    "command-palette",
+                    Lucide::Search,
+                    "Command Palette",
+                    ToggleCommandPalette,
+                )),
+        )
+    }
+
+    /// The tabs over the content, as in Zed: the Library tab first and
+    /// always open, then a tab per open PDF. The tab in front joins the
+    /// content below it; the rest of the row has a line under it.
+    fn tab_bar(&self, window_controls: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (background, border, foreground, muted, fill) = (
+        let (content, border, foreground, muted, fill) = (
             theme.background,
             theme.border,
             theme.foreground,
             theme.muted_foreground,
             theme.muted,
         );
-        let title_font = crate::theme::title_font(cx);
-        // Each tab takes an equal share of the track and shows as much of
-        // its title as fits. The tab in front sits on the content color.
-        let tab = |id: ElementId, label: SharedString, front: bool| {
+        let tab = move |id: ElementId, icon: Lucide, label: SharedString, front: bool| {
             div()
                 .id(id)
                 .role(Role::Tab)
                 .aria_label(label.clone())
                 .h_full()
-                .min_w_0()
-                .px(px(10.))
+                .px(px(12.))
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .rounded(px(6.))
+                .gap(px(6.))
+                .border_r_1()
+                .border_color(border)
                 .text_size(px(12.))
                 .text_color(if front { foreground } else { muted })
-                .when(front, |tab| {
-                    tab.bg(background).border_1().border_color(border)
+                .when(front, |tab| tab.bg(content))
+                .when(!front, |tab| tab.border_b_1().hover(|tab| tab.bg(fill)))
+                // A press on a tab must not move the window. On Windows a
+                // press on the bar starts the system move loop, which
+                // swallows the release, unless the tab occludes it.
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
                 })
-                .when(!front, |tab| tab.hover(|tab| tab.bg(fill)))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(title_font.clone())
-                        .truncate()
-                        .child(label),
+                    Icon::new(icon)
+                        .size(metrics::ICON_SIZE)
+                        .text_color(if front { foreground } else { muted }),
                 )
+                .child(div().flex_1().min_w_0().truncate().child(label))
         };
         let reader_tabs: Vec<AnyElement> = self
             .readers
@@ -596,275 +736,411 @@ impl Workspace {
             .enumerate()
             .map(|(index, reader)| {
                 let front = self.front == Some(index);
-                tab(("tab", index).into(), reader.read(cx).title.clone(), front)
-                    .flex_1()
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.bring_to_front(Some(index), cx)),
-                    )
-                    .when(front, |tab| {
-                        tab.child(
+                let group = SharedString::from(format!("tab-{index}"));
+                tab(
+                    ("tab", index).into(),
+                    Lucide::FileText,
+                    reader.read(cx).title.clone(),
+                    front,
+                )
+                .group(group.clone())
+                .min_w(metrics::TAB_MIN_WIDTH)
+                .max_w(metrics::TAB_MAX_WIDTH)
+                .pr(px(6.))
+                .on_click(cx.listener(move |this, _, _, cx| this.bring_to_front(Some(index), cx)))
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, _, cx| this.close_tab(index, cx)),
+                )
+                // The close button shows on the tab in front and on hover.
+                .child(
+                    div()
+                        .flex_none()
+                        .when(!front, |close| {
+                            close
+                                .invisible()
+                                .group_hover(group, |close| close.visible())
+                        })
+                        .child(
                             Button::new(("close-tab", index))
                                 .ghost()
                                 .xsmall()
-                                .icon(IconName::Close)
+                                .icon(Icon::new(Lucide::X))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.close_tab(index, cx);
                                 })),
-                        )
-                    })
-                    .test_support()
-                    .into_any_element()
+                        ),
+                )
+                .test_support()
+                .into_any_element()
             })
             .collect();
-        let (title, subtitle) = match self.front_reader().map(|reader| reader.read(cx)) {
-            Some(reader) => (
-                "Reading".to_string(),
-                match reader.page_count() {
-                    0 => String::new(),
-                    count => format!("{count} pages"),
-                },
-            ),
-            None => (self.scope_title(), format!("{} papers", self.items.len())),
+        let underlined = move || div().h_full().border_b_1().border_color(border);
+        Self::top_row(window_controls).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .when(!self.left_open, |bar| {
+                    bar.child(
+                        underlined()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .pl(metrics::TITLE_BAR_START)
+                            .pr(px(6.))
+                            .child(Self::panel_button(
+                                "show-sidebar",
+                                Lucide::PanelLeft,
+                                "Show Sidebar",
+                                ToggleLeftPanel,
+                            )),
+                    )
+                })
+                .child(
+                    div()
+                        .id("tabs")
+                        .role(Role::TabList)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .overflow_x_scroll()
+                        .child(
+                            tab(
+                                "tab-library".into(),
+                                Lucide::LibraryBig,
+                                "Library".into(),
+                                self.front.is_none(),
+                            )
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, _, cx| this.bring_to_front(None, cx)))
+                            .test_support(),
+                        )
+                        .children(reader_tabs)
+                        // The free space after the tabs moves the window.
+                        .child(underlined().flex_1().min_w(px(24.))),
+                )
+                .when(self.front.is_none() && !self.right_open, |bar| {
+                    bar.child(
+                        underlined()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .px(metrics::GAP)
+                            .child(Self::panel_button(
+                                "show-inspector",
+                                Lucide::PanelRight,
+                                "Show Inspector",
+                                ToggleRightPanel,
+                            )),
+                    )
+                }),
+        )
+    }
+
+    /// The left panel. On the Library tab it lists the library's scopes,
+    /// collections, and tags; on a reader tab it shows that PDF's contents,
+    /// highlights, notes, or references.
+    fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.front_reader().cloned() {
+            Some(reader) => self.reader_sidebar(&reader, window, cx),
+            None => self.library_sidebar(cx),
         };
-        // gpui-component's bar moves the window and, on Windows and Linux,
-        // draws the window controls. It paints a gradient; the window's blur
-        // shows through Paper's.
-        let bar = theme.title_bar;
-        TitleBar::new()
-            .h(metrics::TITLE_BAR_HEIGHT)
-            .pl(metrics::TITLE_BAR_START)
-            .bg(bar)
+        div()
+            .w(metrics::SIDEBAR_WIDTH)
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(self.sidebar_header())
             .child(
                 div()
+                    .id("sidebar")
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(metrics::GAP)
-                    .pr(metrics::TITLE_BAR_END)
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(metrics::TITLE_WIDTH)
-                            .child(div().text_size(px(13.)).truncate().child(title))
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(muted)
-                                    .truncate()
-                                    .child(subtitle),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(metrics::TAB_TRACK_HEIGHT)
-                            .p(px(2.))
-                            .gap(px(2.))
-                            .flex()
-                            .rounded(px(8.))
-                            .bg(fill)
-                            .id("tabs")
-                            .role(Role::TabList)
-                            // A tab click must not start a window drag. On Windows a
-                            // press on the bar starts the system move loop, which
-                            // swallows the release, unless the tabs occlude it.
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                tab("tab-library".into(), "Library".into(), self.front.is_none())
-                                    .flex_none()
-                                    .w(px(72.))
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.bring_to_front(None, cx)),
-                                    )
-                                    .test_support(),
-                            )
-                            .children(reader_tabs),
-                    ),
+                    .min_h_0()
+                    .pb(metrics::GAP)
+                    .overflow_y_scroll()
+                    .child(body),
             )
     }
 
-    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, accent_bg, accent_fg, hover) = (
-            theme.muted_foreground,
-            theme.sidebar_accent,
-            theme.sidebar_accent_foreground,
-            theme.list_hover,
-        );
-        let group = move |label: &'static str| {
-            div()
-                .pt(px(12.))
-                .pb(px(4.))
-                .px(px(12.))
-                .text_size(px(11.))
-                .text_color(muted)
-                .child(label)
-        };
-        let row = move |id: ElementId, label: SharedString, selected: bool, depth: i64| {
-            div()
-                .id(id)
-                .role(Role::Link)
-                .aria_label(label.clone())
-                .h(metrics::SIDEBAR_ROW_HEIGHT)
-                .mx(px(8.))
-                .pl(px(8. + 16. * depth as f32))
-                .pr(px(8.))
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .text_size(px(13.))
-                .when(selected, |row| row.bg(accent_bg).text_color(accent_fg))
-                .when(!selected, |row| row.hover(|row| row.bg(hover)))
-                // A flex item does not shrink below its text without min_w_0,
-                // so the ellipsis needs this wrapper.
-                .child(div().flex_1().min_w_0().truncate().child(label))
-        };
-        if let Some(reader) = self.front_reader() {
-            // A reader tab: its table of contents, then the works it cites.
-            // The section that holds the page at the top of the screen is
-            // selected.
-            let (outline, current) = {
-                let reader = reader.read(cx);
-                (reader.outline().to_vec(), reader.current_page())
-            };
-            let active = outline
-                .iter()
-                .rposition(|item| item.page.is_some_and(|page| page <= current));
-            return div()
-                .id("sidebar")
-                .w(metrics::SIDEBAR_WIDTH)
-                .flex_none()
-                .h_full()
-                .overflow_y_scroll()
-                .child(group("Contents"))
-                .when(outline.is_empty(), |list| {
-                    list.child(
-                        div()
-                            .px(px(12.))
-                            .text_size(px(12.))
-                            .text_color(muted)
-                            .child("This PDF has no table of contents."),
-                    )
-                })
-                .children(outline.into_iter().enumerate().map(|(index, item)| {
-                    let reader = reader.clone();
-                    let page = item.page;
-                    row(
-                        ("outline", index).into(),
-                        item.title.into(),
-                        Some(index) == active,
-                        item.depth as i64,
-                    )
-                    .on_click(move |_, _, cx| {
-                        if let Some(page) = page {
-                            reader.update(cx, |reader, cx| reader.go_to_page(page, cx));
-                        }
-                    })
-                    .test_support()
-                }))
-                .child(group("References"))
-                .child(crate::references::panel(reader, window, cx))
-                .child(div().h(px(12.)))
-                .into_any_element();
-        }
-        let scope_row = |id: ElementId, label: SharedString, scope: Scope, depth: i64| {
+    fn library_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let scope_row = |id: ElementId,
+                         icon: Lucide,
+                         tint: Option<Hsla>,
+                         label: SharedString,
+                         scope: Scope,
+                         depth: i64| {
             let selected = self.query.scope == scope;
-            row(id, label, selected, depth)
+            sidebar_row(id, Some(icon), tint, label, selected, depth, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope.clone(), cx)))
                 .test_support()
         };
         let fixed = [
-            ("All Papers", Scope::All),
-            ("Unread", Scope::Unread),
-            ("Recently Added", Scope::RecentlyAdded),
-            ("No PDF", Scope::NoPdf),
+            ("All Papers", Lucide::LibraryBig, Scope::All),
+            ("Unread", Lucide::CircleDot, Scope::Unread),
+            ("Recently Added", Lucide::Clock, Scope::RecentlyAdded),
+            ("No PDF", Lucide::FileX, Scope::NoPdf),
         ];
         div()
-            .id("sidebar")
-            .w(metrics::SIDEBAR_WIDTH)
-            .flex_none()
-            .h_full()
-            .overflow_y_scroll()
-            .child(
-                div().px(px(8.)).pt(px(8.)).child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).size_3().text_color(muted)),
-                ),
-            )
-            .child(group("Library"))
-            .children(fixed.into_iter().map(|(label, scope)| {
+            .child(group_label("Library", muted))
+            .children(fixed.into_iter().map(|(label, icon, scope)| {
                 scope_row(
                     ElementId::Name(format!("scope-{label}").into()),
+                    icon,
+                    None,
                     label.into(),
                     scope,
                     0,
                 )
             }))
-            .child(group("Collections"))
+            .when(!self.collections.is_empty(), |list| {
+                list.child(group_label("Collections", muted))
+            })
             .children(self.collections.iter().map(|node| {
                 let scope = Scope::Collection {
                     id: node.id.clone(),
                 };
+                let icon = if self.query.scope == scope {
+                    Lucide::FolderOpen
+                } else {
+                    Lucide::Folder
+                };
                 scope_row(
                     ElementId::Name(format!("collection-{}", node.id).into()),
+                    icon,
+                    None,
                     node.name.clone().into(),
                     scope,
                     node.depth,
                 )
             }))
-            .child(group("Tags"))
+            .when(!self.tags.is_empty(), |list| {
+                list.child(group_label("Tags", muted))
+            })
             .children(self.tags.iter().map(|tag| {
                 let scope = Scope::Tag { id: tag.id.clone() };
+                // A tag's own color tints its icon; a tag without one keeps
+                // the row's color.
                 let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
                 scope_row(
                     ElementId::Name(format!("tag-{}", tag.id).into()),
+                    Lucide::Tag,
+                    color,
                     tag.name.clone().into(),
                     scope,
                     0,
                 )
-                .when_some(color, |row, color| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .size(metrics::TAG_DOT)
-                            .rounded_full()
-                            .bg(color),
-                    )
-                })
             }))
             .into_any_element()
     }
 
-    /// The sidebar's name for the papers the library shows now.
-    fn scope_title(&self) -> String {
-        let name = match &self.query.scope {
-            Scope::All => "All Papers".to_string(),
-            Scope::Unread => "Unread".to_string(),
-            Scope::RecentlyAdded => "Recently Added".to_string(),
-            Scope::NoPdf => "No PDF".to_string(),
-            Scope::Collection { id } => self
-                .collections
-                .iter()
-                .find(|node| &node.id == id)
-                .map_or_else(|| "Collection".to_string(), |node| node.name.clone()),
-            Scope::Tag { id } => self
-                .tags
-                .iter()
-                .find(|tag| &tag.id == id)
-                .map_or_else(|| "Tag".to_string(), |tag| tag.name.clone()),
+    fn reader_sidebar(
+        &mut self,
+        reader: &Entity<Reader>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (foreground, muted, fill) = (theme.foreground, theme.muted_foreground, theme.muted);
+        let modes = div()
+            .id("reader-panels")
+            .role(Role::TabList)
+            .mx(px(8.))
+            .mt(px(2.))
+            .p(px(2.))
+            .flex()
+            .gap(px(2.))
+            .rounded(px(8.))
+            .bg(fill)
+            .children(ReaderPanel::ALL.into_iter().map(|panel| {
+                let selected = self.reader_panel == panel;
+                div()
+                    .id(panel.label())
+                    .role(Role::Tab)
+                    .aria_label(panel.label())
+                    .flex_1()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .when(selected, |mode| mode.bg(cx.theme().background).shadow_xs())
+                    .when(!selected, |mode| mode.hover(|mode| mode.bg(fill)))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(panel.label()).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reader_panel = panel;
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(panel.icon())
+                            .size(metrics::ICON_SIZE)
+                            .text_color(if selected { foreground } else { muted }),
+                    )
+                    .test_support()
+            }));
+        let body = match self.reader_panel {
+            ReaderPanel::Contents => Self::contents(reader, cx),
+            ReaderPanel::Highlights => Self::highlights(reader, cx),
+            ReaderPanel::Notes => self.notes(reader, cx),
+            ReaderPanel::References => crate::references::panel(reader, window, cx),
         };
-        if self.query.text.trim().is_empty() {
-            name
-        } else {
-            format!("Search in {name}")
+        div()
+            .child(modes)
+            .child(group_label(self.reader_panel.label(), muted))
+            .child(body)
+            .into_any_element()
+    }
+
+    /// The PDF's table of contents. The section that holds the page at the
+    /// top of the screen is selected.
+    fn contents(reader: &Entity<Reader>, cx: &mut Context<Self>) -> AnyElement {
+        let (outline, current) = {
+            let reader = reader.read(cx);
+            (reader.outline().to_vec(), reader.current_page())
+        };
+        if outline.is_empty() {
+            return empty_note("This PDF has no table of contents.", cx);
         }
+        let active = outline
+            .iter()
+            .rposition(|item| item.page.is_some_and(|page| page <= current));
+        div()
+            .children(outline.into_iter().enumerate().map(|(index, item)| {
+                let reader = reader.clone();
+                let page = item.page;
+                sidebar_row(
+                    ("outline", index).into(),
+                    None,
+                    None,
+                    item.title.into(),
+                    Some(index) == active,
+                    item.depth as i64,
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    if let Some(page) = page {
+                        reader.update(cx, |reader, cx| reader.go_to_page(page, cx));
+                    }
+                })
+                .test_support()
+            }))
+            .into_any_element()
+    }
+
+    /// The PDF's highlights in page order, each with its color, its text,
+    /// and its page. A click shows its page.
+    fn highlights(reader: &Entity<Reader>, cx: &mut Context<Self>) -> AnyElement {
+        let mut annotations = reader.read(cx).annotations().to_vec();
+        if annotations.is_empty() {
+            return empty_note("Select text in the PDF and highlight it.", cx);
+        }
+        annotations.sort_by_key(|annotation| annotation.page_index);
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(annotations.into_iter().map(|annotation| {
+                let reader = reader.clone();
+                let page = annotation.page_index.max(0) as usize;
+                let text = annotation
+                    .selected_text
+                    .clone()
+                    .or_else(|| annotation.comment.clone())
+                    .unwrap_or_default();
+                div()
+                    .id(ElementId::Name(annotation.id.clone().into()))
+                    .role(Role::Link)
+                    .aria_label(text.clone())
+                    .mx(px(8.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .flex()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .hover(|row| row.bg(hover))
+                    .on_click(move |_, _, cx| {
+                        reader.update(cx, |reader, cx| reader.go_to_page(page, cx));
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(3.))
+                            .rounded_full()
+                            .bg(crate::markup::color(&annotation.color)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().text_size(px(12.)).line_clamp(3).child(text))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(muted)
+                                    .child(format!("Page {}", page + 1)),
+                            ),
+                    )
+                    .test_support()
+            }))
+            .into_any_element()
+    }
+
+    /// The paper's note, read once per paper and engine change.
+    fn notes(&mut self, reader: &Entity<Reader>, cx: &mut Context<Self>) -> AnyElement {
+        let item_id = reader.read(cx).item_id.clone();
+        if self.note.as_ref().is_none_or(|(id, _)| *id != item_id) {
+            let note = self.engine.note(&item_id).ok().flatten();
+            self.note = Some((item_id, note));
+        }
+        match self.note.as_ref().and_then(|(_, note)| note.clone()) {
+            Some(note) if !note.trim().is_empty() => div()
+                .px(px(16.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .child(note)
+                .into_any_element(),
+            _ => empty_note("This paper has no notes.", cx),
+        }
+    }
+
+    /// The right panel beside the Library tab: the selected paper's details.
+    fn inspector_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(metrics::INSPECTOR_WIDTH)
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                Self::top_row(true).child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .px(metrics::GAP)
+                        .child(Self::panel_button(
+                            "hide-inspector",
+                            Lucide::PanelRight,
+                            "Hide Inspector",
+                            ToggleRightPanel,
+                        )),
+                ),
+            )
+            .child(div().flex_1().min_h_0().child(self.inspector(cx)))
     }
 
     /// Adds dropped PDFs to the library. The engine copies each file into
@@ -980,8 +1256,9 @@ impl Render for Workspace {
                 Scroll::None => {}
             }
         }
-        let center =
-            metrics::center_width(window.viewport_size().width) - 2. * f32::from(metrics::PADDING);
+        self.publish_chrome(cx);
+        let center = metrics::center_width(window.viewport_size().width, cx)
+            - 2. * f32::from(metrics::PADDING);
         self.layout_rows(center.max(100.), cx);
         if std::mem::take(&mut self.reveal_selected)
             && let Some(selected) = self.selected
@@ -1015,10 +1292,14 @@ impl Render for Workspace {
                 .size_full(),
             ),
         };
+        let right_visible = self.right_visible();
+        // Each column runs the full height, and its top row moves the window.
+        // The root is `relative`, so an overlay such as the command palette
+        // can be its last child, placed with `absolute()` over the window.
         div()
+            .relative()
             .size_full()
             .flex()
-            .flex_col()
             .text_color(foreground)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::zoom_in))
@@ -1027,43 +1308,101 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_front_tab))
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::next_tab))
-            .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::previous_tab))
+            .on_action(cx.listener(Self::toggle_left_panel))
+            .on_action(cx.listener(Self::toggle_right_panel))
+            .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::toggle_command_palette))
             .on_action(cx.listener(Self::show_commands))
-            .child(self.title_bar(cx))
+            .when(self.left_open, |root| root.child(self.sidebar(window, cx)))
             .child(
                 div()
+                    .id("center")
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
                     .flex()
-                    .child(self.sidebar(window, cx))
-                    .child(
-                        div()
-                            .id("center")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .bg(content)
-                            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_target))
-                            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                                this.import(paths, cx)
-                            }))
-                            .border_l_1()
-                            .border_r_1()
-                            .border_color(border)
-                            .child(center),
+                    .flex_col()
+                    .border_color(border)
+                    .when(self.left_open, |center| center.border_l_1())
+                    .when(right_visible, |center| center.border_r_1())
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_target))
+                    .on_drop(
+                        cx.listener(|this, paths: &ExternalPaths, _, cx| this.import(paths, cx)),
                     )
-                    .child(
-                        div()
-                            .w(metrics::INSPECTOR_WIDTH)
-                            .flex_none()
-                            .h_full()
-                            .child(self.inspector(cx)),
-                    ),
+                    .child(self.tab_bar(!right_visible, cx))
+                    .child(div().flex_1().min_h_0().bg(content).child(center)),
             )
+            .when(right_visible, |root| root.child(self.inspector_panel(cx)))
             .when_some(palette, |root, palette| root.child(palette))
     }
+}
+
+/// A sidebar row: an optional icon, then the label, cut with an ellipsis.
+/// `tint` colors the icon, as a tag's color does.
+fn sidebar_row(
+    id: ElementId,
+    icon: Option<Lucide>,
+    tint: Option<Hsla>,
+    label: SharedString,
+    selected: bool,
+    depth: i64,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (muted, accent_bg, accent_fg, hover) = (
+        theme.muted_foreground,
+        theme.sidebar_accent,
+        theme.sidebar_accent_foreground,
+        theme.list_hover,
+    );
+    let icon_color = tint.unwrap_or(if selected { accent_fg } else { muted });
+    div()
+        .id(id)
+        .role(Role::Link)
+        .aria_label(label.clone())
+        .h(metrics::SIDEBAR_ROW_HEIGHT)
+        .mx(px(8.))
+        .pl(px(8. + 16. * depth as f32))
+        .pr(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(6.))
+        .text_size(px(13.))
+        .when(selected, |row| row.bg(accent_bg).text_color(accent_fg))
+        .when(!selected, |row| row.hover(|row| row.bg(hover)))
+        .when_some(icon, |row, icon| {
+            row.child(
+                Icon::new(icon)
+                    .size(metrics::ICON_SIZE)
+                    .text_color(icon_color),
+            )
+        })
+        // A flex item does not shrink below its text without min_w_0, so
+        // the ellipsis needs this wrapper.
+        .child(div().flex_1().min_w_0().truncate().child(label))
+}
+
+/// The small heading over a group of sidebar rows.
+fn group_label(label: &'static str, color: Hsla) -> Div {
+    div()
+        .pt(px(12.))
+        .pb(px(4.))
+        .px(px(16.))
+        .text_size(px(11.))
+        .text_color(color)
+        .child(label)
+}
+
+/// What a sidebar panel says when it has nothing to list.
+fn empty_note(text: &'static str, cx: &App) -> AnyElement {
+    div()
+        .px(px(16.))
+        .text_size(px(12.))
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+        .into_any_element()
 }
 
 /// Saves the window's own frame as a PNG after it has settled, then quits.

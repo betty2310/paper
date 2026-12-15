@@ -56,6 +56,8 @@ actions!(
         ZoomIn,
         ZoomOut,
         FitWidth,
+        ToggleLeftPanel,
+        ToggleRightPanel,
         CopySelection,
         HighlightSelection,
         OpenSettings,
@@ -157,7 +159,7 @@ fn main() {
     let pdf = start_pdfium();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             works::init(engine.clone(), cx);
@@ -187,8 +189,8 @@ fn main() {
                     titlebar: Some(TitlebarOptions {
                         title: Some("Paper".into()),
                         appears_transparent: true,
-                        // Centered in the 52 px title bar.
-                        traffic_light_position: Some(point(px(18.), px(18.))),
+                        // Centered in the 44 px top row of the sidebar.
+                        traffic_light_position: Some(point(px(18.), px(14.))),
                     }),
                     // macOS draws an NSVisualEffectView behind the whole window.
                     window_background: WindowBackgroundAppearance::Blurred,
@@ -285,6 +287,9 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
             MenuItem::action("Fit Width", FitWidth),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Sidebar", ToggleLeftPanel),
+            MenuItem::action("Toggle Inspector", ToggleRightPanel),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Show Next Tab", NextTab),
@@ -309,6 +314,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("+"), ZoomIn, None),
         KeyBinding::new(primary!("-"), ZoomOut, None),
         KeyBinding::new(primary!("0"), FitWidth, None),
+        KeyBinding::new(primary!("b"), ToggleLeftPanel, None),
+        KeyBinding::new(primary!("alt-b"), ToggleRightPanel, None),
         KeyBinding::new(primary!("c"), CopySelection, None),
         KeyBinding::new(primary!("shift-h"), HighlightSelection, None),
         KeyBinding::new(primary!("k"), ToggleCommandPalette, None),

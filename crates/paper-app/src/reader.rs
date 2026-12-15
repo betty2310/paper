@@ -401,6 +401,11 @@ impl Reader {
         }
     }
 
+    /// This PDF's highlights and notes, oldest first.
+    pub fn annotations(&self) -> &[Annotation] {
+        &self.annotations
+    }
+
     #[cfg_attr(not(feature = "bench"), allow(dead_code))]
     pub fn scroll_by(&self, distance: Pixels) {
         self.list.scroll_by(distance);
@@ -1402,7 +1407,7 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = metrics::center_width(window.viewport_size().width);
+        let width = metrics::center_width(window.viewport_size().width, cx);
         if (width - self.width).abs() >= 0.5 {
             self.width = width;
             if self.zoom == Zoom::FitWidth {

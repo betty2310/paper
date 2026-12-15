@@ -15,14 +15,15 @@ pub mod metrics {
     pub const WINDOW_HEIGHT: Pixels = px(760.);
     pub const SIDEBAR_WIDTH: Pixels = px(220.);
     pub const INSPECTOR_WIDTH: Pixels = px(340.);
-    /// The title bar row that holds the traffic lights, the list title, and the tabs.
-    pub const TITLE_BAR_HEIGHT: Pixels = px(52.);
-    pub const TAB_TRACK_HEIGHT: Pixels = px(32.);
-    /// The list's name and paper count, between the traffic lights and the tabs.
-    pub const TITLE_WIDTH: Pixels = px(140.);
+    /// The top row of each column: the traffic lights over the sidebar, the
+    /// tabs over the content, and the panel button over the inspector.
+    pub const TITLE_BAR_HEIGHT: Pixels = px(40.);
+    /// A reader tab shrinks to its minimum before the tabs scroll.
+    pub const TAB_MIN_WIDTH: Pixels = px(96.);
+    pub const TAB_MAX_WIDTH: Pixels = px(220.);
+    /// Icons in the tabs and the sidebar.
+    pub const ICON_SIZE: Pixels = px(14.);
     pub const SIDEBAR_ROW_HEIGHT: Pixels = px(28.);
-    /// A tag's color dot at the end of its sidebar row.
-    pub const TAG_DOT: Pixels = px(8.);
     pub const PADDING: Pixels = px(16.);
     pub const GAP: Pixels = px(8.);
     pub const CARD_GAP: f32 = 12.;
@@ -47,16 +48,12 @@ pub mod metrics {
     pub const TITLE_FONT: &str = "DejaVu Serif";
     /// GPUI resolves this to each system's interface font.
     pub const INTERFACE_FONT: &str = ".SystemUIFont";
-    /// The title bar's start padding: room for the traffic lights on macOS.
-    /// Elsewhere the window controls sit at the end, after `TITLE_BAR_END`.
+    /// Room for the traffic lights on macOS at the start of the top row.
+    /// Elsewhere the window controls sit at the end of the last column.
     #[cfg(target_os = "macos")]
     pub const TITLE_BAR_START: Pixels = px(84.);
     #[cfg(not(target_os = "macos"))]
-    pub const TITLE_BAR_START: Pixels = px(12.);
-    #[cfg(target_os = "macos")]
-    pub const TITLE_BAR_END: Pixels = PADDING;
-    #[cfg(not(target_os = "macos"))]
-    pub const TITLE_BAR_END: Pixels = GAP;
+    pub const TITLE_BAR_START: Pixels = px(8.);
     /// The Settings window.
     pub const SETTINGS_WIDTH: Pixels = px(520.);
     pub const SETTINGS_HEIGHT: Pixels = px(520.);
@@ -95,12 +92,34 @@ pub mod metrics {
     pub const MAX_ZOOM: f32 = 4.;
     pub const ZOOM_STEP: f32 = 1.25;
 
-    /// The width of the center pane in a window this wide. The side panes
-    /// have fixed widths.
-    pub fn center_width(window_width: Pixels) -> f32 {
-        f32::from(window_width - SIDEBAR_WIDTH - INSPECTOR_WIDTH).max(100.)
+    /// The width of the content in a window this wide. The open panels and
+    /// the borders beside the content take the rest.
+    pub fn center_width(window_width: Pixels, cx: &gpui_kit::App) -> f32 {
+        let chrome = cx
+            .try_global::<super::Chrome>()
+            .copied()
+            .unwrap_or_default();
+        f32::from(window_width - chrome.width).max(100.)
     }
 }
+
+/// The width the window gives to everything beside the content: the open
+/// panels and their borders. The workspace sets it when a panel opens or
+/// closes; the reader reads it for fit-width.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Chrome {
+    pub width: Pixels,
+}
+
+impl Default for Chrome {
+    fn default() -> Self {
+        Self {
+            width: metrics::SIDEBAR_WIDTH + metrics::INSPECTOR_WIDTH + px(2.),
+        }
+    }
+}
+
+impl Global for Chrome {}
 
 /// The font families the user picked in Settings, `None` for the system's.
 #[derive(Default, Clone, PartialEq)]
