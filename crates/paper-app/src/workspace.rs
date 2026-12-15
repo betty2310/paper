@@ -8,10 +8,11 @@ use std::time::Duration;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{IconName, Sizable as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{CollectionNode, Engine, ItemQuery, ItemRow, ReaderTabs, Tag};
+use paper_engine::{CollectionNode, Engine, ItemQuery, ItemRow, ReaderTabs, Scope, Tag};
 use paper_pdf::Pdf;
 
 use crate::cards::{self, layout};
@@ -19,7 +20,7 @@ use crate::events::{ChannelObserver, EngineEvent};
 use crate::previews::Previews;
 use crate::reader::Reader;
 use crate::theme::metrics;
-use crate::{CloseTab, FitWidth, NextTab, OpenSelected, PreviousTab, ZoomIn, ZoomOut};
+use crate::{CloseTab, Find, FitWidth, NextTab, OpenSelected, PreviousTab, ZoomIn, ZoomOut};
 
 pub struct Workspace {
     engine: Arc<Engine>,
@@ -27,6 +28,9 @@ pub struct Workspace {
     previews: Entity<Previews>,
     /// The previews' shapes version the rows were made with.
     rows_shapes: u64,
+    /// What the library shows: the sidebar's scope and the search text.
+    query: ItemQuery,
+    search: Entity<InputState>,
     items: Vec<ItemRow>,
     collections: Vec<CollectionNode>,
     tags: Vec<Tag>,
@@ -40,6 +44,7 @@ pub struct Workspace {
     /// The reader tab in front, or `None` for the library.
     front: Option<usize>,
     focus: FocusHandle,
+    _search_changed: Subscription,
     #[cfg(feature = "bench")]
     bench: Option<crate::bench::Bench>,
     _events: Task<()>,
@@ -83,11 +88,20 @@ impl Workspace {
         window.focus(&focus, cx);
         let previews = cx.new(|cx| Previews::new(engine.clone(), pdf.clone(), cx));
         cx.observe(&previews, |_, _, cx| cx.notify()).detach();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let search_changed = cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.query.text = search.read(cx).value().to_string();
+                this.show_new_items(cx);
+            }
+        });
         let mut workspace = Self {
             engine,
             pdf,
             previews,
             rows_shapes: 0,
+            query: ItemQuery::default(),
+            search,
             items: Vec::new(),
             collections: Vec::new(),
             tags: Vec::new(),
@@ -98,6 +112,7 @@ impl Workspace {
             readers: Vec::new(),
             front: None,
             focus,
+            _search_changed: search_changed,
             #[cfg(feature = "bench")]
             bench,
             _events: events,
@@ -112,10 +127,7 @@ impl Workspace {
 
     fn reload(&mut self, events: &[EngineEvent]) {
         if events.contains(&EngineEvent::Items) {
-            self.items = self
-                .engine
-                .list_items(&ItemQuery::default())
-                .unwrap_or_default();
+            self.items = self.engine.list_items(&self.query).unwrap_or_default();
             self.rows_width = 0.;
         }
         if events.contains(&EngineEvent::Collections) {
@@ -299,6 +311,12 @@ impl Workspace {
         }
     }
 
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_to_front(None, cx);
+        self.search
+            .update(cx, |search, cx| search.focus(window, cx));
+    }
+
     fn next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
         let count = self.readers.len() + 1;
         let position = self.front.map_or(0, |tab| tab + 1);
@@ -453,10 +471,7 @@ impl Workspace {
                     count => format!("{count} pages"),
                 },
             ),
-            None => (
-                "All Papers".to_string(),
-                format!("{} papers", self.items.len()),
-            ),
+            None => (self.scope_title(), format!("{} papers", self.items.len())),
         };
         div()
             .id("title-bar")
@@ -479,9 +494,15 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .w(px(120.))
-                    .child(div().text_size(px(13.)).child(title))
-                    .child(div().text_size(px(11.)).text_color(muted).child(subtitle)),
+                    .w(metrics::TITLE_WIDTH)
+                    .child(div().text_size(px(13.)).truncate().child(title))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(muted)
+                            .truncate()
+                            .child(subtitle),
+                    ),
             )
             .child(
                 div()
@@ -510,17 +531,26 @@ impl Workspace {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let group = |label: &'static str| {
+        let (muted, accent_bg, accent_fg, hover) = (
+            theme.muted_foreground,
+            theme.sidebar_accent,
+            theme.sidebar_accent_foreground,
+            theme.list_hover,
+        );
+        let group = move |label: &'static str| {
             div()
                 .pt(px(12.))
                 .pb(px(4.))
                 .px(px(12.))
                 .text_size(px(11.))
-                .text_color(theme.muted_foreground)
+                .text_color(muted)
                 .child(label)
         };
-        let row = |label: SharedString, selected: bool, depth: i64| {
+        let row = move |id: ElementId, label: SharedString, selected: bool, depth: i64| {
             div()
+                .id(id)
+                .role(Role::Link)
+                .aria_label(label.clone())
                 .h(metrics::SIDEBAR_ROW_HEIGHT)
                 .mx(px(8.))
                 .pl(px(8. + 16. * depth as f32))
@@ -529,10 +559,8 @@ impl Workspace {
                 .items_center()
                 .rounded(px(6.))
                 .text_size(px(13.))
-                .when(selected, |row| {
-                    row.bg(theme.sidebar_accent)
-                        .text_color(theme.sidebar_accent_foreground)
-                })
+                .when(selected, |row| row.bg(accent_bg).text_color(accent_fg))
+                .when(!selected, |row| row.hover(|row| row.bg(hover)))
                 // A flex item does not shrink below its text without min_w_0,
                 // so the ellipsis needs this wrapper.
                 .child(div().flex_1().min_w_0().truncate().child(label))
@@ -547,7 +575,6 @@ impl Workspace {
             let active = outline
                 .iter()
                 .rposition(|item| item.page.is_some_and(|page| page <= current));
-            let hover = theme.list_hover;
             return div()
                 .id("sidebar")
                 .w(metrics::SIDEBAR_WIDTH)
@@ -560,7 +587,7 @@ impl Workspace {
                         div()
                             .px(px(12.))
                             .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
+                            .text_color(muted)
                             .child("This PDF has no table of contents."),
                     )
                 })
@@ -568,14 +595,11 @@ impl Workspace {
                     let reader = reader.clone();
                     let page = item.page;
                     row(
-                        item.title.clone().into(),
+                        ("outline", index).into(),
+                        item.title.into(),
                         Some(index) == active,
                         item.depth as i64,
                     )
-                    .id(("outline", index))
-                    .role(Role::Link)
-                    .aria_label(item.title.clone())
-                    .hover(move |row| row.bg(hover))
                     .on_click(move |_, _, cx| {
                         if let Some(page) = page {
                             reader.update(cx, |reader, cx| reader.go_to_page(page, cx));
@@ -585,30 +609,138 @@ impl Workspace {
                 }))
                 .into_any_element();
         }
+        let scope_row = |id: ElementId, label: SharedString, scope: Scope, depth: i64| {
+            let selected = self.query.scope == scope;
+            row(id, label, selected, depth)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope.clone(), cx)))
+                .test_support()
+        };
+        let fixed = [
+            ("All Papers", Scope::All),
+            ("Unread", Scope::Unread),
+            ("Recently Added", Scope::RecentlyAdded),
+            ("No PDF", Scope::NoPdf),
+        ];
         div()
             .id("sidebar")
             .w(metrics::SIDEBAR_WIDTH)
             .flex_none()
             .h_full()
             .overflow_y_scroll()
+            .child(
+                div().px(px(8.)).pt(px(8.)).child(
+                    Input::new(&self.search)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).size_3().text_color(muted)),
+                ),
+            )
             .child(group("Library"))
-            .child(row("All Papers".into(), true, 0))
-            .child(row("Unread".into(), false, 0))
-            .child(row("Recently Added".into(), false, 0))
-            .child(row("No PDF".into(), false, 0))
+            .children(fixed.into_iter().map(|(label, scope)| {
+                scope_row(
+                    ElementId::Name(format!("scope-{label}").into()),
+                    label.into(),
+                    scope,
+                    0,
+                )
+            }))
             .child(group("Collections"))
-            .children(
-                self.collections
-                    .iter()
-                    .map(|node| row(node.name.clone().into(), false, node.depth)),
-            )
+            .children(self.collections.iter().map(|node| {
+                let scope = Scope::Collection {
+                    id: node.id.clone(),
+                };
+                scope_row(
+                    ElementId::Name(format!("collection-{}", node.id).into()),
+                    node.name.clone().into(),
+                    scope,
+                    node.depth,
+                )
+            }))
             .child(group("Tags"))
-            .children(
-                self.tags
-                    .iter()
-                    .map(|tag| row(tag.name.clone().into(), false, 0)),
-            )
+            .children(self.tags.iter().map(|tag| {
+                let scope = Scope::Tag { id: tag.id.clone() };
+                scope_row(
+                    ElementId::Name(format!("tag-{}", tag.id).into()),
+                    tag.name.clone().into(),
+                    scope,
+                    0,
+                )
+            }))
             .into_any_element()
+    }
+
+    /// The sidebar's name for the papers the library shows now.
+    fn scope_title(&self) -> String {
+        let name = match &self.query.scope {
+            Scope::All => "All Papers".to_string(),
+            Scope::Unread => "Unread".to_string(),
+            Scope::RecentlyAdded => "Recently Added".to_string(),
+            Scope::NoPdf => "No PDF".to_string(),
+            Scope::Collection { id } => self
+                .collections
+                .iter()
+                .find(|node| &node.id == id)
+                .map_or_else(|| "Collection".to_string(), |node| node.name.clone()),
+            Scope::Tag { id } => self
+                .tags
+                .iter()
+                .find(|tag| &tag.id == id)
+                .map_or_else(|| "Tag".to_string(), |tag| tag.name.clone()),
+        };
+        if self.query.text.trim().is_empty() {
+            name
+        } else {
+            format!("Search in {name}")
+        }
+    }
+
+    /// Adds dropped PDFs to the library. The engine copies each file into
+    /// the library and leaves the original where it was; its observer then
+    /// tells the window about the new paper.
+    fn import(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        for path in paths.paths() {
+            if !path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+            {
+                continue;
+            }
+            let engine = self.engine.clone();
+            let path = path.display().to_string();
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = engine.import_pdf(&path).await {
+                        eprintln!("paper-app: cannot add {path}: {error}");
+                    }
+                })
+                .detach();
+        }
+    }
+
+    /// What the library says when it has no papers to show.
+    fn empty_message(&self) -> String {
+        let text = self.query.text.trim();
+        if !text.is_empty() {
+            format!("No papers match \u{201c}{text}\u{201d}.")
+        } else if self.query.scope == Scope::All {
+            "No papers yet. Drop a PDF on the window to add one.".to_string()
+        } else {
+            "No papers here.".to_string()
+        }
+    }
+
+    fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.query.scope = scope;
+        self.show_new_items(cx);
+    }
+
+    /// Lists the items for the query again, from the top.
+    fn show_new_items(&mut self, cx: &mut Context<Self>) {
+        self.reload(&[EngineEvent::Items]);
+        self.rows.clear();
+        self.selected = (!self.items.is_empty()).then_some(0);
+        self.bring_to_front(None, cx);
+        cx.notify();
     }
 
     fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -670,8 +802,16 @@ impl Render for Workspace {
         let foreground = theme.foreground;
         let content = theme.background;
         let border = theme.border;
+        let drop_target = theme.primary.opacity(0.08);
         let center = match self.front_reader() {
             Some(reader) => div().size_full().child(reader.clone()),
+            None if self.items.is_empty() => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted_foreground)
+                .child(self.empty_message()),
             None => div().size_full().pt(metrics::PADDING).child(
                 list(
                     self.list_state.clone(),
@@ -692,6 +832,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_front_tab))
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::previous_tab))
             .child(self.title_bar(cx))
             .child(
@@ -702,10 +843,15 @@ impl Render for Workspace {
                     .child(self.sidebar(cx))
                     .child(
                         div()
+                            .id("center")
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .bg(content)
+                            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_target))
+                            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                this.import(paths, cx)
+                            }))
                             .border_l_1()
                             .border_r_1()
                             .border_color(border)

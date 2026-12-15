@@ -18,6 +18,8 @@ pub mod metrics {
     /// The title bar row that holds the traffic lights, the list title, and the tabs.
     pub const TITLE_BAR_HEIGHT: Pixels = px(52.);
     pub const TAB_TRACK_HEIGHT: Pixels = px(32.);
+    /// The list's name and paper count, between the traffic lights and the tabs.
+    pub const TITLE_WIDTH: Pixels = px(140.);
     pub const SIDEBAR_ROW_HEIGHT: Pixels = px(28.);
     pub const PADDING: Pixels = px(16.);
     pub const GAP: Pixels = px(8.);

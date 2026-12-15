@@ -33,6 +33,7 @@ actions!(
         Quit,
         CloseTab,
         OpenSelected,
+        Find,
         NextTab,
         PreviousTab,
         ZoomIn,
@@ -170,6 +171,7 @@ fn init_menus(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("enter", OpenSelected, None),
+        KeyBinding::new("cmd-f", Find, None),
         KeyBinding::new("cmd-}", NextTab, None),
         KeyBinding::new("cmd-{", PreviousTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -186,6 +188,7 @@ fn init_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
         ]),
+        Menu::new("Edit").items([MenuItem::action("Find", Find)]),
         Menu::new("View").items([
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
