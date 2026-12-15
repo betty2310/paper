@@ -1,0 +1,26 @@
+[package]
+name = "paper-app"
+description = "The Paper desktop app in GPUI. Phase 0 spike: library window only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+paper-engine.workspace = true
+# One dependency for GPUI (official 0.3.0), gpui-base, and gpui-component.
+# It turns on runtime shaders, so a Mac without full Xcode can build it.
+gpui-kit = "=1.0.0"
+# GPUI already uses it, so it adds no new crate to the build.
+async-channel = "2.5"
+# Only for `--capture`, which saves the window's own frame as a PNG.
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSColor", "NSColorSpace", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+
+[features]
+# `render_to_image` needs GPUI's test support. It draws only GPUI's scene,
+# not the AppKit parts (blur, traffic lights, menus).
+capture = ["gpui-kit/test-support", "dep:image"]
