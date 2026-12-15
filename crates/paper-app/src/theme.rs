@@ -36,9 +36,27 @@ pub mod metrics {
     pub const RING_GAP: Pixels = px(3.);
     /// Between a card's well and its picture.
     pub const CARD_INSET: Pixels = px(4.);
-    /// macOS hides its system serif behind a dot, as it does `.SystemUIFont`.
+    /// The serif for paper titles. macOS hides its system serif behind a
+    /// dot, as it does `.SystemUIFont`. Windows ships Georgia, and nearly
+    /// every Linux desktop ships DejaVu.
+    #[cfg(target_os = "macos")]
     pub const TITLE_FONT: &str = ".New York";
+    #[cfg(target_os = "windows")]
+    pub const TITLE_FONT: &str = "Georgia";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    pub const TITLE_FONT: &str = "DejaVu Serif";
+    /// GPUI resolves this to each system's interface font.
     pub const INTERFACE_FONT: &str = ".SystemUIFont";
+    /// The title bar's start padding: room for the traffic lights on macOS.
+    /// Elsewhere the window controls sit at the end, after `TITLE_BAR_END`.
+    #[cfg(target_os = "macos")]
+    pub const TITLE_BAR_START: Pixels = px(84.);
+    #[cfg(not(target_os = "macos"))]
+    pub const TITLE_BAR_START: Pixels = px(12.);
+    #[cfg(target_os = "macos")]
+    pub const TITLE_BAR_END: Pixels = PADDING;
+    #[cfg(not(target_os = "macos"))]
+    pub const TITLE_BAR_END: Pixels = GAP;
     /// The Settings window, as in the Swift app.
     pub const SETTINGS_WIDTH: Pixels = px(520.);
     pub const SETTINGS_HEIGHT: Pixels = px(520.);

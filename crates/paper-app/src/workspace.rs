@@ -9,7 +9,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::component::{Icon, IconName, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
@@ -499,59 +499,64 @@ impl Workspace {
             ),
             None => (self.scope_title(), format!("{} papers", self.items.len())),
         };
-        div()
-            .id("title-bar")
+        // gpui-component's bar moves the window and, on Windows and Linux,
+        // draws the window controls. It paints a gradient; the window's blur
+        // shows through Paper's.
+        let bar = theme.title_bar;
+        TitleBar::new()
             .h(metrics::TITLE_BAR_HEIGHT)
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(metrics::GAP)
-            .pl(px(84.))
-            .pr(metrics::PADDING)
-            .border_b_1()
-            .border_color(theme.title_bar_border)
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .w(metrics::TITLE_WIDTH)
-                    .child(div().text_size(px(13.)).truncate().child(title))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .truncate()
-                            .child(subtitle),
-                    ),
-            )
+            .pl(metrics::TITLE_BAR_START)
+            .bg(bar)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h(metrics::TAB_TRACK_HEIGHT)
-                    .p(px(2.))
-                    .gap(px(2.))
+                    .h_full()
                     .flex()
-                    .rounded(px(8.))
-                    .bg(fill)
-                    .id("tabs")
-                    .role(Role::TabList)
-                    // A tab click must not start a window drag.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .items_center()
+                    .gap(metrics::GAP)
+                    .pr(metrics::TITLE_BAR_END)
                     .child(
-                        tab("tab-library".into(), "Library".into(), self.front.is_none())
+                        div()
                             .flex_none()
-                            .w(px(72.))
-                            .on_click(cx.listener(|this, _, _, cx| this.bring_to_front(None, cx)))
-                            .test_support(),
+                            .w(metrics::TITLE_WIDTH)
+                            .child(div().text_size(px(13.)).truncate().child(title))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(muted)
+                                    .truncate()
+                                    .child(subtitle),
+                            ),
                     )
-                    .children(reader_tabs),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(metrics::TAB_TRACK_HEIGHT)
+                            .p(px(2.))
+                            .gap(px(2.))
+                            .flex()
+                            .rounded(px(8.))
+                            .bg(fill)
+                            .id("tabs")
+                            .role(Role::TabList)
+                            // A tab click must not start a window drag. On Windows a
+                            // press on the bar starts the system move loop, which
+                            // swallows the release, unless the tabs occlude it.
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                tab("tab-library".into(), "Library".into(), self.front.is_none())
+                                    .flex_none()
+                                    .w(px(72.))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.bring_to_front(None, cx)),
+                                    )
+                                    .test_support(),
+                            )
+                            .children(reader_tabs),
+                    ),
             )
     }
 

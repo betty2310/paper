@@ -5756,6 +5756,7 @@ name = "paper-app"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "directories",
  "gpui-kit",
  "hdrhistogram",
  "image",

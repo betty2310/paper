@@ -13,6 +13,8 @@ paper-pdf.workspace = true
 gpui-kit = "=1.0.0"
 # GPUI already uses it, so it adds no new crate to the build.
 async-channel = "2.5"
+# Finds the Documents folder for a first library.
+directories.workspace = true
 # GPUI's own image crate: page bitmaps reach it as `image::Frame`s, and
 # `--capture` saves PNGs with it.
 image = { version = "0.25", default-features = false, features = ["png"] }

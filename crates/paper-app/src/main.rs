@@ -1,13 +1,24 @@
 //! Paper's desktop app in GPUI: the library and the PDF reader.
 //!
-//! Usage: paper-app <library dir> [--capture <png>] [--bench <seconds> [--out <json>]]
+//! Usage: paper-app [<library dir>] [--capture <png>] [--bench <seconds> [--out <json>]]
+//!
+//! `PAPER_SETTINGS_DIR` replaces the folder of `settings.json`, so test runs
+//! leave the user's settings and recent libraries alone.
+//!
+//! Without a library folder, the app opens `PAPER_LIBRARY`, then the most
+//! recent library, and with none it creates `Paper Library` in the user's
+//! Documents folder, as the Swift app does. A folder that holds no library
+//! yet becomes a new one.
 //!
 //! `--bench` needs the `bench` feature and `--capture` the `capture` feature.
 //!
 //! PDFium is a shared library beside the app. The app looks for it in
-//! `PAPER_PDFIUM_DIR`, then next to the executable, then in the app bundle's
-//! `Frameworks` folder. Without it, the library works and reader tabs say
-//! that PDFium is missing.
+//! `PAPER_PDFIUM_DIR`, then next to the executable, then in `../lib/paper` (the
+//! Linux package), then in the app bundle's `Frameworks` folder. Without it,
+//! the library works and reader tabs say that PDFium is missing.
+
+// A release build on Windows opens no console window next to the app.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(feature = "bench")]
 mod bench;
@@ -28,7 +39,7 @@ use std::time::Instant;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
-use paper_engine::Engine;
+use paper_engine::{Engine, EngineOptions};
 use paper_pdf::Pdf;
 
 actions!(
@@ -60,15 +71,12 @@ pub struct Launch {
 }
 
 const USAGE: &str =
-    "usage: paper-app <library dir> [--capture <png>] [--bench <seconds> [--out <json>]]";
+    "usage: paper-app [<library dir>] [--capture <png>] [--bench <seconds> [--out <json>]]";
 
 fn main() {
     let started = Instant::now();
     let mut args = std::env::args().skip(1);
-    let Some(library) = args.next().map(PathBuf::from) else {
-        eprintln!("{USAGE}");
-        std::process::exit(2);
-    };
+    let mut library = None;
     let mut launch = Launch {
         capture: None,
         #[cfg(feature = "bench")]
@@ -76,6 +84,13 @@ fn main() {
         started,
     };
     while let Some(flag) = args.next() {
+        if !flag.starts_with("--") {
+            if library.replace(PathBuf::from(flag)).is_some() {
+                eprintln!("{USAGE}");
+                std::process::exit(2);
+            }
+            continue;
+        }
         let value = args.next().unwrap_or_else(|| {
             eprintln!("{USAGE}");
             std::process::exit(2);
@@ -105,7 +120,28 @@ fn main() {
             }
         }
     }
-    let engine = match Engine::open_library(&library) {
+    // Test runs keep their own settings file, and with it the recent list.
+    let settings_dir = std::env::var_os("PAPER_SETTINGS_DIR").map(PathBuf::from);
+    let recent = match &settings_dir {
+        Some(dir) => paper_engine::recent_libraries_in(dir),
+        None => paper_engine::recent_libraries(),
+    };
+    let library = library
+        .or_else(|| std::env::var_os("PAPER_LIBRARY").map(PathBuf::from))
+        .or_else(|| recent.first().map(PathBuf::from))
+        .unwrap_or_else(default_library);
+    // The recent list keeps the full path, which works from any folder.
+    let library = std::fs::canonicalize(&library).unwrap_or(library);
+    let options = EngineOptions {
+        settings_dir,
+        ..EngineOptions::default()
+    };
+    let opened = if paper_engine::is_library(&library) {
+        Engine::open_library_with(&library, options)
+    } else {
+        Engine::create_library_with(&library, options)
+    };
+    let engine = match opened {
         Ok(engine) => Arc::new(engine),
         Err(error) => {
             eprintln!("paper-app: cannot open {}: {error}", library.display());
@@ -150,6 +186,9 @@ fn main() {
                     // macOS draws an NSVisualEffectView behind the whole window.
                     window_background: WindowBackgroundAppearance::Blurred,
                     window_min_size: Some(size(px(760.), px(440.))),
+                    // Linux desktops match the window to paper.desktop and
+                    // its icon by this ID.
+                    app_id: Some("paper".into()),
                     ..TitleBar::window_options()
                 },
                 cx,
@@ -162,6 +201,19 @@ fn main() {
         });
 }
 
+/// Where a first launch puts the library: `Paper Library` in Documents, or
+/// in the home folder when the system names no Documents folder.
+fn default_library() -> PathBuf {
+    let dirs = directories::UserDirs::new();
+    dirs.as_ref()
+        .and_then(|dirs| dirs.document_dir())
+        .or_else(|| dirs.as_ref().map(|dirs| dirs.home_dir()))
+        .map_or_else(
+            || PathBuf::from("Paper Library"),
+            |dir| dir.join("Paper Library"),
+        )
+}
+
 /// Starts the PDFium worker from the first folder that holds the library.
 fn start_pdfium() -> Option<Pdf> {
     let exe_dir = std::env::current_exe()
@@ -171,6 +223,7 @@ fn start_pdfium() -> Option<Pdf> {
         .map(PathBuf::from)
         .into_iter()
         .chain(exe_dir.clone())
+        .chain(exe_dir.clone().map(|dir| dir.join("../lib/paper")))
         .chain(exe_dir.map(|dir| dir.join("../Frameworks")));
     let mut errors = Vec::new();
     for dir in candidates {
@@ -183,27 +236,24 @@ fn start_pdfium() -> Option<Pdf> {
     None
 }
 
+/// A shortcut with the platform's main modifier: ⌘ on macOS, Ctrl on
+/// Windows and Linux. GPUI's `secondary-` does this only for keymaps that
+/// name their system, not in `KeyBinding::new`.
+macro_rules! primary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
 /// The app menu. macOS shows it in its menu bar as a real NSMenu, with the
 /// shortcuts next to the items.
 fn init_menus(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("enter", OpenSelected, None),
-        KeyBinding::new("cmd-f", Find, None),
-        KeyBinding::new("cmd-}", NextTab, None),
-        KeyBinding::new("cmd-{", PreviousTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("cmd-0", FitWidth, None),
-        KeyBinding::new("cmd-c", CopySelection, None),
-        KeyBinding::new("cmd-shift-h", HighlightSelection, None),
-    ]);
+    cx.bind_keys(key_bindings());
     cx.set_menus([
         Menu::new("Paper").items([
             MenuItem::action("Settings…", OpenSettings),
@@ -232,4 +282,35 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Show Previous Tab", PreviousTab),
         ]),
     ]);
+}
+
+/// Every shortcut, with the platform's main modifier.
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(primary!("q"), Quit, None),
+        KeyBinding::new(primary!(","), OpenSettings, None),
+        KeyBinding::new(primary!("w"), CloseTab, None),
+        KeyBinding::new("enter", OpenSelected, None),
+        KeyBinding::new(primary!("f"), Find, None),
+        KeyBinding::new(primary!("}"), NextTab, None),
+        KeyBinding::new(primary!("{"), PreviousTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new(primary!("="), ZoomIn, None),
+        KeyBinding::new(primary!("+"), ZoomIn, None),
+        KeyBinding::new(primary!("-"), ZoomOut, None),
+        KeyBinding::new(primary!("0"), FitWidth, None),
+        KeyBinding::new(primary!("c"), CopySelection, None),
+        KeyBinding::new(primary!("shift-h"), HighlightSelection, None),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    /// `KeyBinding::new` panics on a keystroke it cannot parse, which would
+    /// stop the app at launch on that system.
+    #[test]
+    fn every_shortcut_parses() {
+        assert!(super::key_bindings().len() > 10);
+    }
 }

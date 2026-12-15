@@ -24,14 +24,17 @@ use crate::theme::{self, Fonts, metrics};
 type FontSelect = SelectState<SearchableVec<String>>;
 
 const SYSTEM: &str = " (System)";
+/// The names of `metrics::TITLE_FONT` and `INTERFACE_FONT` in the lists.
 #[cfg(target_os = "macos")]
 const SYSTEM_SERIF: &str = "New York";
 #[cfg(not(target_os = "macos"))]
-const SYSTEM_SERIF: &str = "Serif";
+const SYSTEM_SERIF: &str = metrics::TITLE_FONT;
 #[cfg(target_os = "macos")]
 const SYSTEM_SANS: &str = "San Francisco";
-#[cfg(not(target_os = "macos"))]
-const SYSTEM_SANS: &str = "Sans Serif";
+#[cfg(target_os = "windows")]
+const SYSTEM_SANS: &str = "Segoe UI";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const SYSTEM_SANS: &str = "System";
 
 const EMAIL_HELP: &str = "Sent in the user agent to Crossref and OpenAlex, as their polite usage rules ask. It gets you the faster request pool.";
 const OPENALEX_HELP: &str = "Only needed if you have a key; lookups work without one.";
@@ -415,7 +418,7 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (foreground, border) = (theme.foreground, theme.border);
+        let (foreground, border, bar) = (theme.foreground, theme.border, theme.title_bar);
         let background = theme::window_background(cx);
         let content = match self.pane {
             Pane::General => self.general(cx),
@@ -436,24 +439,33 @@ impl Render for SettingsView {
                     .flex_none()
                     .border_b_1()
                     .border_color(border)
-                    .on_mouse_down(MouseButton::Left, |event, window, _| {
-                        if event.click_count == 2 {
-                            window.titlebar_double_click();
-                        } else {
-                            window.start_window_move();
-                        }
-                    })
+                    // The title centers on the whole window, over the
+                    // traffic lights' row; Windows and Linux add their
+                    // window controls at its end.
                     .child(
-                        div()
+                        TitleBar::new()
                             .h(metrics::SETTINGS_TITLE_HEIGHT)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.pane.title()),
+                            .pl(px(0.))
+                            .bg(bar)
+                            .border_b_0()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .justify_center()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(self.pane.title()),
+                            ),
                     )
                     .child(
                         div()
+                            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                                if event.click_count == 2 {
+                                    window.titlebar_double_click();
+                                } else {
+                                    window.start_window_move();
+                                }
+                            })
                             .h(metrics::SETTINGS_TOOLBAR_HEIGHT)
                             .flex()
                             .items_center()
