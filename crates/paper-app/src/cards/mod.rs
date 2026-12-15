@@ -2,40 +2,34 @@
 
 pub mod layout;
 
+use std::sync::Arc;
+
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{ItemRow, LookupStatus};
 
+use crate::previews::{Previews, UNKNOWN_SHAPE};
 use crate::theme::metrics;
 
-/// Spike stand-in: the engine stores no figure shapes yet, and the fixture
-/// library has no PDFs, so each paper gets one of the shapes seen in real
-/// papers, picked from its id. `None` stands for a paper without a figure,
-/// which shows its letter tile at 1:1.
-fn figure_shape(item: &ItemRow) -> Option<f32> {
-    const SHAPES: [Option<f32>; 7] = [
-        Some(1.6),
-        Some(2.4),
-        Some(1.3),
-        Some(0.8),
-        Some(1.9),
-        Some(1.1),
-        None,
-    ];
-    let hash = item.id.bytes().fold(0u32, |hash, byte| {
-        hash.wrapping_mul(31).wrapping_add(u32::from(byte))
-    });
-    SHAPES[hash as usize % SHAPES.len()]
-}
-
-/// The card's shape (width to height) for the layout.
-pub fn shape(item: &ItemRow) -> f32 {
-    figure_shape(item).unwrap_or(1.0)
+/// The card's shape (width to height) for the layout: its picture's shape,
+/// or 1:1 for the letter tile of a paper without a PDF.
+pub fn shape(item: &ItemRow, previews: &Previews) -> f32 {
+    match item.pdf_id.as_deref() {
+        Some(id) => previews.shape(id).unwrap_or(UNKNOWN_SHAPE),
+        None => 1.0,
+    }
 }
 
 /// One card: the figure well, then the title, the metadata, and the tag line.
-pub fn card(item: &ItemRow, width: f32, height: f32, selected: bool, cx: &App) -> Div {
+pub fn card(
+    item: &ItemRow,
+    picture: Option<Arc<RenderImage>>,
+    width: f32,
+    height: f32,
+    selected: bool,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let identified = item.lookup_status == LookupStatus::Done;
     let well = div()
@@ -48,11 +42,27 @@ pub fn card(item: &ItemRow, width: f32, height: f32, selected: bool, cx: &App) -
         .flex()
         .items_center()
         .justify_center()
-        .when(selected, |well| well.border_2().border_color(theme.primary))
-        .child(if figure_shape(item).is_some() {
-            figure_stand_in(width, height)
-        } else {
-            letter_tile(item, cx)
+        .when(item.has_pdf, |well| {
+            // Figures are drawn on white, as on the page.
+            well.bg(gpui_kit::white())
+                .p(metrics::CARD_INSET)
+                .border_1()
+                .border_color(theme.border)
+        })
+        .when_some(picture, |well, picture| {
+            well.child(img(picture).size_full().object_fit(ObjectFit::Contain))
+        })
+        .when(!item.has_pdf, |well| well.child(letter_tile(item, cx)))
+        .when_some(read_share(item), |well, share| {
+            well.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .h(px(3.))
+                    .w(relative(share))
+                    .bg(theme.primary),
+            )
         });
     let meta = if identified {
         [
@@ -74,7 +84,23 @@ pub fn card(item: &ItemRow, width: f32, height: f32, selected: bool, cx: &App) -
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(well)
+        .child(
+            // The ring sits outside the well, so it shows on white figures
+            // in Dark Mode too.
+            div().relative().child(well).when(selected, |frame| {
+                frame.child(
+                    div()
+                        .absolute()
+                        .top(-metrics::RING_GAP)
+                        .left(-metrics::RING_GAP)
+                        .right(-metrics::RING_GAP)
+                        .bottom(-metrics::RING_GAP)
+                        .rounded(metrics::CARD_RADIUS + metrics::RING_GAP)
+                        .border_2()
+                        .border_color(theme.primary),
+                )
+            }),
+        )
         .child(
             div()
                 .px(px(2.))
@@ -108,14 +134,10 @@ pub fn card(item: &ItemRow, width: f32, height: f32, selected: bool, cx: &App) -
         )
 }
 
-/// A white page region where the cached figure preview will go.
-fn figure_stand_in(width: f32, height: f32) -> Div {
-    div()
-        .w(px(width * 0.86))
-        .h(px(height * 0.86))
-        .bg(gpui_kit::white())
-        .rounded(px(2.))
-        .shadow_sm()
+/// How far the paper was read, from 0 to 1, once it was opened.
+fn read_share(item: &ItemRow) -> Option<f32> {
+    let (page, count) = (item.last_page?, item.page_count?);
+    (count > 1).then(|| (page as f32 / (count - 1) as f32).clamp(0., 1.))
 }
 
 fn letter_tile(item: &ItemRow, cx: &App) -> Div {

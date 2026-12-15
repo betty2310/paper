@@ -103,8 +103,16 @@ enum Request {
     Render {
         document: DocumentId,
         page: usize,
-        /// Pixels per point.
-        scale: f32,
+        width: u32,
+        height: u32,
+        reply: mpsc::Sender<Result<Bitmap>>,
+    },
+    RenderRegion {
+        document: DocumentId,
+        page: usize,
+        region: Rect,
+        width: u32,
+        height: u32,
         reply: mpsc::Sender<Result<Bitmap>>,
     },
     Outline(DocumentId, mpsc::Sender<Result<Vec<OutlineItem>>>),
@@ -152,12 +160,42 @@ impl Pdf {
         self.ask(|reply| Request::Open(path.to_path_buf(), reply))
     }
 
-    /// Renders a whole page at `scale` pixels per point, on white.
-    pub fn render(&self, document: DocumentId, page: usize, scale: f32) -> Result<Bitmap> {
+    /// Renders a whole page, on white, into a bitmap of exactly `width` ×
+    /// `height` pixels. The caller picks the size so that the bitmap maps
+    /// one to one onto the screen's pixels.
+    pub fn render(
+        &self,
+        document: DocumentId,
+        page: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<Bitmap> {
         self.ask(|reply| Request::Render {
             document,
             page,
-            scale,
+            width,
+            height,
+            reply,
+        })
+    }
+
+    /// Renders the part of a page inside `region` (PDF user space) into a
+    /// bitmap of exactly `width` × `height` pixels, such as a paper's first
+    /// figure for its card.
+    pub fn render_region(
+        &self,
+        document: DocumentId,
+        page: usize,
+        region: Rect,
+        width: u32,
+        height: u32,
+    ) -> Result<Bitmap> {
+        self.ask(|reply| Request::RenderRegion {
+            document,
+            page,
+            region,
+            width,
+            height,
             reply,
         })
     }
@@ -220,11 +258,24 @@ fn serve(pdfium: Pdfium, requests: mpsc::Receiver<Request>) {
             Request::Render {
                 document,
                 page,
-                scale,
+                width,
+                height,
                 reply,
             } => {
                 let _ = reply.send(with_page(&documents, document, page, |page| {
-                    render(page, scale)
+                    render(page, width, height)
+                }));
+            }
+            Request::RenderRegion {
+                document,
+                page,
+                region,
+                width,
+                height,
+                reply,
+            } => {
+                let _ = reply.send(with_page(&documents, document, page, |page| {
+                    render_region(page, region, width, height)
                 }));
             }
             Request::Outline(document, reply) => {
@@ -266,9 +317,9 @@ fn with_page<T>(
     f(&page)
 }
 
-fn render(page: &PdfPage<'_>, scale: f32) -> Result<Bitmap> {
+fn render(page: &PdfPage<'_>, width: u32, height: u32) -> Result<Bitmap> {
     let config = PdfRenderConfig::new()
-        .scale_page_by_factor(scale)
+        .set_target_size(width.max(1) as i32, height.max(1) as i32)
         .set_format(PdfBitmapFormat::BGRA)
         .set_clear_color(PdfColor::WHITE)
         .render_form_data(true)
@@ -278,6 +329,33 @@ fn render(page: &PdfPage<'_>, scale: f32) -> Result<Bitmap> {
         width: bitmap.width() as u32,
         height: bitmap.height() as u32,
         bgra: bitmap.as_raw_bytes(),
+    })
+}
+
+/// Renders the whole page at the scale that makes `region` `width` pixels
+/// wide, then cuts the region out. Pixel rows run from the top of the page.
+fn render_region(page: &PdfPage<'_>, region: Rect, width: u32, height: u32) -> Result<Bitmap> {
+    let (region_width, region_height) = (region.right - region.left, region.top - region.bottom);
+    if region_width <= 0. || region_height <= 0. || width == 0 || height == 0 {
+        return Err(PdfError(format!("empty region {region:?}")));
+    }
+    let (scale_x, scale_y) = (width as f32 / region_width, height as f32 / region_height);
+    let page_width = (page.width().value * scale_x).round() as u32;
+    let page_height = (page.height().value * scale_y).round() as u32;
+    let full = render(page, page_width, page_height)?;
+    let left = ((region.left * scale_x).round() as u32).min(full.width.saturating_sub(width));
+    let top = (((page.height().value - region.top) * scale_y).round() as u32)
+        .min(full.height.saturating_sub(height));
+    let (width, height) = (width.min(full.width), height.min(full.height));
+    let mut bgra = Vec::with_capacity((width * height * 4) as usize);
+    for row in top..top + height {
+        let start = ((row * full.width + left) * 4) as usize;
+        bgra.extend_from_slice(&full.bgra[start..start + (width * 4) as usize]);
+    }
+    Ok(Bitmap {
+        width,
+        height,
+        bgra,
     })
 }
 

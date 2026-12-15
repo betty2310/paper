@@ -86,9 +86,9 @@ fn reads_pages_links_and_outline() {
         ]
     );
 
-    // At 2 px per point the square covers columns 0..200 and the bottom
-    // 200 rows. A flipped y axis would put it at the top.
-    let bitmap = pdf.render(document, 0, 2.0).unwrap();
+    // At 600 × 800 px (2 px per point) the square covers columns 0..200
+    // and the bottom 200 rows. A flipped y axis would put it at the top.
+    let bitmap = pdf.render(document, 0, 600, 800).unwrap();
     assert_eq!((bitmap.width, bitmap.height), (600, 800));
     assert_eq!(bitmap.bgra.len(), 600 * 800 * 4);
     let black = [0, 0, 0, 255];
@@ -98,6 +98,22 @@ fn reads_pages_links_and_outline() {
     assert_eq!(pixel(&bitmap, 210, 790), white);
     assert_eq!(pixel(&bitmap, 10, 590), white);
     assert_eq!(pixel(&bitmap, 590, 10), white);
+
+    // The bottom left 200 × 200 pt of page 0 at 100 × 100 px: the black
+    // square fills its bottom left quarter. A flipped y axis would cut the
+    // region from the top of the page, which is white.
+    let region = Rect {
+        left: 0.0,
+        bottom: 0.0,
+        right: 200.0,
+        top: 200.0,
+    };
+    let corner = pdf.render_region(document, 0, region, 100, 100).unwrap();
+    assert_eq!((corner.width, corner.height), (100, 100));
+    assert_eq!(pixel(&corner, 10, 90), black);
+    assert_eq!(pixel(&corner, 40, 60), black);
+    assert_eq!(pixel(&corner, 60, 40), white);
+    assert_eq!(pixel(&corner, 90, 10), white);
 
     let rect = |bottom, top| Rect {
         left: 150.0,
@@ -154,7 +170,7 @@ fn reads_pages_links_and_outline() {
         ]
     );
 
-    assert!(pdf.render(document, 2, 1.0).is_err());
+    assert!(pdf.render(document, 2, 100, 100).is_err());
     pdf.close(document);
     assert!(pdf.outline(document).is_err());
     std::fs::remove_file(&path).unwrap();

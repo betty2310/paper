@@ -13,6 +13,7 @@
 mod bench;
 mod cards;
 mod events;
+mod previews;
 mod reader;
 mod theme;
 mod workspace;

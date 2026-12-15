@@ -16,6 +16,7 @@ use paper_pdf::Pdf;
 
 use crate::cards::{self, layout};
 use crate::events::{ChannelObserver, EngineEvent};
+use crate::previews::Previews;
 use crate::reader::Reader;
 use crate::theme::metrics;
 use crate::{CloseTab, FitWidth, NextTab, OpenSelected, PreviousTab, ZoomIn, ZoomOut};
@@ -23,6 +24,9 @@ use crate::{CloseTab, FitWidth, NextTab, OpenSelected, PreviousTab, ZoomIn, Zoom
 pub struct Workspace {
     engine: Arc<Engine>,
     pdf: Option<Pdf>,
+    previews: Entity<Previews>,
+    /// The previews' shapes version the rows were made with.
+    rows_shapes: u64,
     items: Vec<ItemRow>,
     collections: Vec<CollectionNode>,
     tags: Vec<Tag>,
@@ -77,9 +81,13 @@ impl Workspace {
             .map(|options| crate::bench::Bench::start(options, launch.started, cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let previews = cx.new(|cx| Previews::new(engine.clone(), pdf.clone(), cx));
+        cx.observe(&previews, |_, _, cx| cx.notify()).detach();
         let mut workspace = Self {
             engine,
             pdf,
+            previews,
+            rows_shapes: 0,
             items: Vec::new(),
             collections: Vec::new(),
             tags: Vec::new(),
@@ -119,11 +127,22 @@ impl Workspace {
     }
 
     /// Makes the rows again when the center's width changed.
-    fn layout_rows(&mut self, width: f32) {
-        if (width - self.rows_width).abs() < 0.5 {
+    fn layout_rows(&mut self, width: f32, cx: &App) {
+        let previews = self.previews.read(cx);
+        if (width - self.rows_width).abs() < 0.5 && previews.shapes_version == self.rows_shapes {
             return;
         }
-        let shapes: Vec<f32> = self.items.iter().map(cards::shape).collect();
+        self.rows_shapes = previews.shapes_version;
+        let scroll_top = self.list_state.logical_scroll_top();
+        let top = self
+            .rows
+            .get(scroll_top.item_ix)
+            .map(|row| (row.cards.start, scroll_top.offset_in_item));
+        let shapes: Vec<f32> = self
+            .items
+            .iter()
+            .map(|item| cards::shape(item, previews))
+            .collect();
         self.rows = layout::justify(
             &shapes,
             width,
@@ -132,6 +151,16 @@ impl Workspace {
         );
         self.rows_width = width;
         self.list_state.reset(self.rows.len());
+        // `reset` forgets the scroll position. Keep the card at the top of
+        // the screen at the top.
+        if let Some((card, offset)) = top
+            && let Some(row) = self.rows.iter().position(|row| row.cards.contains(&card))
+        {
+            self.list_state.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: offset,
+            });
+        }
     }
 
     /// Opens the paper's PDF in a reader tab, or brings its tab to the front.
@@ -326,10 +355,15 @@ impl Workspace {
             .pb(metrics::ROW_GAP);
         for card_index in row.cards.clone() {
             let item = &self.items[card_index];
-            let width = layout::clamp_shape(cards::shape(item)) * row.height;
+            let width =
+                layout::clamp_shape(cards::shape(item, self.previews.read(cx))) * row.height;
             let selected = self.selected == Some(card_index);
+            let picture = item.pdf_id.as_deref().and_then(|id| {
+                self.previews
+                    .update(cx, |previews, cx| previews.picture(id, cx))
+            });
             line = line.child(
-                cards::card(item, width, row.height, selected, cx)
+                cards::card(item, picture, width, row.height, selected, cx)
                     .id(card_index)
                     .role(Role::ListItem)
                     .aria_label(item.title.clone())
@@ -631,7 +665,7 @@ impl Render for Workspace {
         }
         let center =
             metrics::center_width(window.viewport_size().width) - 2. * f32::from(metrics::PADDING);
-        self.layout_rows(center.max(100.));
+        self.layout_rows(center.max(100.), cx);
         let theme = cx.theme();
         let foreground = theme.foreground;
         let content = theme.background;

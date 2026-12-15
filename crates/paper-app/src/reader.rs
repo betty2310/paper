@@ -27,12 +27,9 @@ use crate::theme::metrics;
 const MAX_RENDERING: usize = 2;
 /// Pages this far outside the screen keep their bitmaps.
 const KEEP_AROUND: usize = 2;
-/// Bitmaps are rendered at a multiple of this many pixels per point, so a
-/// small zoom change does not render every page again.
-const SCALE_STEP: f32 = 0.25;
-/// Past this many pixels per point a page bitmap gets too large (a letter
-/// page at 5 is 3060 × 3960 pixels, 48 MB). Higher zooms stretch it.
-const MAX_SCALE: f32 = 5.0;
+/// The most pixels one page bitmap gets (a letter page at 5 px per point
+/// is 3060 × 3960, 48 MB). Past it, the bitmap is stretched to the page.
+const MAX_PIXELS: f32 = 3060. * 3960.;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Zoom {
@@ -53,8 +50,8 @@ enum State {
 }
 
 struct PageImage {
-    /// Device pixels per point.
-    scale: f32,
+    /// The bitmap's size in pixels.
+    size: (u32, u32),
     image: Arc<RenderImage>,
 }
 
@@ -252,7 +249,7 @@ impl Reader {
         }
     }
 
-    fn request(&mut self, page: usize, scale: f32, cx: &mut Context<Self>) {
+    fn request(&mut self, page: usize, size: (u32, u32), cx: &mut Context<Self>) {
         let (Some(pdf), State::Open { document, .. }) = (self.pdf.clone(), &self.state) else {
             return;
         };
@@ -261,7 +258,7 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             let image = cx
                 .background_executor()
-                .spawn(async move { pdf.render(document, page, scale).map(to_image) })
+                .spawn(async move { pdf.render(document, page, size.0, size.1).map(to_image) })
                 .await;
             this.update(cx, |reader, cx| {
                 reader.rendering.remove(&page);
@@ -270,7 +267,7 @@ impl Reader {
                         reader
                             .first_page_at
                             .get_or_insert_with(std::time::Instant::now);
-                        if let Some(old) = reader.pages.insert(page, PageImage { scale, image }) {
+                        if let Some(old) = reader.pages.insert(page, PageImage { size, image }) {
                             cx.drop_image(old.image, None);
                         }
                     }
@@ -293,9 +290,10 @@ impl Reader {
             return div().into_any_element();
         };
         let (size, last) = (sizes[index], index + 1 == sizes.len());
-        let scale = self.scale();
-        let wanted = render_scale(scale * window.scale_factor());
-        let current = self.pages.get(&index).map(|page| page.scale);
+        let device = window.scale_factor();
+        let (box_width, box_height) = page_box(size, self.scale(), device);
+        let wanted = bitmap_size(box_width, box_height, device);
+        let current = self.pages.get(&index).map(|page| page.size);
         if current != Some(wanted)
             && !self.rendering.contains(&index)
             && self.rendering.len() < MAX_RENDERING
@@ -303,10 +301,12 @@ impl Reader {
             self.request(index, wanted, cx);
         }
         let picture = self.pages.get(&index).map(|page| page.image.clone());
+        // Centered on a whole device pixel, so the bitmap is not resampled.
+        let left = (((self.content_width() - box_width) / 2. * device).floor() / device)
+            .max(f32::from(metrics::PAGE_MARGIN));
         div()
             .w_full()
-            .flex()
-            .justify_center()
+            .pl(px(left))
             .pt(metrics::PAGE_GAP)
             .when(last, |page| page.pb(metrics::PAGE_GAP))
             .child(
@@ -314,9 +314,8 @@ impl Reader {
                     .id(("page", index))
                     .role(Role::Image)
                     .aria_label(format!("Page {}", index + 1))
-                    .w(px(size.width * scale))
-                    .h(px(size.height * scale))
-                    .flex_none()
+                    .w(px(box_width))
+                    .h(px(box_height))
                     .bg(white())
                     .shadow_sm()
                     .when_some(picture, |page, picture| {
@@ -325,6 +324,16 @@ impl Reader {
                     .test_support(),
             )
             .into_any_element()
+    }
+
+    /// The width of the scrolling content: the reader's width, or the widest
+    /// page and its margins when the zoom makes that wider.
+    fn content_width(&self) -> f32 {
+        let State::Open { sizes, .. } = &self.state else {
+            return self.width;
+        };
+        let widest = sizes.iter().map(|size| size.width).fold(0., f32::max);
+        (widest * self.scale() + 2. * f32::from(metrics::PAGE_MARGIN)).max(self.width)
     }
 
     fn capsule(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -419,11 +428,17 @@ impl Render for Reader {
                     this.zoom_by(1. + event.delta, cx);
                 }))
                 .child(
-                    list(
-                        self.list.clone(),
-                        cx.processor(|this, index, window, cx| this.render_page(index, window, cx)),
-                    )
-                    .size_full(),
+                    // A page zoomed wider than the reader scrolls sideways.
+                    div().id("pages").size_full().overflow_x_scroll().child(
+                        list(
+                            self.list.clone(),
+                            cx.processor(|this, index, window, cx| {
+                                this.render_page(index, window, cx)
+                            }),
+                        )
+                        .h_full()
+                        .w(px(self.content_width())),
+                    ),
                 )
                 .child(Scrollbar::vertical(&self.list))
                 .child(
@@ -442,9 +457,22 @@ impl Render for Reader {
     }
 }
 
-/// Rounds a scale up to the next step and caps it.
-fn render_scale(device_scale: f32) -> f32 {
-    ((device_scale / SCALE_STEP).ceil() * SCALE_STEP).clamp(SCALE_STEP, MAX_SCALE)
+/// A page's box on screen in logical pixels: its size in points at `scale`,
+/// rounded to whole device pixels.
+fn page_box(size: PageSize, scale: f32, device: f32) -> (f32, f32) {
+    let whole = |points: f32| (points * scale * device).round().max(1.) / device;
+    (whole(size.width), whole(size.height))
+}
+
+/// The bitmap for a page box: one pixel per device pixel, or fewer, in the
+/// same shape, when that would pass `MAX_PIXELS`.
+fn bitmap_size(box_width: f32, box_height: f32, device: f32) -> (u32, u32) {
+    let (width, height) = (box_width * device, box_height * device);
+    let shrink = (MAX_PIXELS / (width * height)).sqrt().min(1.);
+    (
+        (width * shrink).round().max(1.) as u32,
+        (height * shrink).round().max(1.) as u32,
+    )
 }
 
 /// GPUI keeps images as BGRA in an RGBA buffer, which is PDFium's order.
@@ -456,13 +484,29 @@ fn to_image(bitmap: paper_pdf::Bitmap) -> Arc<RenderImage> {
 
 #[cfg(test)]
 mod tests {
-    use super::render_scale;
+    use paper_pdf::PageSize;
+
+    use super::{MAX_PIXELS, bitmap_size, page_box};
 
     #[test]
-    fn render_scale_rounds_up_and_caps() {
-        assert_eq!(render_scale(2.0), 2.0);
-        assert_eq!(render_scale(2.01), 2.25);
-        assert_eq!(render_scale(0.01), 0.25);
-        assert_eq!(render_scale(9.0), 5.0);
+    fn pages_map_onto_whole_device_pixels() {
+        let letter = PageSize {
+            width: 612.,
+            height: 792.,
+        };
+        // 612 × 1.37 × 2 = 1676.88 device pixels, so the box is 1677 / 2.
+        let (width, height) = page_box(letter, 1.37, 2.);
+        assert_eq!((width, height), (838.5, 1085.));
+        assert_eq!(bitmap_size(width, height, 2.), (1677, 2170));
+    }
+
+    #[test]
+    fn a_huge_page_keeps_its_shape_under_the_pixel_cap() {
+        let (width, height) = bitmap_size(4000., 1000., 2.);
+        assert!((width * height) as f32 <= MAX_PIXELS * 1.001);
+        assert!(
+            (width as f32 / height as f32 - 4.).abs() < 0.01,
+            "{width} × {height}"
+        );
     }
 }

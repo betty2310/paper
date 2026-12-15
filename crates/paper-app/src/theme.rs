@@ -26,6 +26,10 @@ pub mod metrics {
     /// The figure well height a row starts from before it is justified.
     pub const CARD_TARGET_HEIGHT: f32 = 140.;
     pub const CARD_RADIUS: Pixels = px(10.);
+    /// Between a selected card's well and its selection ring.
+    pub const RING_GAP: Pixels = px(3.);
+    /// Between a card's well and its picture.
+    pub const CARD_INSET: Pixels = px(4.);
     /// macOS hides its system serif behind a dot, as it does `.SystemUIFont`.
     pub const TITLE_FONT: &str = ".New York";
     /// The reader: space beside and between pages, and the floating capsule.
