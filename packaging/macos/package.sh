@@ -39,6 +39,12 @@ codesign --verify --strict "$app"
 # Applications, so the user drags one onto the other.
 ln -s /Applications "$stage/Applications"
 dmg="$out/paper-$version-macos-universal.dmg"
-hdiutil create -volname "Paper $version" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
+# On GitHub's macOS runners, a scan of the new files can keep them busy for
+# a short time, and hdiutil then fails with "Resource busy". Try again.
+for attempt in 1 2 3 4 5; do
+  hdiutil create -volname "Paper $version" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg" && break
+  [ "$attempt" = 5 ] && exit 1
+  sleep $((attempt * 5))
+done
 rm -rf "$stage"
 echo "$dmg"
