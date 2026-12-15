@@ -1,5 +1,5 @@
-//! A reader tab: the pages of one PDF in a scrolling column, with a floating
-//! capsule for the page number and the zoom.
+//! A reader tab: a toolbar (back and forward, the page number, the zoom, and
+//! search) over the pages of one PDF in a scrolling column.
 //!
 //! The list lays out every page at its size in points times the zoom, so the
 //! scroll bar is right before any page is drawn. A page is drawn only when
@@ -16,6 +16,15 @@
 //! pointer on one, on an in-text citation, or on an entry of the reference
 //! list shows a card with the work (see `works.rs`); a click on a printed
 //! identifier pins the card.
+//!
+//! Every link in the PDF shows as a tinted box, also under the ink. A click
+//! on an internal link (a section, an equation, a table, a figure, or a
+//! citation) jumps to its destination and marks the line it lands on; a
+//! click on a web link opens it. Jumps of every kind feed Back and Forward.
+
+mod history;
+mod search;
+mod toolbar;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -26,21 +35,56 @@ use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{IconName, Sizable as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
     Annotation, AnnotationKind, AnnotationPatch, Engine, Identifier, NewAnnotation, PageRect,
     ReferenceSource, References,
 };
-use paper_pdf::{DocumentId, OutlineItem, PageSize, Pdf, Rect, TextChar, text};
+use paper_pdf::{DocumentId, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, TextChar, text};
 
+use self::history::{History, Place};
+use self::search::Search;
+use self::toolbar::Fields;
 use crate::markup::{self, BarTarget, LastColor};
 use crate::theme::metrics;
 use crate::works::{self, Card, CardAction, CardHandler};
-use crate::{CopySelection, HighlightSelection};
+use crate::{CopySelection, Find, HighlightSelection};
+
+actions!(
+    reader,
+    [
+        GoBack,
+        GoForward,
+        GoToPage,
+        FindNext,
+        FindPrevious,
+        /// Escape: ends the page number edit, clears the search, or clears
+        /// the selection.
+        Dismiss
+    ]
+);
+
+/// The key context of a reader tab, for its Escape.
+const KEY_CONTEXT: &str = "Reader";
+
+/// The reader's shortcuts. The workspace sends all but Escape to the reader
+/// in front, so they work wherever the focus is.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    // Safari's and Preview's keys on macOS; browsers' elsewhere.
+    let mac = cfg!(target_os = "macos");
+    let pick = |mac_key: &'static str, other: &'static str| if mac { mac_key } else { other };
+    vec![
+        KeyBinding::new(pick("cmd-[", "alt-left"), GoBack, None),
+        KeyBinding::new(pick("cmd-]", "alt-right"), GoForward, None),
+        KeyBinding::new(pick("cmd-alt-g", "ctrl-alt-g"), GoToPage, None),
+        KeyBinding::new(pick("cmd-g", "ctrl-g"), FindNext, None),
+        KeyBinding::new(pick("cmd-shift-g", "ctrl-shift-g"), FindPrevious, None),
+        KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
+    ]
+}
 
 /// Characters of page text kept before and after a highlight, so the
 /// library can find it again if the PDF is ever replaced.
@@ -168,6 +212,34 @@ impl Selection {
     }
 }
 
+/// Room left above a link's destination, in points, so the line it names
+/// is not flush with the toolbar.
+const LANDING_ROOM: f32 = 8.;
+/// The tint of a link's box, and of the link under the pointer, as the
+/// opacity of the theme's link color. Pages stay white in Dark Mode, where
+/// the link color is pale, so it needs more.
+const LINK_TINT: [f32; 2] = [0.10, 0.24];
+const LINK_TINT_HOVER: [f32; 2] = [0.22, 0.45];
+/// The tint of search matches, and of the match the user is on, as the
+/// opacity of the theme's warning color, for light and dark.
+const MATCH_TINT: [f32; 2] = [0.30, 0.40];
+const CURRENT_MATCH_TINT: [f32; 2] = [0.60, 0.80];
+/// How long the mark beside a link's destination shows.
+const LANDING_MARK: Duration = Duration::from_millis(1800);
+/// The landing mark's distance from the page's left edge, and its height,
+/// in points: about one line of a paper's body text.
+const LANDING_INSET: f32 = 24.;
+const LANDING_HEIGHT: f32 = 14.;
+
+/// Where a link landed: the line the mark points at, in points below the
+/// page's top edge. `count` restarts the mark's fade on each jump.
+#[derive(Debug, Clone, Copy)]
+struct Landing {
+    page: usize,
+    y: f32,
+    count: usize,
+}
+
 pub struct Reader {
     pdf: Option<Pdf>,
     engine: Arc<Engine>,
@@ -197,6 +269,15 @@ pub struct Reader {
     /// Where each page was in the window in the last frame, to turn mouse
     /// positions into page points.
     page_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
+    /// The links of each page drawn so far, read with its text.
+    links: HashMap<usize, Arc<Vec<Link>>>,
+    /// The link the left button went down on, and its page. Letting go on
+    /// it without a drag follows it.
+    pressed_link: Option<(usize, Link)>,
+    history: History,
+    landing: Option<Landing>,
+    fields: Option<Fields>,
+    search: Search,
     /// When the first page bitmap arrived, for `--bench`.
     pub first_page_at: Option<std::time::Instant>,
     /// The DOIs and arXiv IDs printed on each page read so far, with the
@@ -358,6 +439,12 @@ impl Reader {
             focus: cx.focus_handle(),
             active: None,
             page_bounds: Rc::default(),
+            links: HashMap::new(),
+            pressed_link: None,
+            history: History::default(),
+            landing: None,
+            fields: None,
+            search: Search::default(),
             first_page_at: None,
             printed: HashMap::new(),
             references: ReferenceList::Reading,
@@ -406,12 +493,129 @@ impl Reader {
         self.list.scroll_by(distance);
     }
 
+    /// Jumps to the top of `page` (0 based), and Back returns to where the
+    /// reader was. The table of contents, the page field, and the sidebar's
+    /// lists all jump through here.
     pub fn go_to_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.list.scroll_to(ListOffset {
-            item_ix: page.min(self.page_count().saturating_sub(1)),
-            offset_in_item: px(0.),
-        });
+        // The gap above the page shows too.
+        let y = -f32::from(metrics::PAGE_GAP) / self.scale();
+        self.jump_to(Place { page, y }, cx);
+    }
+
+    /// Jumps to `place` and remembers where the reader was, for Back.
+    fn jump_to(&mut self, place: Place, cx: &mut Context<Self>) {
+        self.history.record(self.place());
+        self.scroll_to(place);
         cx.notify();
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(place) = self.history.back(self.place()) {
+            self.scroll_to(place);
+            cx.notify();
+        }
+    }
+
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(place) = self.history.forward(self.place()) {
+            self.scroll_to(place);
+            cx.notify();
+        }
+    }
+
+    /// Where the top of the view is now.
+    fn place(&self) -> Place {
+        let top = self.list.logical_scroll_top();
+        Place {
+            page: top.item_ix,
+            y: f32::from(top.offset_in_item - metrics::PAGE_GAP) / self.scale(),
+        }
+    }
+
+    fn scroll_to(&self, place: Place) {
+        self.list.scroll_to(ListOffset {
+            item_ix: place.page.min(self.page_count().saturating_sub(1)),
+            offset_in_item: (metrics::PAGE_GAP + px(place.y * self.scale())).max(px(0.)),
+        });
+    }
+
+    /// The link under a page point (PDF user space), the newest on top.
+    pub fn link_at(&self, page: usize, x: f32, y: f32) -> Option<Link> {
+        self.links
+            .get(&page)?
+            .iter()
+            .rev()
+            .find(|link| contains(link.rect, x, y))
+            .cloned()
+    }
+
+    /// Follows a link clicked on `page`: an internal link jumps, a web link
+    /// opens.
+    fn follow(&mut self, page: usize, link: Link, window: &mut Window, cx: &mut Context<Self>) {
+        match link.target {
+            LinkTarget::Page { page: to, top } => {
+                let State::Open { sizes, .. } = &self.state else {
+                    return;
+                };
+                let Some(size) = sizes.get(to) else {
+                    return;
+                };
+                match top {
+                    Some(top) => {
+                        let y = size.height - top;
+                        let count = self.landing.map_or(0, |landing| landing.count + 1);
+                        self.landing = Some(Landing { page: to, y, count });
+                        // Gone after its fade, so it does not flash again
+                        // when the page scrolls back into view.
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(LANDING_MARK).await;
+                            this.update(cx, |reader, cx| {
+                                if reader.landing.is_some_and(|landing| landing.count == count) {
+                                    reader.landing = None;
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        })
+                        .detach();
+                        self.jump_to(
+                            Place {
+                                page: to,
+                                y: y - LANDING_ROOM,
+                            },
+                            cx,
+                        );
+                    }
+                    None => self.go_to_page(to, cx),
+                }
+            }
+            LinkTarget::Uri(uri) => self.open_uri(&uri, page, link.rect, window, cx),
+        }
+    }
+
+    /// Every web link the user clicks opens through here, with the page and
+    /// the box of the link. A link to a DOI or an arXiv paper pins the
+    /// work's card at the link; any other link opens in the browser.
+    pub fn open_uri(
+        &mut self,
+        uri: &str,
+        page: usize,
+        rect: Rect,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match Identifier::parse(uri) {
+            Some(identifier) => self.show_card(
+                Spot {
+                    page,
+                    lines: vec![rect],
+                    subject: Subject::Work(identifier),
+                },
+                true,
+                cx,
+            ),
+            None => cx.open_url(uri),
+        }
     }
 
     /// Logical pixels per point now.
@@ -511,9 +715,9 @@ impl Reader {
         let document = *document;
         self.reading_text.insert(page);
         cx.spawn(async move |this, cx| {
-            let chars = cx
+            let (chars, links) = cx
                 .background_executor()
-                .spawn(async move { pdf.text(document, page) })
+                .spawn(async move { (pdf.text(document, page), pdf.links(document, page)) })
                 .await;
             this.update(cx, |reader, cx| {
                 reader.reading_text.remove(&page);
@@ -530,6 +734,12 @@ impl Reader {
                         reader.texts.insert(page, Arc::new(chars));
                     }
                     Err(error) => eprintln!("paper-app: text of page {page}: {error}"),
+                }
+                match links {
+                    Ok(links) => {
+                        reader.links.insert(page, Arc::new(links));
+                    }
+                    Err(error) => eprintln!("paper-app: links of page {page}: {error}"),
                 }
                 cx.notify();
             })
@@ -568,9 +778,13 @@ impl Reader {
         self.active = None;
         self.selection = None;
         self.pressed = None;
-        let (Some((x, y)), Some(chars)) =
-            (self.page_point(page, event.position), self.texts.get(&page))
-        else {
+        let point = self.page_point(page, event.position);
+        // A drag from a link still selects its text; only a click follows it.
+        self.pressed_link = point
+            .filter(|_| event.click_count == 1)
+            .and_then(|(x, y)| self.link_at(page, x, y))
+            .map(|link| (page, link));
+        let (Some((x, y)), Some(chars)) = (point, self.texts.get(&page)) else {
             cx.notify();
             return;
         };
@@ -618,17 +832,30 @@ impl Reader {
         }
     }
 
-    /// Ends a drag. A click without a drag selects nothing, and on a
-    /// highlight it shows the bar for that highlight.
-    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.pressed.take() else {
+    /// Ends a drag. A click without a drag selects nothing; on a link it
+    /// follows the link, and on a highlight it shows the bar for that
+    /// highlight.
+    fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let pressed = self.pressed.take();
+        let link = self.pressed_link.take();
+        if pressed.is_none() && link.is_none() {
             return;
-        };
+        }
         if self
             .selection
-            .is_none_or(|selection| selection.range().is_empty())
+            .is_some_and(|selection| !selection.range().is_empty())
         {
-            self.selection = None;
+            cx.notify();
+            return;
+        }
+        self.selection = None;
+        if let Some((page, link)) = link
+            && self
+                .page_point(page, event.position)
+                .is_some_and(|(x, y)| contains(link.rect, x, y))
+        {
+            self.follow(page, link, window, cx);
+        } else if let Some(page) = pressed {
             self.active = self
                 .page_point(page, event.position)
                 .and_then(|(x, y)| self.highlight_at(page, x, y));
@@ -1169,6 +1396,27 @@ impl Reader {
                 bar = union(&lines).map(|bounds| (bounds, target));
             }
         }
+        if let Some(chars) = self.texts.get(&page) {
+            let theme = cx.theme();
+            let (warning, dark) = (theme.warning, usize::from(theme.mode.is_dark()));
+            for (at, found) in self.search.matches.iter().enumerate() {
+                if found.page != page {
+                    continue;
+                }
+                let current = self.search.current == Some(at);
+                let tint = if current {
+                    CURRENT_MATCH_TINT
+                } else {
+                    MATCH_TINT
+                };
+                let color = warning.opacity(tint[dark]);
+                marks.extend(
+                    text::line_rects(chars, found.range.clone())
+                        .into_iter()
+                        .map(|line| mark(to_box(line), color).rounded(px(2.))),
+                );
+            }
+        }
         if let Some((selected_page, chars, range)) = self.selected()
             && selected_page == page
         {
@@ -1183,6 +1431,61 @@ impl Reader {
             }
         }
         (marks, bar)
+    }
+
+    /// A tinted box for each link on a page, under the ink. Over a link the
+    /// pointer is a hand and a tooltip names where it goes.
+    fn link_boxes(
+        &self,
+        page: usize,
+        size: PageSize,
+        page_box: (f32, f32),
+        cx: &App,
+    ) -> Vec<Stateful<Div>> {
+        let Some(links) = self.links.get(&page) else {
+            return Vec::new();
+        };
+        let theme = cx.theme();
+        let (tint, dark) = (theme.link, usize::from(theme.mode.is_dark()));
+        let (rest, hover) = (LINK_TINT[dark], LINK_TINT_HOVER[dark]);
+        let (x, y) = (page_box.0 / size.width, page_box.1 / size.height);
+        links
+            .iter()
+            .enumerate()
+            .map(|(at, link)| {
+                let area = link.rect;
+                // A DOI or arXiv link gets the work's card on click, so no
+                // tooltip covers it.
+                let label: Option<SharedString> = match &link.target {
+                    LinkTarget::Page { page, .. } => {
+                        Some(format!("Go to page {}", page + 1).into())
+                    }
+                    LinkTarget::Uri(uri) if Identifier::parse(uri).is_some() => None,
+                    LinkTarget::Uri(uri) => Some(uri.clone().into()),
+                };
+                div()
+                    .id(ElementId::NamedInteger(
+                        "link".into(),
+                        (page * 10_000 + at) as u64,
+                    ))
+                    .role(Role::Link)
+                    .when_some(label.clone(), |link, label| link.aria_label(label))
+                    .absolute()
+                    .left(px(area.left * x))
+                    .top(px((size.height - area.top) * y))
+                    .w(px((area.right - area.left) * x))
+                    .h(px((area.top - area.bottom) * y))
+                    .rounded(px(2.))
+                    .bg(tint.opacity(rest))
+                    .hover(move |link| link.bg(tint.opacity(hover)))
+                    .cursor_pointer()
+                    .when_some(label, |link, label| {
+                        link.tooltip(move |window, cx| {
+                            Tooltip::new(label.clone()).build(window, cx)
+                        })
+                    })
+            })
+            .collect()
     }
 
     fn render_page(
@@ -1245,6 +1548,11 @@ impl Reader {
                     .cursor_pointer()
             })
             .collect();
+        let links = self.link_boxes(index, size, (box_width, box_height), cx);
+        let landing = self
+            .landing
+            .filter(|landing| landing.page == index)
+            .map(|landing| landing_mark(landing, box_height / size.height, cx));
         let page_bounds = self.page_bounds.clone();
         // Centered on a whole device pixel, so the bitmap is not resampled.
         let left = (((self.content_width() - box_width) / 2. * device).floor() / device)
@@ -1283,9 +1591,11 @@ impl Reader {
                     )
                     // Under the bitmap, so the ink stays on top.
                     .children(marks)
+                    .children(links)
                     .when_some(picture, |page, picture| {
                         page.child(img(picture).size_full().object_fit(ObjectFit::Fill))
                     })
+                    .children(landing)
                     .children(pointers)
                     .when_some(card, |page, (target, card)| {
                         // Below the DOI or citation, so the sentence stays
@@ -1336,68 +1646,6 @@ impl Reader {
         let widest = sizes.iter().map(|size| size.width).fold(0., f32::max);
         (widest * self.scale() + 2. * f32::from(metrics::PAGE_MARGIN)).max(self.width)
     }
-
-    fn capsule(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let total = self.page_count();
-        let page = if total == 0 {
-            String::new()
-        } else {
-            format!("{} of {total}", self.current_page() + 1)
-        };
-        div()
-            .h(metrics::CAPSULE_HEIGHT)
-            .px(px(6.))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .rounded_full()
-            .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
-            .shadow_md()
-            .text_size(px(12.))
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .min_w(px(64.))
-                    .px(px(6.))
-                    .flex()
-                    .justify_center()
-                    .child(page),
-            )
-            .child(
-                Button::new("zoom-out")
-                    .tooltip("Zoom Out")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Minus)
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.zoom_by(1. / metrics::ZOOM_STEP, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .id("zoom")
-                    .role(Role::Button)
-                    .aria_label("Fit Width")
-                    .min_w(px(48.))
-                    .flex()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(format!("{}%", self.zoom_percent()))
-                    .on_click(cx.listener(|this, _, _, cx| this.fit_width(cx)))
-                    .test_support(),
-            )
-            .child(
-                Button::new("zoom-in")
-                    .tooltip("Zoom In")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Plus)
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(metrics::ZOOM_STEP, cx))),
-            )
-    }
 }
 
 impl Render for Reader {
@@ -1424,50 +1672,73 @@ impl Render for Reader {
                 .into_any_element(),
             State::Open { .. } => div()
                 .size_full()
-                .relative()
+                .flex()
+                .flex_col()
+                .key_context(KEY_CONTEXT)
                 .track_focus(&self.focus)
                 .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy(cx)))
                 .on_action(
                     cx.listener(|this, _: &HighlightSelection, _, cx| this.highlight_selection(cx)),
                 )
-                .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
-                    this.zoom_by(1. + event.delta, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.clear_marks(cx)),
+                .on_action(cx.listener(|this, _: &Find, window, cx| this.focus_search(window, cx)))
+                .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
+                .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
+                .on_action(
+                    cx.listener(|this, _: &GoToPage, window, cx| this.focus_page_field(window, cx)),
                 )
-                .on_mouse_move(cx.listener(Self::mouse_move))
-                .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-                .child(
-                    // A page zoomed wider than the reader scrolls sideways.
-                    div().id("pages").size_full().overflow_x_scroll().child(
-                        list(
-                            self.list.clone(),
-                            cx.processor(|this, index, window, cx| {
-                                this.render_page(index, window, cx)
-                            }),
-                        )
-                        .h_full()
-                        .w(px(self.content_width())),
-                    ),
-                )
-                .child(Scrollbar::vertical(&self.list))
+                .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
+                .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_next(false, cx)))
+                .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
+                .child(self.toolbar(window, cx))
                 .child(
                     div()
-                        .absolute()
-                        .top(metrics::CAPSULE_INSET)
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(self.capsule(cx)),
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .bg(background)
+                        .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+                            this.zoom_by(1. + event.delta, cx);
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.clear_marks(cx)),
+                        )
+                        // The side buttons of a mouse, as in a browser.
+                        .on_mouse_down(
+                            MouseButton::Navigate(NavigationDirection::Back),
+                            cx.listener(|this, _, _, cx| this.go_back(cx)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Navigate(NavigationDirection::Forward),
+                            cx.listener(|this, _, _, cx| this.go_forward(cx)),
+                        )
+                        .on_mouse_move(cx.listener(Self::mouse_move))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+                        .child(
+                            // A page zoomed wider than the reader scrolls sideways.
+                            div().id("pages").size_full().overflow_x_scroll().child(
+                                list(
+                                    self.list.clone(),
+                                    cx.processor(|this, index, window, cx| {
+                                        this.render_page(index, window, cx)
+                                    }),
+                                )
+                                .h_full()
+                                .w(px(self.content_width())),
+                            ),
+                        )
+                        .child(Scrollbar::vertical(&self.list)),
                 )
                 .into_any_element(),
         };
         div().size_full().bg(background).child(content)
     }
+}
+
+/// True when `(x, y)` is inside `area`, both in PDF user space.
+fn contains(area: Rect, x: f32, y: f32) -> bool {
+    (area.left..=area.right).contains(&x) && (area.bottom..=area.top).contains(&y)
 }
 
 /// A page's box on screen in logical pixels: its size in points at `scale`,
@@ -1513,6 +1784,27 @@ fn page_rect(rect: &PageRect) -> Rect {
 /// The box around a selection's or a highlight's lines.
 fn union(lines: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
     lines.iter().copied().reduce(|all, line| all.union(&line))
+}
+
+/// A bar in the page's left margin beside the line a link landed on. It
+/// fades out, so the eye finds the equation or the table, then the page is
+/// clean again. `points` is logical pixels per point.
+fn landing_mark(landing: Landing, points: f32, cx: &App) -> impl IntoElement {
+    let accent = cx.theme().link;
+    div()
+        .absolute()
+        .left(px(LANDING_INSET * points))
+        .top(px(landing.y * points))
+        .w(px(3.))
+        .h(px(LANDING_HEIGHT * points))
+        .rounded_full()
+        .bg(accent)
+        .with_animation(
+            ElementId::NamedInteger("landing".into(), landing.count as u64),
+            Animation::new(LANDING_MARK).with_easing(ease_in_out),
+            // Full strength for most of its time, then gone.
+            |mark, delta| mark.opacity(((1. - delta) * 3.).min(1.)),
+        )
 }
 
 /// GPUI keeps images as BGRA in an RGBA buffer, which is PDFium's order.

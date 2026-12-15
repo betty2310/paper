@@ -21,7 +21,7 @@ use crate::cards::{self, layout};
 use crate::events::{ChannelObserver, EngineEvent};
 use crate::palette::{COMMAND_PREFIX, CommandPalette, PaletteContext, PaletteEvent};
 use crate::previews::Previews;
-use crate::reader::Reader;
+use crate::reader::{FindNext, FindPrevious, GoBack, GoForward, GoToPage, Reader};
 use crate::theme::metrics;
 use crate::works::OpenItem;
 use crate::{
@@ -383,10 +383,16 @@ impl Workspace {
         }
     }
 
+    /// Find in the reader in front; in the library, the palette finds
+    /// papers. An open palette keeps the focus.
     fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
-        self.bring_to_front(None, cx);
-        self.search
-            .update(cx, |search, cx| search.focus(window, cx));
+        if self.palette.is_some() {
+            return;
+        }
+        match self.front_reader() {
+            Some(reader) => reader.update(cx, |reader, cx| reader.focus_search(window, cx)),
+            None => self.toggle_palette(window, cx),
+        }
     }
 
     /// Opens the command palette, or closes it when it is open.
@@ -1031,6 +1037,24 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_command_palette))
             .on_action(cx.listener(Self::show_commands))
+            // The reader's keys when the focus is outside the reader.
+            .on_action(cx.listener(|this, _: &GoBack, _, cx| {
+                this.with_front_reader(cx, |reader, cx| reader.go_back(cx))
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, _, cx| {
+                this.with_front_reader(cx, |reader, cx| reader.go_forward(cx))
+            }))
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| {
+                this.with_front_reader(cx, |reader, cx| reader.find_next(true, cx))
+            }))
+            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| {
+                this.with_front_reader(cx, |reader, cx| reader.find_next(false, cx))
+            }))
+            .on_action(cx.listener(|this, _: &GoToPage, window, cx| {
+                if let Some(reader) = this.front_reader() {
+                    reader.update(cx, |reader, cx| reader.focus_page_field(window, cx));
+                }
+            }))
             .child(self.title_bar(cx))
             .child(
                 div()

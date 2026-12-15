@@ -278,6 +278,8 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Highlight Selection", HighlightSelection),
             MenuItem::separator(),
             MenuItem::action("Find", Find),
+            MenuItem::action("Find Next", reader::FindNext),
+            MenuItem::action("Find Previous", reader::FindPrevious),
         ]),
         Menu::new("View").items([
             MenuItem::action("Command Palette", ToggleCommandPalette),
@@ -285,6 +287,12 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
             MenuItem::action("Fit Width", FitWidth),
+        ]),
+        Menu::new("Go").items([
+            MenuItem::action("Back", reader::GoBack),
+            MenuItem::action("Forward", reader::GoForward),
+            MenuItem::separator(),
+            MenuItem::action("Go to Page…", reader::GoToPage),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Show Next Tab", NextTab),
@@ -295,11 +303,13 @@ fn init_menus(cx: &mut App) {
 
 /// Every shortcut, with the platform's main modifier.
 fn key_bindings() -> Vec<KeyBinding> {
-    vec![
+    let mut bindings = vec![
         KeyBinding::new(primary!("q"), Quit, None),
         KeyBinding::new(primary!(","), OpenSettings, None),
         KeyBinding::new(primary!("w"), CloseTab, None),
-        KeyBinding::new("enter", OpenSelected, None),
+        // Not in a text field: GPUI ranks a binding without a context
+        // above the field's own Return, which then never fires.
+        KeyBinding::new("enter", OpenSelected, Some("!Input")),
         KeyBinding::new(primary!("f"), Find, None),
         KeyBinding::new(primary!("}"), NextTab, None),
         KeyBinding::new(primary!("{"), PreviousTab, None),
@@ -313,7 +323,9 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("shift-h"), HighlightSelection, None),
         KeyBinding::new(primary!("k"), ToggleCommandPalette, None),
         KeyBinding::new(primary!("shift-p"), ShowCommands, None),
-    ]
+    ];
+    bindings.extend(reader::key_bindings());
+    bindings
 }
 
 #[cfg(test)]
