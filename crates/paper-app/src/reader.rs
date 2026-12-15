@@ -11,12 +11,18 @@
 //! the floating bar or with ⇧⌘H. The selection and the highlights paint
 //! between the white page and its bitmap, which is transparent where the
 //! page has no ink, so the text stays black on top of them.
+//!
+//! DOIs and arXiv IDs printed on a page get a thin underline. Resting the
+//! pointer on one, on an in-text citation, or on an entry of the reference
+//! list shows a card with the work (see `works.rs`); a click on a printed
+//! identifier pins the card.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -25,11 +31,15 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{Annotation, AnnotationKind, AnnotationPatch, Engine, NewAnnotation};
+use paper_engine::{
+    Annotation, AnnotationKind, AnnotationPatch, Engine, Identifier, NewAnnotation, PageRect,
+    ReferenceSource, References,
+};
 use paper_pdf::{DocumentId, OutlineItem, PageSize, Pdf, Rect, TextChar, text};
 
 use crate::markup::{self, BarTarget, LastColor};
 use crate::theme::metrics;
+use crate::works::{self, Card, CardAction, CardHandler};
 use crate::{CopySelection, HighlightSelection};
 
 /// Characters of page text kept before and after a highlight, so the
@@ -47,6 +57,77 @@ const KEEP_AROUND: usize = 2;
 /// The most pixels one page bitmap gets (a letter page at 5 px per point
 /// is 3060 × 3960, 48 MB). Past it, the bitmap is stretched to the page.
 const MAX_PIXELS: f32 = 3060. * 3960.;
+
+/// How long the pointer rests on a DOI or a citation before its card
+/// shows; quicker when a card shows already. A card stays this long after
+/// the pointer leaves, so the pointer can reach it.
+const HOVER_DELAY: Duration = Duration::from_millis(450);
+const SWITCH_DELAY: Duration = Duration::from_millis(150);
+const LINGER: Duration = Duration::from_millis(300);
+/// A citation link's box grows by this much for the pointer, in points.
+const CITATION_SLOP: f32 = 1.;
+/// Pages checked under the pointer, from the one at the top of the screen.
+const PAGES_ON_SCREEN: usize = 8;
+
+/// The paper's reference list, read once per tab.
+pub enum ReferenceList {
+    Reading,
+    /// The file has no references section.
+    Missing,
+    Read(Arc<References>),
+}
+
+/// What a card is about.
+#[derive(Debug, Clone, PartialEq)]
+enum Subject {
+    /// A DOI or arXiv ID printed on the page.
+    Work(Identifier),
+    /// An entry of the reference list, under an in-text citation or in the
+    /// list itself.
+    Reference { index: usize, citation: bool },
+}
+
+/// A place on a page that has a card.
+#[derive(Debug, Clone, PartialEq)]
+struct Spot {
+    page: usize,
+    /// One box per line, in PDF user space.
+    lines: Vec<Rect>,
+    subject: Subject,
+}
+
+/// The works a card went through: Back pops the last, and Related lists
+/// the works related to the one shown.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CardTrail {
+    pub works: Vec<Identifier>,
+    pub related: bool,
+}
+
+impl CardTrail {
+    /// Applies a card's own Show, Back, or Related.
+    fn apply(&mut self, action: &CardAction) {
+        match action {
+            CardAction::Show(identifier) => {
+                self.works.push(identifier.clone());
+                self.related = false;
+            }
+            CardAction::Back => {
+                self.works.pop();
+                self.related = false;
+            }
+            CardAction::ToggleRelated => self.related = !self.related,
+            CardAction::Reveal => {}
+        }
+    }
+}
+
+struct Popover {
+    spot: Spot,
+    trail: CardTrail,
+    /// Clicked or used: it stays until a click elsewhere.
+    pinned: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Zoom {
@@ -118,7 +199,23 @@ pub struct Reader {
     page_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     /// When the first page bitmap arrived, for `--bench`.
     pub first_page_at: Option<std::time::Instant>,
+    /// The DOIs and arXiv IDs printed on each page read so far, with the
+    /// boxes of their lines.
+    printed: HashMap<usize, Vec<(Vec<Rect>, Identifier)>>,
+    references: ReferenceList,
+    /// Entries searched for since the tab opened, so each is asked once.
+    searched: HashSet<usize>,
+    searching: HashSet<usize>,
+    popover: Option<Popover>,
+    /// The spot the pointer rests on until its card shows.
+    pending: Option<Spot>,
+    pointer_in_card: bool,
+    /// The References panel's open entry, and what its card went through.
+    pub panel_entry: Option<(usize, CardTrail)>,
+    _show: Option<Task<()>>,
+    _hide: Option<Task<()>>,
     _open: Task<()>,
+    _references: Task<()>,
 }
 
 impl Reader {
@@ -190,6 +287,52 @@ impl Reader {
             }),
             None => Task::ready(()),
         };
+        let (library, attachment) = (engine.clone(), attachment_id.clone());
+        let references = cx.spawn(async move |this, cx| {
+            // First what the file and the stored records say, then again
+            // after the engine matched the works OpenAlex lists as cited.
+            for resolve in [false, true] {
+                let (library, attachment) = (library.clone(), attachment.clone());
+                let found = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if resolve {
+                            library.resolve_references(&attachment).await
+                        } else {
+                            library.references(&attachment).await
+                        }
+                    })
+                    .await;
+                let done = this
+                    .update(cx, |reader, cx| {
+                        cx.notify();
+                        match found {
+                            Ok(Some(found)) => {
+                                reader.references = ReferenceList::Read(Arc::new(found));
+                                false
+                            }
+                            Ok(None) => {
+                                reader.references = ReferenceList::Missing;
+                                true
+                            }
+                            Err(error) => {
+                                eprintln!("paper-app: cannot read the references: {error}");
+                                if matches!(reader.references, ReferenceList::Reading) {
+                                    reader.references = ReferenceList::Missing;
+                                }
+                                true
+                            }
+                        }
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        });
+        // Cards show previews as they arrive.
+        cx.observe(&works::works(cx), |_, _, cx| cx.notify())
+            .detach();
         Self {
             state: if pdf.is_some() {
                 State::Opening
@@ -216,7 +359,18 @@ impl Reader {
             active: None,
             page_bounds: Rc::default(),
             first_page_at: None,
+            printed: HashMap::new(),
+            references: ReferenceList::Reading,
+            searched: HashSet::new(),
+            searching: HashSet::new(),
+            popover: None,
+            pending: None,
+            pointer_in_card: false,
+            panel_entry: None,
+            _show: None,
+            _hide: None,
             _open: open,
+            _references: references,
         }
     }
 
@@ -365,6 +519,14 @@ impl Reader {
                 reader.reading_text.remove(&page);
                 match chars {
                     Ok(chars) => {
+                        let printed = text::identifiers(&chars)
+                            .into_iter()
+                            .map(|(range, identifier)| {
+                                (text::line_rects(&chars, range), identifier)
+                            })
+                            .filter(|(lines, _)| !lines.is_empty())
+                            .collect();
+                        reader.printed.insert(page, printed);
                         reader.texts.insert(page, Arc::new(chars));
                     }
                     Err(error) => eprintln!("paper-app: text of page {page}: {error}"),
@@ -402,6 +564,7 @@ impl Reader {
     ) {
         cx.stop_propagation();
         window.focus(&self.focus, cx);
+        self.close_card();
         self.active = None;
         self.selection = None;
         self.pressed = None;
@@ -429,6 +592,9 @@ impl Reader {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.pressed.is_none() {
+            if event.pressed_button.is_none() {
+                self.hover(event.position, cx);
+            }
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
@@ -466,17 +632,360 @@ impl Reader {
             self.active = self
                 .page_point(page, event.position)
                 .and_then(|(x, y)| self.highlight_at(page, x, y));
+            // A click on a printed DOI pins its card.
+            if self.active.is_none()
+                && let Some(spot) = self.spot_under(event.position)
+                && matches!(spot.subject, Subject::Work(_))
+            {
+                self.show_card(spot, true, cx);
+            }
         }
         cx.notify();
     }
 
     /// A click on the gray around the pages clears the selection.
     fn clear_marks(&mut self, cx: &mut Context<Self>) {
-        if self.selection.is_some() || self.active.is_some() {
+        if self.selection.is_some() || self.active.is_some() || self.popover.is_some() {
+            self.close_card();
             self.selection = None;
             self.active = None;
             cx.notify();
         }
+    }
+
+    pub fn references(&self) -> &ReferenceList {
+        &self.references
+    }
+
+    /// Whether a Crossref search for entry `index` is running.
+    pub fn is_searching(&self, index: usize) -> bool {
+        self.searching.contains(&index)
+    }
+
+    /// The page and point under a window position, among the pages drawn
+    /// in the last frame.
+    fn point_under(&self, position: Point<Pixels>) -> Option<(usize, f32, f32)> {
+        let top = self.current_page();
+        let bounds = self.page_bounds.borrow();
+        let page = (top..(top + PAGES_ON_SCREEN).min(self.page_count()))
+            .find(|page| bounds.get(page).is_some_and(|b| b.contains(&position)))?;
+        drop(bounds);
+        let (x, y) = self.page_point(page, position)?;
+        Some((page, x, y))
+    }
+
+    /// The citation, printed identifier, or reference entry under a window
+    /// position, in that order.
+    fn spot_under(&self, position: Point<Pixels>) -> Option<Spot> {
+        let (page, x, y) = self.point_under(position)?;
+        let inside = |rect: &Rect, slop: f32| {
+            (rect.left - slop..=rect.right + slop).contains(&x)
+                && (rect.bottom - slop..=rect.top + slop).contains(&y)
+        };
+        let references = match &self.references {
+            ReferenceList::Read(references) => Some(references),
+            _ => None,
+        };
+        if let Some(citation) = references
+            .into_iter()
+            .flat_map(|r| &r.citations)
+            .find(|c| c.page_index as usize == page && inside(&page_rect(&c.rect), CITATION_SLOP))
+        {
+            return Some(Spot {
+                page,
+                lines: vec![page_rect(&citation.rect)],
+                subject: Subject::Reference {
+                    index: citation.reference as usize,
+                    citation: true,
+                },
+            });
+        }
+        if let Some((lines, identifier)) = self
+            .printed
+            .get(&page)
+            .into_iter()
+            .flatten()
+            .find(|(lines, _)| lines.iter().any(|line| inside(line, 0.)))
+        {
+            return Some(Spot {
+                page,
+                lines: lines.clone(),
+                subject: Subject::Work(identifier.clone()),
+            });
+        }
+        let reference = references
+            .into_iter()
+            .flat_map(|r| &r.references)
+            .find(|reference| {
+                reference.parts.iter().any(|part| {
+                    part.page_index as usize == page && inside(&page_rect(&part.rect), 0.)
+                })
+            })?;
+        Some(Spot {
+            page,
+            lines: reference
+                .parts
+                .iter()
+                .filter(|part| part.page_index as usize == page)
+                .map(|part| page_rect(&part.rect))
+                .collect(),
+            subject: Subject::Reference {
+                index: reference.index as usize,
+                citation: false,
+            },
+        })
+    }
+
+    /// The pointer moved over the pages without a button down: a card
+    /// shows after the pointer rests on its spot, and goes after it leaves.
+    fn hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let spot = self.spot_under(position);
+        if spot.is_some() && spot.as_ref() == self.popover.as_ref().map(|p| &p.spot) {
+            self.pending = None;
+            self._show = None;
+            self._hide = None;
+            return;
+        }
+        let Some(spot) = spot else {
+            self.pending = None;
+            self._show = None;
+            self.schedule_hide(cx);
+            return;
+        };
+        if self.pending.as_ref() == Some(&spot) {
+            return;
+        }
+        self.pending = Some(spot.clone());
+        let delay = if self.popover.is_some() {
+            SWITCH_DELAY
+        } else {
+            HOVER_DELAY
+        };
+        self._show = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |reader, cx| {
+                if reader.pending.as_ref() == Some(&spot) {
+                    reader.pending = None;
+                    reader.show_card(spot, false, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn schedule_hide(&mut self, cx: &mut Context<Self>) {
+        if self
+            .popover
+            .as_ref()
+            .is_none_or(|popover| popover.pinned || self.pointer_in_card)
+            || self._hide.is_some()
+        {
+            return;
+        }
+        self._hide = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LINGER).await;
+            this.update(cx, |reader, cx| {
+                reader._hide = None;
+                if !reader.pointer_in_card
+                    && reader
+                        .popover
+                        .as_ref()
+                        .is_some_and(|popover| !popover.pinned)
+                {
+                    reader.close_card();
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn show_card(&mut self, spot: Spot, pinned: bool, cx: &mut Context<Self>) {
+        self._hide = None;
+        match &mut self.popover {
+            Some(popover) if popover.spot == spot => popover.pinned |= pinned,
+            _ => {
+                self.pointer_in_card = false;
+                self.popover = Some(Popover {
+                    spot: spot.clone(),
+                    trail: CardTrail::default(),
+                    pinned,
+                });
+            }
+        }
+        if let Subject::Reference { index, .. } = spot.subject {
+            self.search_entry(index, cx);
+        }
+        cx.notify();
+    }
+
+    fn close_card(&mut self) {
+        self.popover = None;
+        self.pending = None;
+        self.pointer_in_card = false;
+        self._show = None;
+        self._hide = None;
+    }
+
+    fn card_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.pointer_in_card = hovered;
+        if hovered {
+            self._hide = None;
+        } else {
+            self.schedule_hide(cx);
+        }
+    }
+
+    fn popover_action(&mut self, action: CardAction, cx: &mut Context<Self>) {
+        let Some(popover) = &mut self.popover else {
+            return;
+        };
+        popover.pinned = true;
+        popover.trail.apply(&action);
+        if let (CardAction::Reveal, Subject::Reference { index, .. }) =
+            (&action, &popover.spot.subject)
+        {
+            let index = *index;
+            self.close_card();
+            self.reveal_entry(index, cx);
+        }
+        cx.notify();
+    }
+
+    /// The References panel's card asked for something.
+    pub fn panel_action(&mut self, action: CardAction, cx: &mut Context<Self>) {
+        let Some((index, trail)) = &mut self.panel_entry else {
+            return;
+        };
+        trail.apply(&action);
+        if matches!(action, CardAction::Reveal) {
+            let index = *index;
+            self.reveal_entry(index, cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens or closes entry `index` in the References panel.
+    pub fn toggle_panel_entry(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.panel_entry = match &self.panel_entry {
+            Some((open, _)) if *open == index => None,
+            _ => {
+                self.search_entry(index, cx);
+                Some((index, CardTrail::default()))
+            }
+        };
+        cx.notify();
+    }
+
+    /// Scrolls to the page where entry `index` is printed.
+    fn reveal_entry(&mut self, index: usize, cx: &mut Context<Self>) {
+        let ReferenceList::Read(references) = &self.references else {
+            return;
+        };
+        if let Some(part) = references
+            .references
+            .get(index)
+            .and_then(|reference| reference.parts.first())
+        {
+            self.go_to_page(part.page_index.max(0) as usize, cx);
+        }
+    }
+
+    /// Asks Crossref about an entry with no identifier yet, once per tab,
+    /// as `docs/research/references.md` decided: only for an entry the
+    /// user points at.
+    fn search_entry(&mut self, index: usize, cx: &mut Context<Self>) {
+        let ReferenceList::Read(references) = &self.references else {
+            return;
+        };
+        let unresolved = references
+            .references
+            .get(index)
+            .is_some_and(|reference| reference.found_by == ReferenceSource::Unresolved);
+        if !unresolved || !self.searched.insert(index) {
+            return;
+        }
+        self.searching.insert(index);
+        let (engine, attachment) = (self.engine.clone(), self.attachment_id.clone());
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { engine.search_reference(&attachment, index as u32).await })
+                .await;
+            this.update(cx, |reader, cx| {
+                reader.searching.remove(&index);
+                match found {
+                    Ok(reference) => {
+                        if let ReferenceList::Read(references) = &mut reader.references
+                            && let Some(old) = Arc::make_mut(references).references.get_mut(index)
+                        {
+                            *old = reference;
+                        }
+                    }
+                    Err(error) => eprintln!("paper-app: cannot look up reference {index}: {error}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The card over the page, when it belongs to `page`: its anchor box in
+    /// the page's logical pixels and the card.
+    fn page_card(
+        &self,
+        page: usize,
+        to_box: &dyn Fn(Rect) -> Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Bounds<Pixels>, Stateful<Div>)> {
+        let popover = self
+            .popover
+            .as_ref()
+            .filter(|popover| popover.spot.page == page)?;
+        let anchor = union(
+            &popover
+                .spot
+                .lines
+                .iter()
+                .map(|line| to_box(*line))
+                .collect::<Vec<_>>(),
+        )?;
+        let (reference, citation) = match (&popover.spot.subject, &self.references) {
+            (Subject::Reference { index, citation }, ReferenceList::Read(references)) => {
+                (references.references.get(*index), *citation)
+            }
+            _ => (None, false),
+        };
+        let identifier =
+            popover
+                .trail
+                .works
+                .last()
+                .cloned()
+                .or_else(|| match &popover.spot.subject {
+                    Subject::Work(identifier) => Some(identifier.clone()),
+                    Subject::Reference { .. } => reference.and_then(works::reference_identifier),
+                });
+        let on_trail = !popover.trail.works.is_empty();
+        let card = Card {
+            reference: reference.filter(|_| !on_trail),
+            show_entry: citation,
+            identifier,
+            can_back: on_trail,
+            related_open: popover.trail.related,
+            searching: reference.is_some_and(|r| self.searching.contains(&(r.index as usize))),
+            can_reveal: citation && !on_trail,
+        };
+        let this = cx.entity().downgrade();
+        let handler: CardHandler = Rc::new(move |action, _, cx| {
+            this.update(cx, |reader, cx| reader.popover_action(action, cx))
+                .ok();
+        });
+        let card = works::card(card, true, handler, cx).occlude().on_hover(
+            cx.listener(|reader, hovered: &bool, _, cx| reader.card_hovered(*hovered, cx)),
+        );
+        Some((anchor, card))
     }
 
     /// The newest highlight under a page point.
@@ -602,16 +1111,7 @@ impl Reader {
         page_box: (f32, f32),
         cx: &App,
     ) -> (Vec<Div>, Option<(Bounds<Pixels>, BarTarget)>) {
-        let to_box = |line: Rect| {
-            let (x, y) = (page_box.0 / size.width, page_box.1 / size.height);
-            Bounds::new(
-                point(px(line.left * x), px((size.height - line.top) * y)),
-                gpui_kit::size(
-                    px((line.right - line.left) * x),
-                    px((line.top - line.bottom) * y),
-                ),
-            )
-        };
+        let to_box = |line: Rect| to_box(line, size, page_box);
         let mark = |bounds: Bounds<Pixels>, color: Hsla| {
             div()
                 .absolute()
@@ -623,6 +1123,32 @@ impl Reader {
         };
         let mut marks = Vec::new();
         let mut bar = None;
+        // A hairline under each printed DOI, so the reader sees it is live.
+        let underline = cx.theme().link.opacity(0.55);
+        for (lines, _) in self.printed.get(&page).into_iter().flatten() {
+            for line in lines {
+                let line = to_box(*line);
+                marks.push(
+                    div()
+                        .absolute()
+                        .left(line.origin.x)
+                        .top(line.bottom() - px(1.))
+                        .w(line.size.width)
+                        .h(px(1.))
+                        .bg(underline),
+                );
+            }
+        }
+        if let Some(popover) = self.popover.as_ref().filter(|p| p.spot.page == page) {
+            let tint = cx.theme().link.opacity(0.14);
+            marks.extend(
+                popover
+                    .spot
+                    .lines
+                    .iter()
+                    .map(|line| mark(to_box(*line), tint)),
+            );
+        }
         for annotation in &self.annotations {
             if annotation.kind != AnnotationKind::Highlight
                 || annotation.page_index as usize != page
@@ -689,6 +1215,36 @@ impl Reader {
         }
         let picture = self.pages.get(&index).map(|page| page.image.clone());
         let (marks, bar) = self.page_marks(index, size, (box_width, box_height), cx);
+        let page_box = (box_width, box_height);
+        let card = self.page_card(index, &|line| to_box(line, size, page_box), cx);
+        // The pointing hand over what has a card on click or hover.
+        let citations = match &self.references {
+            ReferenceList::Read(references) => references
+                .citations
+                .iter()
+                .filter(|citation| citation.page_index as usize == index)
+                .map(|citation| page_rect(&citation.rect))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let pointers: Vec<Div> = self
+            .printed
+            .get(&index)
+            .into_iter()
+            .flatten()
+            .flat_map(|(lines, _)| lines.iter().copied())
+            .chain(citations)
+            .map(|line| {
+                let line = to_box(line, size, page_box);
+                div()
+                    .absolute()
+                    .left(line.origin.x)
+                    .top(line.origin.y)
+                    .w(line.size.width)
+                    .h(line.size.height)
+                    .cursor_pointer()
+            })
+            .collect();
         let page_bounds = self.page_bounds.clone();
         // Centered on a whole device pixel, so the bitmap is not resampled.
         let left = (((self.content_width() - box_width) / 2. * device).floor() / device)
@@ -729,6 +1285,24 @@ impl Reader {
                     .children(marks)
                     .when_some(picture, |page, picture| {
                         page.child(img(picture).size_full().object_fit(ObjectFit::Fill))
+                    })
+                    .children(pointers)
+                    .when_some(card, |page, (target, card)| {
+                        // Below the DOI or citation, so the sentence stays
+                        // readable; above it when there is no room below.
+                        page.child(
+                            div().absolute().top_0().left_0().child(
+                                deferred(
+                                    anchored()
+                                        .position_mode(AnchoredPositionMode::Local)
+                                        .attach(target, Anchor::BottomCenter)
+                                        .anchor(Anchor::TopCenter)
+                                        .offset(point(px(0.), metrics::CARD_OFFSET))
+                                        .child(card),
+                                )
+                                .with_priority(2),
+                            ),
+                        )
                     })
                     .when_some(bar, |page, (target, kind)| {
                         // Drawn after every page, so the next page does not
@@ -912,6 +1486,28 @@ fn bitmap_size(box_width: f32, box_height: f32, device: f32) -> (u32, u32) {
         (width * shrink).round().max(1.) as u32,
         (height * shrink).round().max(1.) as u32,
     )
+}
+
+/// A line in PDF user space as a box in a page drawn `page_box` logical
+/// pixels big, from the page's top left.
+fn to_box(line: Rect, size: PageSize, page_box: (f32, f32)) -> Bounds<Pixels> {
+    let (x, y) = (page_box.0 / size.width, page_box.1 / size.height);
+    Bounds::new(
+        point(px(line.left * x), px((size.height - line.top) * y)),
+        gpui_kit::size(
+            px((line.right - line.left) * x),
+            px((line.top - line.bottom) * y),
+        ),
+    )
+}
+
+fn page_rect(rect: &PageRect) -> Rect {
+    Rect {
+        left: rect.x0 as f32,
+        bottom: rect.y0 as f32,
+        right: rect.x1 as f32,
+        top: rect.y1 as f32,
+    }
 }
 
 /// The box around a selection's or a highlight's lines.

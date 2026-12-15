@@ -157,7 +157,7 @@ fn question_key(index: usize) -> String {
 
 /// OpenAlex stores an abstract as each word with its positions; this puts
 /// the words back in order.
-fn abstract_from_index(index: &Value) -> Option<String> {
+pub(crate) fn abstract_from_index(index: &Value) -> Option<String> {
     let mut words: Vec<(u64, &str)> = index
         .as_object()?
         .iter()

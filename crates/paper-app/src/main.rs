@@ -29,8 +29,10 @@ mod markup;
 mod palette;
 mod previews;
 mod reader;
+mod references;
 mod settings;
 mod theme;
+mod works;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -158,6 +160,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            works::init(engine.clone(), cx);
             init_menus(cx);
             let saved = engine.settings();
             cx.set_global(theme::Fonts {

@@ -514,6 +514,31 @@ pub enum ReferenceSource {
     Unresolved,
 }
 
+/// A work as the reader previews it before the user adds it: a cited
+/// paper, a DOI printed in the text, or a work related to one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkPreview {
+    /// Lowercase, no prefix.
+    pub doi: Option<String>,
+    pub arxiv_id: Option<String>,
+    /// OpenAlex's id, such as `W2963403868`. `None` when only Crossref or
+    /// the library knew the work.
+    pub openalex_id: Option<String>,
+    pub title: String,
+    /// Display names, in author order.
+    pub authors: Vec<String>,
+    /// The journal, proceedings, or repository.
+    pub venue: Option<String>,
+    pub year: Option<i32>,
+    pub abstract_text: Option<String>,
+    /// How many works cite it, as OpenAlex counts them.
+    pub cited_by_count: Option<u32>,
+    /// OpenAlex ids of the works OpenAlex relates to this one.
+    pub related: Vec<String>,
+    /// The live library item with this DOI.
+    pub item_id: Option<String>,
+}
+
 /// An in-text citation: a link in the body that jumps to an entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CitationLink {

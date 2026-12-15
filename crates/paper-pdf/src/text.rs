@@ -5,6 +5,8 @@
 
 use std::ops::Range;
 
+use paper_ids::Identifier;
+
 use crate::{Rect, TextChar};
 
 /// The character under `(x, y)` (PDF user space), or else the nearest one.
@@ -127,6 +129,24 @@ pub fn text_in(chars: &[TextChar], range: Range<usize>) -> String {
     text
 }
 
+/// The DOIs and arXiv IDs printed on a page, each with the characters it
+/// covers, as `paper_ids::find_identifiers` finds them in the page's text.
+/// A line-end hyphen (U+0002) reads as the hyphen it is printed as.
+pub fn identifiers(chars: &[TextChar]) -> Vec<(Range<usize>, Identifier)> {
+    let mut text = String::with_capacity(chars.len());
+    let mut starts = Vec::with_capacity(chars.len() + 1);
+    for char in chars {
+        starts.push(text.len());
+        text.push(if char.ch == '\u{2}' { '-' } else { char.ch });
+    }
+    starts.push(text.len());
+    let index = |byte: usize| starts.partition_point(|&start| start < byte);
+    paper_ids::find_identifiers(&text)
+        .into_iter()
+        .map(|(bytes, identifier)| (index(bytes.start)..index(bytes.end), identifier))
+        .collect()
+}
+
 fn clamp(range: Range<usize>, len: usize) -> Range<usize> {
     range.start.min(len)..range.end.min(len)
 }
@@ -231,6 +251,20 @@ mod tests {
     #[test]
     fn copies_text_with_plain_line_breaks() {
         assert_eq!(text_in(&page(), 0..9), "ab cd\nef");
+    }
+
+    #[test]
+    fn finds_printed_identifiers_by_character() {
+        let chars: Vec<TextChar> = "Café doi:10.1002/anie.2019\u{2}\r\n12345."
+            .chars()
+            .map(|ch| TextChar { ch, rect: None })
+            .collect();
+        let found = identifiers(&chars);
+        assert_eq!(found.len(), 1);
+        let (range, identifier) = &found[0];
+        // Counted in characters, though "é" is two bytes.
+        assert_eq!(*range, 9..34);
+        assert_eq!(identifier.to_string(), "10.1002/anie.2019-12345");
     }
 
     /// PDFium gives a hyphen that splits a word at a line end as U+0002 and

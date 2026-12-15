@@ -1,7 +1,7 @@
 //! The right pane: everything about one paper. The kind, title, authors,
 //! venue, and links come first, then the actions, the abstract, the tags,
-//! the collections, and the details. Each section opens with a hairline and a
-//! small uppercase label.
+//! the related works, the tags, the collections, and the details. Each
+//! section opens with a hairline and a small uppercase label.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -9,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{CollectionNode, ItemDetail, ItemKind, LookupStatus};
+use paper_engine::{CollectionNode, Identifier, ItemDetail, ItemKind, LookupStatus};
 
 use crate::theme::metrics;
 use crate::workspace::Workspace;
@@ -215,6 +215,19 @@ pub fn inspector(
                         .test_support(),
                 ),
         );
+    }
+
+    // Works on the same subject, as OpenAlex relates them, to add or open.
+    if let Some(doi) = fields.doi.clone().filter(|_| !pending) {
+        let works = crate::works::works(cx);
+        let preview = works.update(cx, |works, cx| works.preview(&Identifier::Doi(doi), cx));
+        if let crate::works::Preview::Ready(work) = preview
+            && !work.related.is_empty()
+        {
+            let related = works.update(cx, |works, cx| works.related(&work, cx));
+            panel = panel
+                .child(section("Related").child(crate::works::related_list(related, None, cx)));
+        }
     }
 
     panel = panel.child(section("Tags").child(if detail.tags.is_empty() {

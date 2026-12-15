@@ -102,6 +102,122 @@ pub fn normalize_arxiv_id(text: &str) -> Option<String> {
     parse_arxiv(text)
 }
 
+/// The DOIs and arXiv IDs printed in running text, such as a page of a PDF,
+/// each with the byte range it covers, an arXiv ID's prefix included. A DOI counts wherever it starts at a
+/// word boundary; an arXiv ID only after `arXiv:` or in an arxiv.org URL,
+/// because a bare `1706.03762` in prose is as likely a number.
+///
+/// PDF text breaks long DOIs across lines. A DOI goes on after a line break
+/// when its line ends in `/`, `-`, or `_`, or in `.` with the next line
+/// starting in a digit or a lowercase letter, so a DOI that ends a sentence
+/// does not take the next sentence's first word.
+pub fn find_identifiers(text: &str) -> Vec<(std::ops::Range<usize>, Identifier)> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        // Both start with an ASCII letter or digit, which is never inside
+        // a longer UTF-8 character.
+        let boundary = bytes[at].is_ascii_alphanumeric()
+            && (at == 0 || !bytes[at - 1].is_ascii_alphanumeric());
+        let hit = boundary
+            .then(|| doi_at(text, at).or_else(|| arxiv_at(text, at)))
+            .flatten();
+        match hit {
+            Some((end, identifier)) => {
+                found.push((at..end, identifier));
+                at = end;
+            }
+            None => at += 1,
+        }
+    }
+    found
+}
+
+/// A DOI starting at byte `start`, and the byte where it ends.
+fn doi_at(text: &str, start: usize) -> Option<(usize, Identifier)> {
+    let bytes = text.as_bytes();
+    if !bytes[start..].starts_with(b"10.") {
+        return None;
+    }
+    let digits = bytes[start + 3..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    let slash = start + 3 + digits;
+    if !(4..=9).contains(&digits) || bytes.get(slash) != Some(&b'/') {
+        return None;
+    }
+    let mut doi = text[start..=slash].to_string();
+    let mut end = slash + 1;
+    let mut at = end;
+    while at < bytes.len() {
+        let b = bytes[at];
+        if b.is_ascii_graphic() && !matches!(b, b'"' | b'<' | b'>') {
+            doi.push(b as char);
+            at += 1;
+            end = at;
+            continue;
+        }
+        // A line break inside the DOI: "\n" or "\r\n", nothing else.
+        let gap = if bytes[at..].starts_with(b"\r\n") {
+            2
+        } else if b == b'\n' {
+            1
+        } else {
+            break;
+        };
+        let next = bytes.get(at + gap).copied().unwrap_or(b' ');
+        let goes_on = match doi.as_bytes().last() {
+            Some(b'/' | b'-' | b'_') => next.is_ascii_graphic(),
+            Some(b'.') => next.is_ascii_digit() || next.is_ascii_lowercase(),
+            _ => false,
+        };
+        if !goes_on {
+            break;
+        }
+        at += gap;
+    }
+    // What a match in prose drags along: trailing punctuation and closing
+    // brackets that the DOI never opened.
+    loop {
+        let before = doi.len();
+        while doi.ends_with(['.', ',', ';', ':', '\'']) {
+            doi.pop();
+        }
+        for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+            if doi.ends_with(close) && doi.matches(open).count() < doi.matches(close).count() {
+                doi.pop();
+            }
+        }
+        let dropped = before - doi.len();
+        if dropped == 0 {
+            break;
+        }
+        end -= dropped;
+    }
+    let doi = normalize_doi(&doi)?;
+    Some((end, Identifier::Doi(doi)))
+}
+
+/// An arXiv ID after `arXiv:` or in an arxiv.org URL starting at byte
+/// `start`, and the byte where it ends.
+fn arxiv_at(text: &str, start: usize) -> Option<(usize, Identifier)> {
+    let rest = &text[start..];
+    let prefix = ["arxiv:", "arxiv.org/abs/", "arxiv.org/pdf/"]
+        .into_iter()
+        .find(|prefix| strip_prefix_ignore_case(rest, prefix).is_some())?;
+    let body = &rest[prefix.len()..];
+    let length = body
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'/'))
+        .count();
+    let id = body[..length].trim_end_matches(['.', '/']);
+    let id = id.strip_suffix(".pdf").unwrap_or(id);
+    let at = start + prefix.len();
+    is_arxiv_id(id).then(|| (at + id.len(), Identifier::Arxiv(id.to_string())))
+}
+
 /// Accepts a bare arXiv ID, `arXiv:<id>`, or an arxiv.org abs or pdf URL.
 fn parse_arxiv(text: &str) -> Option<String> {
     let mut rest = text;
@@ -330,6 +446,40 @@ mod tests {
         );
         assert_eq!(normalize_arxiv_id("1706.03762 v7"), None);
         assert_eq!(normalize_arxiv_id("10.1038/nature14539"), None);
+    }
+
+    #[test]
+    fn identifiers_are_found_in_running_text_with_their_ranges() {
+        let text = "See doi:10.1038/nature14539. Also (https://doi.org/10.1371/journal.pone.\r\n0316678), \
+                    arXiv:1706.03762v7 and https://arxiv.org/abs/hep-th/9901001.\n\
+                    Cut 10.1103/\nPhysRevA.99.063412; not 110.1234/x or 1706.03762 or 10.1038/x.\nNext";
+        let found: Vec<(&str, String)> = find_identifiers(text)
+            .into_iter()
+            .map(|(range, id)| (&text[range], id.to_string()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("10.1038/nature14539", "10.1038/nature14539".into()),
+                (
+                    "10.1371/journal.pone.\r\n0316678",
+                    "10.1371/journal.pone.0316678".into()
+                ),
+                ("arXiv:1706.03762v7", "arXiv:1706.03762v7".into()),
+                (
+                    "arxiv.org/abs/hep-th/9901001",
+                    "arXiv:hep-th/9901001".into()
+                ),
+                (
+                    "10.1103/\nPhysRevA.99.063412",
+                    "10.1103/physreva.99.063412".into()
+                ),
+                // Ends the sentence: the next line starts a new one.
+                ("10.1038/x", "10.1038/x".into()),
+            ]
+        );
+        assert_eq!(find_identifiers("10.1038/\n"), []);
+        assert_eq!(find_identifiers("ratio 10.12345 / 3"), []);
     }
 
     #[test]

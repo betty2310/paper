@@ -5716,6 +5716,7 @@ dependencies = [
 name = "paper-pdf"
 version = "0.13.0"
 dependencies = [
+ "paper-ids",
  "pdfium-render",
 ]
 

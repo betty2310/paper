@@ -23,6 +23,7 @@ use crate::palette::{COMMAND_PREFIX, CommandPalette, PaletteContext, PaletteEven
 use crate::previews::Previews;
 use crate::reader::Reader;
 use crate::theme::metrics;
+use crate::works::OpenItem;
 use crate::{
     CloseTab, Find, FitWidth, NextTab, OpenSelected, PreviousTab, ShowCommands,
     ToggleCommandPalette, ZoomIn, ZoomOut,
@@ -103,6 +104,12 @@ impl Workspace {
         window.focus(&focus, cx);
         let previews = cx.new(|cx| Previews::new(engine.clone(), pdf.clone(), cx));
         cx.observe(&previews, |_, _, cx| cx.notify()).detach();
+        let works = crate::works::works(cx);
+        cx.observe(&works, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&works, window, |this, _, event: &OpenItem, window, cx| {
+            this.show_item(&event.0, window, cx)
+        })
+        .detach();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let search_changed = cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -249,6 +256,27 @@ impl Workspace {
         cx.observe(&reader, |_, _, cx| cx.notify()).detach();
         self.readers.push(reader);
         self.bring_to_front(Some(self.readers.len() - 1), cx);
+    }
+
+    /// Opens a library item from a card: its PDF in a tab, or the paper
+    /// selected in the library. A search or a list that hides it is cleared.
+    fn show_item(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.items.iter().any(|item| item.id == id) {
+            self.query = ItemQuery::default();
+            self.search
+                .update(cx, |search, cx| search.set_value("", window, cx));
+            self.show_new_items(cx);
+        }
+        let Some(index) = self.items.iter().position(|item| item.id == id) else {
+            return;
+        };
+        if self.items[index].has_pdf {
+            self.open(index, cx);
+        } else {
+            self.selected = Some(index);
+            self.bring_to_front(None, cx);
+        }
+        cx.notify();
     }
 
     fn bring_to_front(&mut self, tab: Option<usize>, cx: &mut Context<Self>) {
@@ -660,7 +688,7 @@ impl Workspace {
             )
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, accent_bg, accent_fg, hover) = (
             theme.muted_foreground,
@@ -697,8 +725,9 @@ impl Workspace {
                 .child(div().flex_1().min_w_0().truncate().child(label))
         };
         if let Some(reader) = self.front_reader() {
-            // A reader tab: its table of contents. The section that holds the
-            // page at the top of the screen is selected.
+            // A reader tab: its table of contents, then the works it cites.
+            // The section that holds the page at the top of the screen is
+            // selected.
             let (outline, current) = {
                 let reader = reader.read(cx);
                 (reader.outline().to_vec(), reader.current_page())
@@ -738,6 +767,9 @@ impl Workspace {
                     })
                     .test_support()
                 }))
+                .child(group("References"))
+                .child(crate::references::panel(reader, window, cx))
+                .child(div().h(px(12.)))
                 .into_any_element();
         }
         let scope_row = |id: ElementId, label: SharedString, scope: Scope, depth: i64| {
@@ -1005,7 +1037,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.sidebar(cx))
+                    .child(self.sidebar(window, cx))
                     .child(
                         div()
                             .id("center")

@@ -88,6 +88,8 @@ pub mod metrics {
     pub const PALETTE_ICON_GAP: Pixels = px(10.);
     /// A tag's color dot, in place of a command's icon.
     pub const PALETTE_TAG_DOT: Pixels = px(8.);
+    /// Between a DOI or citation and its card.
+    pub const CARD_OFFSET: Pixels = px(6.);
     /// Reader zoom limits and step.
     pub const MIN_ZOOM: f32 = 0.5;
     pub const MAX_ZOOM: f32 = 4.;

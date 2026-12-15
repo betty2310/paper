@@ -17,12 +17,17 @@
 //!
 //! `Resolver::openalex_cited_work` reads the works a paper cites, to give
 //! the entries of its reference list an identifier.
+//!
+//! `Resolver::work_preview` and `Resolver::openalex_works` preview works
+//! the user has not added, such as a DOI printed in a PDF and its related
+//! works.
 
 mod crossref;
 mod csl;
 mod http;
 mod identify;
 mod pdf;
+mod preview;
 mod rate_limit;
 mod references;
 mod resolver;
@@ -37,6 +42,7 @@ pub use identify::{
     CROSSREF_SEARCH, MESSAGES_URL, MODEL, MODEL_SOURCE, PageReading, TitleMatch, TitleSearch,
 };
 pub use pdf::{FoundPdf, OPENALEX, PdfQuery, PdfSearch, is_pdf, openalex_work_url};
+pub use preview::{MAX_RELATED, openalex_preview_url, openalex_works_url, work_preview};
 pub use references::{
     CitedWork, OPENALEX_REFERENCES, cited_work, openalex_cited_work_url, referenced_work_ids,
 };

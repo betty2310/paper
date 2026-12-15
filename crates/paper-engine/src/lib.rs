@@ -29,7 +29,7 @@ pub use paper_core::{
     ItemDetail, ItemFields, ItemKind, ItemQuery, ItemRow, LookupStatus, MAX_RECENT_LIBRARIES,
     MetadataPatch, NewAnnotation, PagePoint, PageRect, PaperError, PdfPageText, PdfStatus, PdfStep,
     PdfText, Quad, RECENTLY_ADDED_DAYS, Reference, ReferencePart, ReferenceSource, References,
-    Scope, Settings, SortColumn, SourceRecord, Tag, Topic, WindowState,
+    Scope, Settings, SortColumn, SourceRecord, Tag, Topic, WindowState, WorkPreview,
 };
 use paper_core::{Library, SettingsStore};
 pub use paper_fetch::HttpClient;
@@ -692,6 +692,56 @@ impl Engine {
             .await
     }
 
+    /// A preview of the work a DOI, doi.org URL, or arXiv ID names: title,
+    /// authors, venue, year, abstract, and the works OpenAlex relates to
+    /// it, for the reader's card on a printed DOI or a cited work. One free
+    /// OpenAlex read, or the metadata lookup when OpenAlex does not know
+    /// it. Nothing is stored. `item_id` names the live library item with
+    /// this DOI. Fails with `NotFound` when no source knows the work.
+    pub async fn preview_work(&self, text: &str) -> Result<WorkPreview> {
+        self.ensure_open()?;
+        let identifier = Identifier::parse(text).ok_or_else(|| PaperError::InvalidIdentifier {
+            text: text.trim().to_string(),
+        })?;
+        let (resolver, library) = (Arc::clone(&self.resolver), Arc::clone(&self.library));
+        let settings = self.settings.settings();
+        let key = Some(settings.openalex_api_key).filter(|key| !key.is_empty());
+        let contact = Contact::new(settings.contact_email);
+        self.run_reference_job(move || {
+            let preview = match resolver.work_preview(&identifier, key.as_deref(), &contact) {
+                Ok(preview) => preview,
+                Err(FetchError::NotFound { doi }) => return Err(PaperError::NotFound { id: doi }),
+                Err(error) => {
+                    return Err(PaperError::Network {
+                        message: error.to_string(),
+                    });
+                }
+            };
+            mark_library_items(&library, vec![preview]).map(|mut found| found.remove(0))
+        })
+        .await
+    }
+
+    /// The previews of works by OpenAlex id, such as a preview's `related`,
+    /// in one free request, with the same `item_id` as `preview_work`.
+    pub async fn related_works(&self, openalex_ids: &[String]) -> Result<Vec<WorkPreview>> {
+        self.ensure_open()?;
+        let (resolver, library) = (Arc::clone(&self.resolver), Arc::clone(&self.library));
+        let settings = self.settings.settings();
+        let key = Some(settings.openalex_api_key).filter(|key| !key.is_empty());
+        let contact = Contact::new(settings.contact_email);
+        let ids = openalex_ids.to_vec();
+        self.run_reference_job(move || {
+            let works = resolver
+                .openalex_works(&ids, key.as_deref(), &contact)
+                .map_err(|error| PaperError::Network {
+                    message: error.to_string(),
+                })?;
+            mark_library_items(&library, works)
+        })
+        .await
+    }
+
     fn reference_job(&self) -> ReferenceJob {
         let settings = self.settings.settings();
         ReferenceJob {
@@ -1166,6 +1216,19 @@ impl Engine {
     fn notify(&self, call: impl FnOnce(&dyn EngineObserver)) {
         notify(&self.observer, call);
     }
+}
+
+/// Gives each preview the live library item with its DOI.
+fn mark_library_items(library: &Library, mut works: Vec<WorkPreview>) -> Result<Vec<WorkPreview>> {
+    for work in &mut works {
+        if let Some(doi) = &work.doi {
+            work.item_id = library
+                .find_item_by_doi(doi)?
+                .filter(|found| !found.deleted)
+                .map(|found| found.item_id);
+        }
+    }
+    Ok(works)
 }
 
 /// The canonical form of a DOI the user typed; `None` for nothing typed.
