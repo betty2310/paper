@@ -70,9 +70,16 @@ pub struct Rect {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinkTarget {
-    /// A page of the same document, 0 based. Named destinations, which
-    /// LaTeX's hyperref writes, resolve to this too.
-    Page(usize),
+    /// A place in the same document. Named destinations, which LaTeX's
+    /// hyperref writes for equations, tables, figures, citations, and
+    /// sections, resolve to this too.
+    Page {
+        /// 0 based.
+        page: usize,
+        /// The y coordinate (PDF user space) that goes at the top of the
+        /// view, or `None` for the top of the page.
+        top: Option<f32>,
+    },
     Uri(String),
 }
 
@@ -382,18 +389,33 @@ fn links(page: &PdfPage<'_>) -> Vec<Link> {
             let area = rect(link.rect().ok()?);
             // PDFium resolves a named destination when it reads the link.
             let target = match link.destination() {
-                Some(destination) => LinkTarget::Page(destination.page_index().ok()? as usize),
+                Some(destination) => place(&destination)?,
                 None => match link.action()? {
                     PdfAction::Uri(uri) => LinkTarget::Uri(uri.uri().ok()?),
-                    PdfAction::LocalDestination(action) => {
-                        LinkTarget::Page(action.destination().ok()?.page_index().ok()? as usize)
-                    }
+                    PdfAction::LocalDestination(action) => place(&action.destination().ok()?)?,
                     _ => return None,
                 },
             };
             Some(Link { rect: area, target })
         })
         .collect()
+}
+
+/// The page of a destination and the height its view starts at, so a jump
+/// lands on the equation or the table, not on the top of its page.
+fn place(destination: &PdfDestination<'_>) -> Option<LinkTarget> {
+    let page = destination.page_index().ok()? as usize;
+    // A view PDFium cannot read still jumps, to the top of the page.
+    let top = match destination.view_settings() {
+        Ok(
+            PdfDestinationViewSettings::SpecificCoordinatesAndZoom(_, top, _)
+            | PdfDestinationViewSettings::FitPageHorizontallyToWindow(top)
+            | PdfDestinationViewSettings::FitBoundsHorizontallyToWindow(top),
+        ) => top.map(|y| y.value),
+        Ok(PdfDestinationViewSettings::FitPageToRectangle(area)) => Some(area.top().value),
+        _ => None,
+    };
+    Some(LinkTarget::Page { page, top })
 }
 
 fn text(page: &PdfPage<'_>) -> Result<Vec<TextChar>> {

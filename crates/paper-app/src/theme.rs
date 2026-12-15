@@ -77,11 +77,12 @@ pub mod metrics {
     pub const CAPTION_SIZE: Pixels = px(11.);
     pub const TOPICS_WIDTH: Pixels = px(480.);
     pub const TOPICS_LIST_HEIGHT: Pixels = px(320.);
-    /// The reader: space beside and between pages, and the floating capsule.
+    /// The reader: space beside and between pages, and its toolbar.
     pub const PAGE_MARGIN: Pixels = px(24.);
     pub const PAGE_GAP: Pixels = px(12.);
-    pub const CAPSULE_HEIGHT: Pixels = px(36.);
-    pub const CAPSULE_INSET: Pixels = px(16.);
+    pub const TOOLBAR_HEIGHT: Pixels = px(40.);
+    pub const PAGE_FIELD_WIDTH: Pixels = px(48.);
+    pub const SEARCH_FIELD_WIDTH: Pixels = px(240.);
     /// The command palette: a panel near the top of the window, as in Zed.
     pub const PALETTE_WIDTH: Pixels = px(600.);
     pub const PALETTE_TOP: Pixels = px(64.);

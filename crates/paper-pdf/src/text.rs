@@ -147,6 +147,60 @@ pub fn identifiers(chars: &[TextChar]) -> Vec<(Range<usize>, Identifier)> {
         .collect()
 }
 
+/// Where `query` occurs in a page's text, as character ranges, for search.
+/// Case does not count, a run of spaces and line breaks counts as one
+/// space, and a word that a hyphen splits at a line end (PDFium's U+0002)
+/// counts as whole, so "foundation" finds "founda-" and "tion" on two
+/// lines. Matches do not overlap.
+pub fn find(chars: &[TextChar], query: &str) -> Vec<Range<usize>> {
+    let needle: Vec<char> = fold(query.trim().chars().map(|ch| (ch, 0)))
+        .into_iter()
+        .map(|(ch, _)| ch)
+        .collect();
+    let haystack = fold(
+        chars
+            .iter()
+            .enumerate()
+            .map(|(index, char)| (char.ch, index)),
+    );
+    let mut found = Vec::new();
+    if needle.is_empty() {
+        return found;
+    }
+    let mut at = 0;
+    while at + needle.len() <= haystack.len() {
+        let window = &haystack[at..at + needle.len()];
+        if window.iter().map(|(ch, _)| ch).eq(needle.iter()) {
+            found.push(window[0].1..window[needle.len() - 1].1 + 1);
+            at += needle.len();
+        } else {
+            at += 1;
+        }
+    }
+    found
+}
+
+/// Lowercase characters with the index each came from, spaces collapsed,
+/// and split hyphens joined, as [`find`] compares them.
+fn fold(chars: impl Iterator<Item = (char, usize)>) -> Vec<(char, usize)> {
+    let mut folded: Vec<(char, usize)> = Vec::new();
+    let mut joined = false;
+    for (ch, index) in chars {
+        if ch == '\u{2}' {
+            joined = true;
+        } else if ch.is_whitespace() {
+            // The line break after a split hyphen joins the word.
+            if !joined && folded.last().is_none_or(|(last, _)| *last != ' ') {
+                folded.push((' ', index));
+            }
+        } else {
+            joined = false;
+            folded.extend(ch.to_lowercase().map(|lower| (lower, index)));
+        }
+    }
+    folded
+}
+
 fn clamp(range: Range<usize>, len: usize) -> Range<usize> {
     range.start.min(len)..range.end.min(len)
 }
@@ -277,5 +331,23 @@ mod tests {
         assert_eq!(text_in(&chars("founda\u{2}tion"), 0..11), "founda-\ntion");
         // A break that PDFium keeps is not doubled.
         assert_eq!(text_in(&chars("non\u{2}\r\nbank"), 0..10), "non-\nbank");
+    }
+
+    // The matches are a list of ranges, so one match is a list of one.
+    #[allow(clippy::single_range_in_vec_init)]
+    #[test]
+    fn finds_text_across_case_line_breaks_and_split_words() {
+        let chars = page();
+        // "d ef" runs from line one's last letter over the \r\n into line two.
+        assert_eq!(find(&chars, "B Cd"), [1..5]);
+        assert_eq!(find(&chars, " d ef "), [4..9]);
+        assert_eq!(find(&chars, "dEf"), []);
+        assert_eq!(find(&chars, "  "), []);
+        let chars = |text: &str| -> Vec<TextChar> {
+            text.chars().map(|ch| TextChar { ch, rect: None }).collect()
+        };
+        assert_eq!(find(&chars("founda\u{2}tion"), "Foundation"), [0..11]);
+        assert_eq!(find(&chars("non\u{2}\r\nbank"), "nonbank"), [0..10]);
+        assert_eq!(find(&chars("aaaa"), "aa"), [0..2, 2..4], "no overlap");
     }
 }

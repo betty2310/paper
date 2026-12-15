@@ -129,17 +129,23 @@ fn reads_pages_links_and_outline() {
     assert_eq!(
         pdf.links(document, 0).unwrap(),
         [
+            // The named destination is `/XYZ 0 100`: its view starts at
+            // y 100, where a jump must land.
             Link {
                 rect: rect(300.0, 320.0),
-                target: LinkTarget::Page(1)
+                target: LinkTarget::Page {
+                    page: 1,
+                    top: Some(100.0)
+                }
             },
             Link {
                 rect: rect(200.0, 220.0),
                 target: LinkTarget::Uri("https://arxiv.org/".into())
             },
+            // `/Fit` names no height: the top of the page.
             Link {
                 rect: rect(100.0, 120.0),
-                target: LinkTarget::Page(1)
+                target: LinkTarget::Page { page: 1, top: None }
             },
         ]
     );
