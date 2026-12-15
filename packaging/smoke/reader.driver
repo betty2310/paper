@@ -1,0 +1,14 @@
+wait 4000
+screenshot @OUT@/library.png
+click 300 120 count=2
+wait 3000
+drag 313 340 to 560 366 duration=400
+wait 500
+screenshot @OUT@/selected.png
+key secondary-shift-h
+wait 800
+click 700 160
+wait 500
+screenshot @OUT@/highlight.png
+wait @HOLD@
+quit

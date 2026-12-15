@@ -1,12 +1,15 @@
 //! Fills a library folder with generated papers, collections, tags, and notes
 //! for screenshots and performance checks of the apps.
 //!
-//! Usage: cargo run -p paper-engine --example seed -- <library dir> [item count]
+//! Usage: cargo run -p paper-engine --example seed -- <library dir> [item count] [pdf...]
 //!
 //! The first items are real looking papers in every lookup state; the rest are
-//! generated so the list can be measured at the 5,000 item target.
+//! generated so the list can be measured at the 5,000 item target. Each PDF is
+//! then imported as the app imports a dropped file, so the library has pages to
+//! read. `PAPER_SETTINGS_DIR` keeps the import away from the real settings.
 
-use paper_core::{Creator, ItemFields, ItemKind, Library, LookupStatus};
+use paper_core::{Creator, ItemFields, ItemKind, Library, LookupStatus, PaperError};
+use paper_engine::{Engine, EngineOptions};
 
 const PAPERS: &[(&str, &[(&str, &str)], &str, &str, i32, &str, ItemKind)] = &[
     (
@@ -325,6 +328,28 @@ fn main() {
             ..ItemFields::default()
         };
         library.insert_item(&fields, LookupStatus::Done).unwrap();
+    }
+    drop(library);
+
+    let pdfs: Vec<String> = args.collect();
+    if !pdfs.is_empty() {
+        let options = EngineOptions {
+            settings_dir: std::env::var_os("PAPER_SETTINGS_DIR").map(Into::into),
+            manual_pdf_search: true,
+            ..EngineOptions::default()
+        };
+        let engine = Engine::open_library_with(&dir, options).unwrap();
+        for pdf in &pdfs {
+            match pollster::block_on(engine.import_pdf(pdf)) {
+                Ok(imported) => println!("imported {pdf}: {}", imported.item.title),
+                // A paper the seed made already: the PDF goes to that item.
+                Err(PaperError::Duplicate { item_id, .. }) => {
+                    println!("attached {pdf} to {item_id}")
+                }
+                Err(error) => panic!("cannot import {pdf}: {error}"),
+            }
+        }
+        engine.close();
     }
     println!("seeded {dir}");
 }
