@@ -1,21 +1,28 @@
-//! The library window: title bar with tabs, sidebar, the paper cards in
-//! justified rows, and the inspector.
+//! The main window: title bar with tabs, sidebar, the center (the paper
+//! cards in justified rows, or a reader tab), and the inspector.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{CollectionNode, Engine, ItemQuery, ItemRow, Tag};
+use paper_engine::{CollectionNode, Engine, ItemQuery, ItemRow, ReaderTabs, Tag};
+use paper_pdf::Pdf;
 
 use crate::cards::{self, layout};
 use crate::events::{ChannelObserver, EngineEvent};
+use crate::reader::Reader;
 use crate::theme::metrics;
+use crate::{CloseTab, FitWidth, NextTab, OpenSelected, PreviousTab, ZoomIn, ZoomOut};
 
 pub struct Workspace {
     engine: Arc<Engine>,
+    pdf: Option<Pdf>,
     items: Vec<ItemRow>,
     collections: Vec<CollectionNode>,
     tags: Vec<Tag>,
@@ -24,13 +31,21 @@ pub struct Workspace {
     rows_width: f32,
     list_state: ListState,
     selected: Option<usize>,
+    /// The open reader tabs, in tab order.
+    readers: Vec<Entity<Reader>>,
+    /// The reader tab in front, or `None` for the library.
+    front: Option<usize>,
+    focus: FocusHandle,
+    #[cfg(feature = "bench")]
+    bench: Option<crate::bench::Bench>,
     _events: Task<()>,
 }
 
 impl Workspace {
     pub fn new(
         engine: Arc<Engine>,
-        capture: Option<PathBuf>,
+        pdf: Option<Pdf>,
+        launch: crate::Launch,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -53,11 +68,18 @@ impl Workspace {
                 }
             }
         });
-        if let Some(path) = capture {
+        if let Some(path) = launch.capture {
             capture_after_first_frames(path, window, cx);
         }
+        #[cfg(feature = "bench")]
+        let bench = launch
+            .bench
+            .map(|options| crate::bench::Bench::start(options, launch.started, cx));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let mut workspace = Self {
             engine,
+            pdf,
             items: Vec::new(),
             collections: Vec::new(),
             tags: Vec::new(),
@@ -65,6 +87,11 @@ impl Workspace {
             rows_width: 0.,
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
             selected: Some(0),
+            readers: Vec::new(),
+            front: None,
+            focus,
+            #[cfg(feature = "bench")]
+            bench,
             _events: events,
         };
         workspace.reload(&[
@@ -107,6 +134,187 @@ impl Workspace {
         self.list_state.reset(self.rows.len());
     }
 
+    /// Opens the paper's PDF in a reader tab, or brings its tab to the front.
+    fn open(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.items.get(index) else {
+            return;
+        };
+        if let Some(tab) = self
+            .readers
+            .iter()
+            .position(|reader| reader.read(cx).item_id == item.id)
+        {
+            self.bring_to_front(Some(tab), cx);
+            return;
+        }
+        let Some(file) = item
+            .pdf_id
+            .as_deref()
+            .and_then(|id| self.engine.attachment_file(id).ok())
+        else {
+            return;
+        };
+        let start = file
+            .last_page
+            .map(|page| (page.max(0) as usize, file.last_zoom.unwrap_or(0.) as f32));
+        let pdf = self.pdf.clone();
+        let (item_id, title) = (item.id.clone(), SharedString::from(item.title.clone()));
+        let reader = cx.new(|cx| Reader::new(pdf, item_id, file.id, title, file.path, start, cx));
+        // The sidebar shows the outline, which arrives after the PDF opens.
+        cx.observe(&reader, |_, _, cx| cx.notify()).detach();
+        self.readers.push(reader);
+        self.bring_to_front(Some(self.readers.len() - 1), cx);
+    }
+
+    fn bring_to_front(&mut self, tab: Option<usize>, cx: &mut Context<Self>) {
+        if tab == self.front {
+            return;
+        }
+        self.save_reading_position(cx);
+        self.front = tab;
+        self.publish_tabs(cx);
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        if tab >= self.readers.len() {
+            return;
+        }
+        let was_front = self.front == Some(tab);
+        if was_front {
+            self.save_reading_position(cx);
+        }
+        self.readers.remove(tab);
+        self.front = match self.front {
+            Some(front) if front == tab => tab.checked_sub(1).or(if self.readers.is_empty() {
+                None
+            } else {
+                Some(0)
+            }),
+            Some(front) if front > tab => Some(front - 1),
+            front => front,
+        };
+        self.publish_tabs(cx);
+        cx.notify();
+    }
+
+    fn front_reader(&self) -> Option<&Entity<Reader>> {
+        self.front.and_then(|tab| self.readers.get(tab))
+    }
+
+    fn save_reading_position(&self, cx: &App) {
+        if let Some(reader) = self.front_reader() {
+            let reader = reader.read(cx);
+            if reader.page_count() > 0 {
+                let page = reader.current_page() as i32;
+                let zoom = f64::from(reader.saved_zoom());
+                if let Err(error) =
+                    self.engine
+                        .set_reading_position(&reader.attachment_id, page, zoom)
+                {
+                    eprintln!("paper-app: cannot save the reading position: {error}");
+                }
+            }
+        }
+    }
+
+    /// Tells programs beside the app, such as the MCP server, what is open.
+    fn publish_tabs(&self, cx: &App) {
+        let ids: Vec<String> = self
+            .readers
+            .iter()
+            .map(|reader| reader.read(cx).attachment_id.clone())
+            .collect();
+        let front = self.front.and_then(|tab| ids.get(tab).cloned());
+        let tabs = ReaderTabs {
+            attachment_ids: ids,
+            front,
+        };
+        if let Err(error) = self.engine.set_reader_tabs(tabs) {
+            eprintln!("paper-app: cannot publish the reader tabs: {error}");
+        }
+    }
+
+    fn with_front_reader(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Reader, &mut Context<Reader>),
+    ) {
+        if let Some(reader) = self.front_reader() {
+            reader.update(cx, f);
+        }
+    }
+
+    fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_front_reader(cx, |reader, cx| reader.zoom_by(metrics::ZOOM_STEP, cx));
+    }
+
+    fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_front_reader(cx, |reader, cx| reader.zoom_by(1. / metrics::ZOOM_STEP, cx));
+    }
+
+    fn fit_width(&mut self, _: &FitWidth, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_front_reader(cx, |reader, cx| reader.fit_width(cx));
+    }
+
+    fn close_front_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        match self.front {
+            Some(tab) => self.close_tab(tab, cx),
+            None => window.remove_window(),
+        }
+    }
+
+    fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if let (None, Some(selected)) = (self.front, self.selected) {
+            self.open(selected, cx);
+        }
+    }
+
+    fn next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
+        let count = self.readers.len() + 1;
+        let position = self.front.map_or(0, |tab| tab + 1);
+        let next = (position + 1) % count;
+        self.bring_to_front(next.checked_sub(1), cx);
+    }
+
+    fn previous_tab(&mut self, _: &PreviousTab, _: &mut Window, cx: &mut Context<Self>) {
+        let count = self.readers.len() + 1;
+        let position = self.front.map_or(0, |tab| tab + 1);
+        let previous = (position + count - 1) % count;
+        self.bring_to_front(previous.checked_sub(1), cx);
+    }
+
+    /// Opens the `nth` paper (0 based) that has a PDF. For `--bench`.
+    #[cfg_attr(not(feature = "bench"), allow(dead_code))]
+    pub fn open_nth_pdf(&mut self, nth: usize, cx: &mut Context<Self>) -> bool {
+        let index = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.has_pdf)
+            .nth(nth)
+            .map(|(index, _)| index);
+        if let Some(index) = index {
+            self.open(index, cx);
+        }
+        index.is_some()
+    }
+
+    #[cfg_attr(not(feature = "bench"), allow(dead_code))]
+    pub fn front_first_page_at(&self, cx: &App) -> Option<std::time::Instant> {
+        self.front_reader()?.read(cx).first_page_at
+    }
+
+    #[cfg_attr(not(feature = "bench"), allow(dead_code))]
+    pub fn front_page(&self, cx: &App) -> Option<usize> {
+        Some(self.front_reader()?.read(cx).current_page())
+    }
+
+    #[cfg_attr(not(feature = "bench"), allow(dead_code))]
+    pub fn tab_count(&self) -> usize {
+        self.readers.len()
+    }
+
     fn render_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(index).cloned() else {
             return div().into_any_element();
@@ -123,10 +331,16 @@ impl Workspace {
             line = line.child(
                 cards::card(item, width, row.height, selected, cx)
                     .id(card_index)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .role(Role::ListItem)
+                    .aria_label(item.title.clone())
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         this.selected = Some(card_index);
+                        if event.click_count() == 2 {
+                            this.open(card_index, cx);
+                        }
                         cx.notify();
-                    })),
+                    }))
+                    .test_support(),
             );
         }
         line.into_any_element()
@@ -134,37 +348,82 @@ impl Workspace {
 
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let tab = |label: SharedString, active: bool| {
+        let (background, border, foreground, muted, fill) = (
+            theme.background,
+            theme.border,
+            theme.foreground,
+            theme.muted_foreground,
+            theme.muted,
+        );
+        // Each tab takes an equal share of the track and shows as much of
+        // its title as fits. The tab in front sits on the content color.
+        let tab = |id: ElementId, label: SharedString, front: bool| {
             div()
-                .flex_1()
-                .min_w_0()
+                .id(id)
+                .role(Role::Tab)
+                .aria_label(label.clone())
                 .h_full()
+                .min_w_0()
                 .px(px(10.))
                 .flex()
                 .items_center()
+                .gap(px(4.))
                 .rounded(px(6.))
                 .text_size(px(12.))
-                .font_family(metrics::TITLE_FONT)
-                .truncate()
-                .when(active, |tab| {
-                    tab.bg(theme.background)
-                        .border_1()
-                        .border_color(theme.border)
+                .text_color(if front { foreground } else { muted })
+                .when(front, |tab| {
+                    tab.bg(background).border_1().border_color(border)
                 })
-                .text_color(if active {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
-                .child(label)
+                .when(!front, |tab| tab.hover(|tab| tab.bg(fill)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(metrics::TITLE_FONT)
+                        .truncate()
+                        .child(label),
+                )
         };
-        let open_titles: Vec<SharedString> = self
-            .items
+        let reader_tabs: Vec<AnyElement> = self
+            .readers
             .iter()
-            .filter(|item| item.has_pdf)
-            .take(2)
-            .map(|item| item.title.clone().into())
+            .enumerate()
+            .map(|(index, reader)| {
+                let front = self.front == Some(index);
+                tab(("tab", index).into(), reader.read(cx).title.clone(), front)
+                    .flex_1()
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.bring_to_front(Some(index), cx)),
+                    )
+                    .when(front, |tab| {
+                        tab.child(
+                            Button::new(("close-tab", index))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.close_tab(index, cx);
+                                })),
+                        )
+                    })
+                    .test_support()
+                    .into_any_element()
+            })
             .collect();
+        let (title, subtitle) = match self.front_reader().map(|reader| reader.read(cx)) {
+            Some(reader) => (
+                "Reading".to_string(),
+                match reader.page_count() {
+                    0 => String::new(),
+                    count => format!("{count} pages"),
+                },
+            ),
+            None => (
+                "All Papers".to_string(),
+                format!("{} papers", self.items.len()),
+            ),
+        };
         div()
             .id("title-bar")
             .h(metrics::TITLE_BAR_HEIGHT)
@@ -187,13 +446,8 @@ impl Workspace {
                 div()
                     .flex_none()
                     .w(px(120.))
-                    .child(div().text_size(px(13.)).child("All Papers"))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} papers", self.items.len())),
-                    ),
+                    .child(div().text_size(px(13.)).child(title))
+                    .child(div().text_size(px(11.)).text_color(muted).child(subtitle)),
             )
             .child(
                 div()
@@ -204,13 +458,23 @@ impl Workspace {
                     .gap(px(2.))
                     .flex()
                     .rounded(px(8.))
-                    .bg(theme.muted)
-                    .child(tab("Library".into(), true).flex_none().w(px(72.)))
-                    .children(open_titles.into_iter().map(|title| tab(title, false))),
+                    .bg(fill)
+                    .id("tabs")
+                    .role(Role::TabList)
+                    // A tab click must not start a window drag.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        tab("tab-library".into(), "Library".into(), self.front.is_none())
+                            .flex_none()
+                            .w(px(72.))
+                            .on_click(cx.listener(|this, _, _, cx| this.bring_to_front(None, cx)))
+                            .test_support(),
+                    )
+                    .children(reader_tabs),
             )
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let group = |label: &'static str| {
             div()
@@ -231,13 +495,62 @@ impl Workspace {
                 .items_center()
                 .rounded(px(6.))
                 .text_size(px(13.))
-                .truncate()
                 .when(selected, |row| {
                     row.bg(theme.sidebar_accent)
                         .text_color(theme.sidebar_accent_foreground)
                 })
-                .child(label)
+                // A flex item does not shrink below its text without min_w_0,
+                // so the ellipsis needs this wrapper.
+                .child(div().flex_1().min_w_0().truncate().child(label))
         };
+        if let Some(reader) = self.front_reader() {
+            // A reader tab: its table of contents. The section that holds the
+            // page at the top of the screen is selected.
+            let (outline, current) = {
+                let reader = reader.read(cx);
+                (reader.outline().to_vec(), reader.current_page())
+            };
+            let active = outline
+                .iter()
+                .rposition(|item| item.page.is_some_and(|page| page <= current));
+            let hover = theme.list_hover;
+            return div()
+                .id("sidebar")
+                .w(metrics::SIDEBAR_WIDTH)
+                .flex_none()
+                .h_full()
+                .overflow_y_scroll()
+                .child(group("Contents"))
+                .when(outline.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .px(px(12.))
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child("This PDF has no table of contents."),
+                    )
+                })
+                .children(outline.into_iter().enumerate().map(|(index, item)| {
+                    let reader = reader.clone();
+                    let page = item.page;
+                    row(
+                        item.title.clone().into(),
+                        Some(index) == active,
+                        item.depth as i64,
+                    )
+                    .id(("outline", index))
+                    .role(Role::Link)
+                    .aria_label(item.title.clone())
+                    .hover(move |row| row.bg(hover))
+                    .on_click(move |_, _, cx| {
+                        if let Some(page) = page {
+                            reader.update(cx, |reader, cx| reader.go_to_page(page, cx));
+                        }
+                    })
+                    .test_support()
+                }))
+                .into_any_element();
+        }
         div()
             .id("sidebar")
             .w(metrics::SIDEBAR_WIDTH)
@@ -261,11 +574,18 @@ impl Workspace {
                     .iter()
                     .map(|tag| row(tag.name.clone().into(), false, 0)),
             )
+            .into_any_element()
     }
 
     fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let item = self.selected.and_then(|index| self.items.get(index));
+        let item = match self.front_reader() {
+            Some(reader) => {
+                let id = &reader.read(cx).item_id;
+                self.items.iter().find(|item| &item.id == id)
+            }
+            None => self.selected.and_then(|index| self.items.get(index)),
+        };
         div()
             .w(metrics::INSPECTOR_WIDTH)
             .flex_none()
@@ -295,21 +615,50 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The panes have fixed widths in the spike, so the center's width
-        // follows from the window's.
-        let center = f32::from(window.viewport_size().width)
-            - f32::from(metrics::SIDEBAR_WIDTH + metrics::INSPECTOR_WIDTH)
-            - 2. * f32::from(metrics::PADDING);
+        #[cfg(feature = "bench")]
+        if let Some(bench) = &self.bench {
+            use crate::bench::Scroll;
+            bench.on_render(window, cx);
+            match bench.scroll() {
+                Scroll::Library => self.list_state.scroll_by(px(30.)),
+                Scroll::Reader => {
+                    if let Some(reader) = self.front_reader() {
+                        reader.read(cx).scroll_by(px(40.));
+                    }
+                }
+                Scroll::None => {}
+            }
+        }
+        let center =
+            metrics::center_width(window.viewport_size().width) - 2. * f32::from(metrics::PADDING);
         self.layout_rows(center.max(100.));
         let theme = cx.theme();
         let foreground = theme.foreground;
         let content = theme.background;
         let border = theme.border;
+        let center = match self.front_reader() {
+            Some(reader) => div().size_full().child(reader.clone()),
+            None => div().size_full().pt(metrics::PADDING).child(
+                list(
+                    self.list_state.clone(),
+                    cx.processor(|this, index, _, cx| this.render_row(index, cx)),
+                )
+                .size_full(),
+            ),
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .text_color(foreground)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::fit_width))
+            .on_action(cx.listener(Self::close_front_tab))
+            .on_action(cx.listener(Self::open_selected))
+            .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::previous_tab))
             .child(self.title_bar(cx))
             .child(
                 div()
@@ -322,18 +671,11 @@ impl Render for Workspace {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .pt(metrics::PADDING)
                             .bg(content)
                             .border_l_1()
                             .border_r_1()
                             .border_color(border)
-                            .child(
-                                list(
-                                    self.list_state.clone(),
-                                    cx.processor(|this, index, _, cx| this.render_row(index, cx)),
-                                )
-                                .size_full(),
-                            ),
+                            .child(center),
                     )
                     .child(self.inspector(cx)),
             )

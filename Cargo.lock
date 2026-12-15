@@ -2651,6 +2651,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
+ "hdrhistogram",
  "heapless",
  "icu_segmenter",
  "image",
@@ -2827,6 +2828,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
+ "hdrhistogram",
  "heapless",
  "icu_properties",
  "icu_segmenter",
@@ -3178,6 +3180,7 @@ version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b2797e88b77e930850d93578ae78d0d650e77a0a586bb05e0b8a275aeb9ab31"
 dependencies = [
+ "anyhow",
  "gpui",
  "gpui-base",
  "gpui-component",
@@ -3188,6 +3191,11 @@ dependencies = [
  "gpui-pre-macros",
  "gpui_platform",
  "gpui_platform_web",
+ "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "serde_json",
+ "smol",
 ]
 
 [[package]]
@@ -3765,6 +3773,16 @@ name = "hayro-jpeg2000"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "122c5f834c37a2260b9c851bb8be685cf539b2a8b94b704a931ef7d2525d5835"
+
+[[package]]
+name = "hdrhistogram"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f49d1053f4708f0af3cf9fc5bffc7e68a914a3c45becb231c80068c9c3f78bea"
+dependencies = [
+ "byteorder",
+ "num-traits",
+]
 
 [[package]]
 name = "heapless"
@@ -5739,11 +5757,15 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui-kit",
+ "hdrhistogram",
  "image",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "paper-engine",
+ "paper-pdf",
+ "serde_json",
+ "sysinfo",
 ]
 
 [[package]]

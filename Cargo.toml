@@ -27,6 +27,7 @@ paper-fetch = { path = "crates/paper-fetch" }
 paper-identify = { path = "crates/paper-identify" }
 paper-cite = { path = "crates/paper-cite" }
 paper-engine = { path = "crates/paper-engine" }
+paper-pdf = { path = "crates/paper-pdf" }
 uniffi = "0.32"
 thiserror = "2"
 futures-channel = "0.3"

@@ -28,6 +28,21 @@ pub mod metrics {
     pub const CARD_RADIUS: Pixels = px(10.);
     /// macOS hides its system serif behind a dot, as it does `.SystemUIFont`.
     pub const TITLE_FONT: &str = ".New York";
+    /// The reader: space beside and between pages, and the floating capsule.
+    pub const PAGE_MARGIN: Pixels = px(24.);
+    pub const PAGE_GAP: Pixels = px(12.);
+    pub const CAPSULE_HEIGHT: Pixels = px(36.);
+    pub const CAPSULE_INSET: Pixels = px(16.);
+    /// Reader zoom limits and step, as in the Swift app.
+    pub const MIN_ZOOM: f32 = 0.5;
+    pub const MAX_ZOOM: f32 = 4.;
+    pub const ZOOM_STEP: f32 = 1.25;
+
+    /// The width of the center pane in a window this wide. The side panes
+    /// have fixed widths.
+    pub fn center_width(window_width: Pixels) -> f32 {
+        f32::from(window_width - SIDEBAR_WIDTH - INSPECTOR_WIDTH).max(100.)
+    }
 }
 
 /// Applies the system theme now, and again whenever the window's appearance
