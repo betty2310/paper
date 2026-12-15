@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Paper
+GenericName=Reference Manager
+Comment=Read, highlight, and organize scientific papers
+Exec=paper %f
+Icon=paper
+Terminal=false
+Categories=Office;Education;Science;Viewer;
+Keywords=PDF;papers;references;citations;BibTeX;arXiv;DOI;
+StartupWMClass=paper
