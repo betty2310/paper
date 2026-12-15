@@ -49,6 +49,12 @@ pub struct Settings {
     /// opens the way it was left.
     pub sidebar_collapsed: bool,
     pub detail_collapsed: bool,
+    /// The font family for paper titles, or `None` for the system's serif
+    /// (New York on macOS).
+    pub title_font: Option<String>,
+    /// The font family for the rest of the interface, or `None` for the
+    /// system's font.
+    pub interface_font: Option<String>,
 }
 
 /// What is written to disk: the settings plus the lists the engine
@@ -204,6 +210,7 @@ mod tests {
                     contact_email: "me@example.org".into(),
                     sidebar_width: Some(240.0),
                     detail_collapsed: true,
+                    title_font: Some("Charter".into()),
                     ..Settings::default()
                 })
                 .unwrap();
@@ -216,6 +223,8 @@ mod tests {
         assert_eq!(store.settings().sidebar_width, Some(240.0));
         assert!(store.settings().detail_collapsed);
         assert!(!store.settings().sidebar_collapsed);
+        assert_eq!(store.settings().title_font.as_deref(), Some("Charter"));
+        assert_eq!(store.settings().interface_font, None);
         assert_eq!(
             store.recent_libraries(),
             vec!["a", "b"],

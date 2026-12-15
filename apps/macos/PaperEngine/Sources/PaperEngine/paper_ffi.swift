@@ -3676,10 +3676,12 @@ public struct Settings: Equatable, Hashable {
     public var detailWidth: Double?
     public var sidebarCollapsed: Bool
     public var detailCollapsed: Bool
+    public var titleFont: String?
+    public var interfaceFont: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(contactEmail: String, openalexApiKey: String, anthropicApiKey: String, jevApiKey: String, window: WindowState?, sidebarWidth: Double?, detailWidth: Double?, sidebarCollapsed: Bool, detailCollapsed: Bool) {
+    public init(contactEmail: String, openalexApiKey: String, anthropicApiKey: String, jevApiKey: String, window: WindowState?, sidebarWidth: Double?, detailWidth: Double?, sidebarCollapsed: Bool, detailCollapsed: Bool, titleFont: String?, interfaceFont: String?) {
         self.contactEmail = contactEmail
         self.openalexApiKey = openalexApiKey
         self.anthropicApiKey = anthropicApiKey
@@ -3689,6 +3691,8 @@ public struct Settings: Equatable, Hashable {
         self.detailWidth = detailWidth
         self.sidebarCollapsed = sidebarCollapsed
         self.detailCollapsed = detailCollapsed
+        self.titleFont = titleFont
+        self.interfaceFont = interfaceFont
     }
 
     
@@ -3715,7 +3719,9 @@ public struct FfiConverterTypeSettings: FfiConverterRustBuffer {
                 sidebarWidth: FfiConverterOptionDouble.read(from: &buf), 
                 detailWidth: FfiConverterOptionDouble.read(from: &buf), 
                 sidebarCollapsed: FfiConverterBool.read(from: &buf), 
-                detailCollapsed: FfiConverterBool.read(from: &buf)
+                detailCollapsed: FfiConverterBool.read(from: &buf), 
+                titleFont: FfiConverterOptionString.read(from: &buf), 
+                interfaceFont: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -3729,6 +3735,8 @@ public struct FfiConverterTypeSettings: FfiConverterRustBuffer {
         FfiConverterOptionDouble.write(value.detailWidth, into: &buf)
         FfiConverterBool.write(value.sidebarCollapsed, into: &buf)
         FfiConverterBool.write(value.detailCollapsed, into: &buf)
+        FfiConverterOptionString.write(value.titleFont, into: &buf)
+        FfiConverterOptionString.write(value.interfaceFont, into: &buf)
     }
 }
 

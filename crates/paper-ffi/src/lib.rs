@@ -457,6 +457,8 @@ pub struct Settings {
     pub detail_width: Option<f64>,
     pub sidebar_collapsed: bool,
     pub detail_collapsed: bool,
+    pub title_font: Option<String>,
+    pub interface_font: Option<String>,
 }
 
 // ----- observer -----
