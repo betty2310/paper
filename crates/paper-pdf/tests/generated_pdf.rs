@@ -1,0 +1,137 @@
+//! Reads a small PDF built here, through the real PDFium library.
+//!
+//! Set `PAPER_PDFIUM_DIR` to the folder that holds `libpdfium`; without it
+//! the test does nothing. PDFium binds one time per process, so one test
+//! function covers every request.
+
+use std::path::{Path, PathBuf};
+
+use paper_pdf::{Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect};
+
+/// Two pages. Page 0 is 300 × 400 pt with a black 100 pt square in its
+/// bottom left corner and three links: a named destination, a URI, and a
+/// GoTo action. Page 1 is 200 × 100 pt, turned 90°. The outline has an entry
+/// with a child, then a second top level entry.
+fn write_pdf(path: &Path) {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R /Names << /Dests 12 0 R >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 5 0 R /Annots [6 0 R 7 0 R 13 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 90 >>",
+        "<< /Length 25 >>\nstream\n0 0 0 rg 0 0 100 100 re f\nendstream",
+        "<< /Type /Annot /Subtype /Link /Rect [150 300 250 320] /Dest (target) >>",
+        "<< /Type /Annot /Subtype /Link /Rect [150 200 250 220] /A << /S /URI /URI (https://arxiv.org/) >> >>",
+        "<< /Type /Outlines /First 9 0 R /Last 11 0 R /Count 3 >>",
+        "<< /Title (First) /Parent 8 0 R /Next 11 0 R /First 10 0 R /Last 10 0 R /Count 1 /Dest [3 0 R /Fit] >>",
+        "<< /Title (Child) /Parent 9 0 R /Dest (target) >>",
+        "<< /Title (Second) /Parent 8 0 R /Prev 9 0 R /Dest [4 0 R /Fit] >>",
+        "<< /Names [(target) [4 0 R /XYZ 0 100 0]] >>",
+        "<< /Type /Annot /Subtype /Link /Rect [150 100 250 120] /A << /S /GoTo /D [4 0 R /Fit] >> >>",
+    ];
+    let mut pdf = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf += &format!("{} 0 obj\n{object}\nendobj\n", index + 1);
+    }
+    let xref = pdf.len();
+    pdf += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for offset in offsets {
+        pdf += &format!("{offset:010} 00000 n \n");
+    }
+    pdf += &format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    );
+    std::fs::write(path, pdf).unwrap();
+}
+
+/// The BGRA value of the pixel at column `x`, row `y` (row 0 is the top).
+fn pixel(bitmap: &paper_pdf::Bitmap, x: u32, y: u32) -> [u8; 4] {
+    let at = ((y * bitmap.width + x) * 4) as usize;
+    bitmap.bgra[at..at + 4].try_into().unwrap()
+}
+
+#[test]
+fn reads_pages_links_and_outline() {
+    let Some(library) = std::env::var_os("PAPER_PDFIUM_DIR") else {
+        eprintln!("skipped: set PAPER_PDFIUM_DIR to the folder that holds libpdfium");
+        return;
+    };
+    let path: PathBuf = std::env::temp_dir().join(format!("paper-pdf-{}.pdf", std::process::id()));
+    write_pdf(&path);
+    let pdf = Pdf::start(Path::new(&library)).unwrap();
+    let (document, sizes) = pdf.open(&path).unwrap();
+
+    // Page 1 is shown turned, so its width and height swap.
+    assert_eq!(
+        sizes,
+        [
+            PageSize {
+                width: 300.0,
+                height: 400.0
+            },
+            PageSize {
+                width: 100.0,
+                height: 200.0
+            },
+        ]
+    );
+
+    // At 2 px per point the square covers columns 0..200 and the bottom
+    // 200 rows. A flipped y axis would put it at the top.
+    let bitmap = pdf.render(document, 0, 2.0).unwrap();
+    assert_eq!((bitmap.width, bitmap.height), (600, 800));
+    assert_eq!(bitmap.bgra.len(), 600 * 800 * 4);
+    let black = [0, 0, 0, 255];
+    let white = [255, 255, 255, 255];
+    assert_eq!(pixel(&bitmap, 10, 790), black);
+    assert_eq!(pixel(&bitmap, 190, 610), black);
+    assert_eq!(pixel(&bitmap, 210, 790), white);
+    assert_eq!(pixel(&bitmap, 10, 590), white);
+    assert_eq!(pixel(&bitmap, 590, 10), white);
+
+    let rect = |bottom, top| Rect {
+        left: 150.0,
+        bottom,
+        right: 250.0,
+        top,
+    };
+    assert_eq!(
+        pdf.links(document, 0).unwrap(),
+        [
+            Link {
+                rect: rect(300.0, 320.0),
+                target: LinkTarget::Page(1)
+            },
+            Link {
+                rect: rect(200.0, 220.0),
+                target: LinkTarget::Uri("https://arxiv.org/".into())
+            },
+            Link {
+                rect: rect(100.0, 120.0),
+                target: LinkTarget::Page(1)
+            },
+        ]
+    );
+    assert_eq!(pdf.links(document, 1).unwrap(), []);
+
+    let item = |title: &str, depth, page| OutlineItem {
+        title: title.into(),
+        depth,
+        page: Some(page),
+    };
+    assert_eq!(
+        pdf.outline(document).unwrap(),
+        [
+            item("First", 0, 0),
+            item("Child", 1, 1),
+            item("Second", 0, 1)
+        ]
+    );
+
+    assert!(pdf.render(document, 2, 1.0).is_err());
+    pdf.close(document);
+    assert!(pdf.outline(document).is_err());
+    std::fs::remove_file(&path).unwrap();
+}

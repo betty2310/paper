@@ -1,0 +1,326 @@
+//! PDF pages, outline, and links through PDFium, for the Rust app.
+//!
+//! PDFium is not thread safe, so one worker thread owns the library and every
+//! open document. [`Pdf`] is a handle that any thread can clone: each call
+//! sends a request to the worker and blocks until the answer comes back, so
+//! call it from a background task, never from the UI thread.
+//!
+//! Geometry is in PDF user space (points, origin at the bottom left of the
+//! crop box), the space the annotation table stores. The UI converts points
+//! to pixels only when it paints.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+
+use pdfium_render::prelude::*;
+
+/// A PDFium failure, or a request for a document or page that is not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfError(pub String);
+
+impl std::fmt::Display for PdfError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PdfError {}
+
+impl From<PdfiumError> for PdfError {
+    fn from(error: PdfiumError) -> Self {
+        PdfError(error.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, PdfError>;
+
+/// One open document, valid until [`Pdf::close`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DocumentId(u64);
+
+/// A page's size in points, as it is shown (rotation applied).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageSize {
+    pub width: f32,
+    pub height: f32,
+}
+
+/// A rendered page or tile: `width × height` pixels, 4 bytes each, BGRA,
+/// opaque. GPUI's `RenderImage` takes this order as is.
+#[derive(Debug, Clone)]
+pub struct Bitmap {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// A rectangle in PDF user space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+    pub top: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkTarget {
+    /// A page of the same document, 0 based. Named destinations, which
+    /// LaTeX's hyperref writes, resolve to this too.
+    Page(usize),
+    Uri(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    pub rect: Rect,
+    pub target: LinkTarget,
+}
+
+/// One outline (bookmark) entry, flattened depth first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineItem {
+    pub title: String,
+    /// 0 for a top level entry.
+    pub depth: usize,
+    pub page: Option<usize>,
+}
+
+enum Request {
+    Open(PathBuf, mpsc::Sender<Result<(DocumentId, Vec<PageSize>)>>),
+    Render {
+        document: DocumentId,
+        page: usize,
+        /// Pixels per point.
+        scale: f32,
+        reply: mpsc::Sender<Result<Bitmap>>,
+    },
+    Outline(DocumentId, mpsc::Sender<Result<Vec<OutlineItem>>>),
+    Links(DocumentId, usize, mpsc::Sender<Result<Vec<Link>>>),
+    Close(DocumentId),
+}
+
+/// A handle to the PDFium worker thread.
+#[derive(Clone)]
+pub struct Pdf {
+    requests: mpsc::Sender<Request>,
+}
+
+impl Pdf {
+    /// Loads `libpdfium` from `library_dir` and starts the worker. Fails when
+    /// the library is missing or cannot be loaded.
+    pub fn start(library_dir: &Path) -> Result<Pdf> {
+        let path = Pdfium::pdfium_platform_library_name_at_path(library_dir);
+        let (requests, receiver) = mpsc::channel();
+        let (ready, started) = mpsc::channel();
+        thread::Builder::new()
+            .name("pdfium".into())
+            .spawn(move || match Pdfium::bind_to_library(&path) {
+                Ok(bindings) => {
+                    let _ = ready.send(Ok(()));
+                    serve(Pdfium::new(bindings), receiver);
+                }
+                Err(error) => {
+                    let _ = ready.send(Err(PdfError(format!(
+                        "cannot load {}: {error}",
+                        path.display()
+                    ))));
+                }
+            })
+            .map_err(|error| PdfError(error.to_string()))?;
+        started
+            .recv()
+            .map_err(|_| PdfError("the PDFium worker stopped".into()))??;
+        Ok(Pdf { requests })
+    }
+
+    /// Opens a PDF and returns its id and the size of each page.
+    pub fn open(&self, path: &Path) -> Result<(DocumentId, Vec<PageSize>)> {
+        self.ask(|reply| Request::Open(path.to_path_buf(), reply))
+    }
+
+    /// Renders a whole page at `scale` pixels per point, on white.
+    pub fn render(&self, document: DocumentId, page: usize, scale: f32) -> Result<Bitmap> {
+        self.ask(|reply| Request::Render {
+            document,
+            page,
+            scale,
+            reply,
+        })
+    }
+
+    pub fn outline(&self, document: DocumentId) -> Result<Vec<OutlineItem>> {
+        self.ask(|reply| Request::Outline(document, reply))
+    }
+
+    pub fn links(&self, document: DocumentId, page: usize) -> Result<Vec<Link>> {
+        self.ask(|reply| Request::Links(document, page, reply))
+    }
+
+    pub fn close(&self, document: DocumentId) {
+        let _ = self.requests.send(Request::Close(document));
+    }
+
+    fn ask<T>(&self, request: impl FnOnce(mpsc::Sender<Result<T>>) -> Request) -> Result<T> {
+        let (reply, answer) = mpsc::channel();
+        self.requests
+            .send(request(reply))
+            .map_err(|_| PdfError("the PDFium worker stopped".into()))?;
+        answer
+            .recv()
+            .map_err(|_| PdfError("the PDFium worker stopped".into()))?
+    }
+}
+
+/// The worker loop. It owns PDFium and the documents, and ends when every
+/// [`Pdf`] handle is dropped.
+fn serve(pdfium: Pdfium, requests: mpsc::Receiver<Request>) {
+    let mut documents: HashMap<DocumentId, PdfDocument<'_>> = HashMap::new();
+    let mut next_id = 0;
+    for request in requests {
+        match request {
+            Request::Open(path, reply) => {
+                let opened = pdfium
+                    .load_pdf_from_file(&path, None)
+                    .map_err(PdfError::from)
+                    .map(|document| {
+                        let sizes = document
+                            .pages()
+                            .iter()
+                            .map(|page| PageSize {
+                                width: page.width().value,
+                                height: page.height().value,
+                            })
+                            .collect();
+                        next_id += 1;
+                        let id = DocumentId(next_id);
+                        documents.insert(id, document);
+                        (id, sizes)
+                    });
+                let _ = reply.send(opened);
+            }
+            Request::Render {
+                document,
+                page,
+                scale,
+                reply,
+            } => {
+                let _ = reply.send(with_page(&documents, document, page, |page| {
+                    render(page, scale)
+                }));
+            }
+            Request::Outline(document, reply) => {
+                let _ = reply.send(
+                    documents
+                        .get(&document)
+                        .ok_or_else(|| unknown(document))
+                        .map(outline),
+                );
+            }
+            Request::Links(document, page, reply) => {
+                let _ = reply.send(with_page(&documents, document, page, |page| {
+                    Ok(links(page))
+                }));
+            }
+            Request::Close(document) => {
+                documents.remove(&document);
+            }
+        }
+    }
+}
+
+fn unknown(document: DocumentId) -> PdfError {
+    PdfError(format!("no open document {}", document.0))
+}
+
+fn with_page<T>(
+    documents: &HashMap<DocumentId, PdfDocument<'_>>,
+    document: DocumentId,
+    index: usize,
+    f: impl FnOnce(&PdfPage<'_>) -> Result<T>,
+) -> Result<T> {
+    let document = documents.get(&document).ok_or_else(|| unknown(document))?;
+    let index = PdfPageIndex::try_from(index).map_err(|_| PdfError(format!("no page {index}")))?;
+    let page = document.pages().get(index)?;
+    f(&page)
+}
+
+fn render(page: &PdfPage<'_>, scale: f32) -> Result<Bitmap> {
+    let config = PdfRenderConfig::new()
+        .scale_page_by_factor(scale)
+        .set_format(PdfBitmapFormat::BGRA)
+        .set_clear_color(PdfColor::WHITE)
+        .render_form_data(true)
+        .render_annotations(true);
+    let bitmap = page.render_with_config(&config)?;
+    Ok(Bitmap {
+        width: bitmap.width() as u32,
+        height: bitmap.height() as u32,
+        bgra: bitmap.as_raw_bytes(),
+    })
+}
+
+fn rect(rect: PdfRect) -> Rect {
+    Rect {
+        left: rect.left().value,
+        bottom: rect.bottom().value,
+        right: rect.right().value,
+        top: rect.top().value,
+    }
+}
+
+fn links(page: &PdfPage<'_>) -> Vec<Link> {
+    page.links()
+        .iter()
+        .filter_map(|link| {
+            let area = rect(link.rect().ok()?);
+            // PDFium resolves a named destination when it reads the link.
+            let target = match link.destination() {
+                Some(destination) => LinkTarget::Page(destination.page_index().ok()? as usize),
+                None => match link.action()? {
+                    PdfAction::Uri(uri) => LinkTarget::Uri(uri.uri().ok()?),
+                    PdfAction::LocalDestination(action) => {
+                        LinkTarget::Page(action.destination().ok()?.page_index().ok()? as usize)
+                    }
+                    _ => return None,
+                },
+            };
+            Some(Link { rect: area, target })
+        })
+        .collect()
+}
+
+fn outline(document: &PdfDocument<'_>) -> Vec<OutlineItem> {
+    /// A cyclic or huge outline must not hang the worker.
+    const MAX_ITEMS: usize = 10_000;
+    const MAX_DEPTH: usize = 32;
+    fn walk(bookmark: PdfBookmark<'_>, depth: usize, items: &mut Vec<OutlineItem>) {
+        if items.len() >= MAX_ITEMS || depth > MAX_DEPTH {
+            return;
+        }
+        let page = bookmark
+            .destination()
+            .and_then(|destination| destination.page_index().ok())
+            .map(|index| index as usize);
+        items.push(OutlineItem {
+            title: bookmark.title().unwrap_or_default(),
+            depth,
+            page,
+        });
+        for child in bookmark.iter_direct_children() {
+            walk(child, depth + 1, items);
+        }
+    }
+    let mut items = Vec::new();
+    // `root()` is the first top level entry, and `iter_siblings()` leaves it out.
+    if let Some(root) = document.bookmarks().root() {
+        let siblings = root.iter_siblings();
+        walk(root, 0, &mut items);
+        for top in siblings {
+            walk(top, 0, &mut items);
+        }
+    }
+    items
+}

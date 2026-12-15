@@ -1,0 +1,9 @@
+[package]
+name = "paper-pdf"
+description = "PDF pages, text, and geometry through PDFium, for the Rust app. No UI code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }

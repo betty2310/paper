@@ -10,6 +10,7 @@ members = [
     "crates/paper-ffi",
     "crates/paper-mcp",
     "crates/paper-app",
+    "crates/paper-pdf",
     "tools/uniffi-bindgen",
 ]
 
