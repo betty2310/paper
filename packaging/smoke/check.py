@@ -4,7 +4,7 @@
 
 Fails unless the app rendered card previews with PDFium, listed the library
 as recent, and left the PDF file unchanged. With `highlights`, it also needs
-the highlight the driver script made.
+the highlight the driver script made and the page it scrolled to.
 """
 
 import hashlib
@@ -37,5 +37,9 @@ if want_highlight:
     ).fetchall()
     print(f"annotations: {rows}")
     assert any(kind == "highlight" and text for kind, _, _, text in rows), "no highlight"
+    # The driver scrolled to page 2 and quit with the reader open.
+    pages = db.execute("select last_page from attachments where last_page is not null").fetchall()
+    print(f"saved reading positions: {pages}")
+    assert any(page >= 1 for (page,) in pages), "the reading position was not saved on quit"
 
 print("ok")

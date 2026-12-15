@@ -11,4 +11,6 @@ click 700 160
 wait 500
 screenshot @OUT@/highlight.png
 wait @HOLD@
+scroll 580 450 0 -1600
+wait 1500
 quit
