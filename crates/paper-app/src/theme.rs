@@ -21,6 +21,8 @@ pub mod metrics {
     /// The list's name and paper count, between the traffic lights and the tabs.
     pub const TITLE_WIDTH: Pixels = px(140.);
     pub const SIDEBAR_ROW_HEIGHT: Pixels = px(28.);
+    /// A tag's color dot at the end of its sidebar row.
+    pub const TAG_DOT: Pixels = px(8.);
     pub const PADDING: Pixels = px(16.);
     pub const GAP: Pixels = px(8.);
     pub const CARD_GAP: f32 = 12.;
@@ -28,6 +30,8 @@ pub mod metrics {
     /// The figure well height a row starts from before it is justified.
     pub const CARD_TARGET_HEIGHT: f32 = 140.;
     pub const CARD_RADIUS: Pixels = px(10.);
+    /// The label column of the inspector's Details section.
+    pub const DETAIL_LABEL_WIDTH: Pixels = px(88.);
     /// Between a selected card's well and its selection ring.
     pub const RING_GAP: Pixels = px(3.);
     /// Between a card's well and its picture.
@@ -55,17 +59,34 @@ pub mod metrics {
 /// changes (Light, Dark, or a new accent color).
 pub fn follow_system(window: &mut Window, cx: &mut App) {
     load_system_serif(cx);
-    apply(window.appearance(), cx);
+    apply(is_dark(window.appearance()), cx);
     window
-        .observe_window_appearance(|window, cx| apply(window.appearance(), cx))
+        .observe_window_appearance(|window, cx| apply(is_dark(window.appearance()), cx))
         .detach();
+    // Code that switches gpui-component's theme mode directly, such as
+    // gpui-kit's driver, gets its stock colors. Put the system colors back.
+    cx.observe_global::<Theme>(|cx| {
+        let dark = cx.global::<Theme>().mode.is_dark();
+        if cx.try_global::<Applied>().map(|applied| applied.0) != Some(dark) {
+            apply(dark, cx);
+        }
+    })
+    .detach();
 }
 
-fn apply(appearance: WindowAppearance, cx: &mut App) {
-    let dark = matches!(
+/// The mode the system colors were last applied for.
+struct Applied(bool);
+impl Global for Applied {}
+
+fn is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
         appearance,
         WindowAppearance::Dark | WindowAppearance::VibrantDark
-    );
+    )
+}
+
+fn apply(dark: bool, cx: &mut App) {
+    cx.set_global(Applied(dark));
     Theme::change(
         if dark {
             ThemeMode::Dark

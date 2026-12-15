@@ -12,7 +12,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{CollectionNode, Engine, ItemQuery, ItemRow, ReaderTabs, Scope, Tag};
+use paper_engine::{
+    CollectionNode, Engine, ItemDetail, ItemQuery, ItemRow, ReaderTabs, Scope, Tag,
+};
 use paper_pdf::Pdf;
 
 use crate::cards::{self, layout};
@@ -44,6 +46,10 @@ pub struct Workspace {
     /// The reader tab in front, or `None` for the library.
     front: Option<usize>,
     focus: FocusHandle,
+    /// The inspector's paper, read once per paper and engine change instead
+    /// of on each frame.
+    detail: Option<ItemDetail>,
+    abstract_expanded: bool,
     _search_changed: Subscription,
     #[cfg(feature = "bench")]
     bench: Option<crate::bench::Bench>,
@@ -112,6 +118,8 @@ impl Workspace {
             readers: Vec::new(),
             front: None,
             focus,
+            detail: None,
+            abstract_expanded: false,
             _search_changed: search_changed,
             #[cfg(feature = "bench")]
             bench,
@@ -126,8 +134,22 @@ impl Workspace {
     }
 
     fn reload(&mut self, events: &[EngineEvent]) {
+        if events.contains(&EngineEvent::Items) || events.contains(&EngineEvent::Tags) {
+            self.detail = None;
+        }
         if events.contains(&EngineEvent::Items) {
+            // A change can reorder the list (a new favorite moves to the
+            // top), so the selection follows the paper, not its position.
+            let selected_id = self
+                .selected
+                .and_then(|index| self.items.get(index))
+                .map(|item| item.id.clone());
             self.items = self.engine.list_items(&self.query).unwrap_or_default();
+            self.selected = match selected_id {
+                Some(id) => self.items.iter().position(|item| item.id == id),
+                None => None,
+            }
+            .or((!self.items.is_empty()).then_some(0));
             self.rows_width = 0.;
         }
         if events.contains(&EngineEvent::Collections) {
@@ -370,7 +392,9 @@ impl Workspace {
             .flex()
             .gap(px(metrics::CARD_GAP))
             .px(metrics::PADDING)
-            .pb(metrics::ROW_GAP);
+            .pb(metrics::ROW_GAP)
+            // Inside the list, so a selected card's ring is not clipped.
+            .when(index == 0, |line| line.pt(metrics::PADDING));
         for card_index in row.cards.clone() {
             let item = &self.items[card_index];
             let width =
@@ -659,12 +683,22 @@ impl Workspace {
             .child(group("Tags"))
             .children(self.tags.iter().map(|tag| {
                 let scope = Scope::Tag { id: tag.id.clone() };
+                let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
                 scope_row(
                     ElementId::Name(format!("tag-{}", tag.id).into()),
                     tag.name.clone().into(),
                     scope,
                     0,
                 )
+                .when_some(color, |row, color| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .size(metrics::TAG_DOT)
+                            .rounded_full()
+                            .bg(color),
+                    )
+                })
             }))
             .into_any_element()
     }
@@ -743,39 +777,51 @@ impl Workspace {
         cx.notify();
     }
 
-    fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let item = match self.front_reader() {
+    /// The paper the inspector shows: the reader's paper while a reader tab
+    /// is in front, else the selected card.
+    fn inspected(&self, cx: &App) -> Option<&ItemRow> {
+        match self.front_reader() {
             Some(reader) => {
                 let id = &reader.read(cx).item_id;
                 self.items.iter().find(|item| &item.id == id)
             }
             None => self.selected.and_then(|index| self.items.get(index)),
+        }
+    }
+
+    fn inspector(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = self.inspected(cx) else {
+            return div().into_any_element();
         };
-        div()
-            .w(metrics::INSPECTOR_WIDTH)
-            .flex_none()
-            .h_full()
-            .p(metrics::PADDING)
-            .flex()
-            .flex_col()
-            .gap(metrics::GAP)
-            .when_some(item, |panel, item| {
-                panel
-                    .child(
-                        div()
-                            .font_family(metrics::TITLE_FONT)
-                            .text_size(px(20.))
-                            .line_height(px(26.))
-                            .child(item.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme.muted_foreground)
-                            .child(item.authors.clone()),
-                    )
-            })
+        let (id, favorite) = (item.id.clone(), item.favorite);
+        if self.detail.as_ref().is_none_or(|detail| detail.id != id) {
+            self.abstract_expanded = false;
+            self.detail = self.engine.item_detail(&id).ok();
+        }
+        let Some(detail) = self.detail.clone() else {
+            return div().into_any_element();
+        };
+        let collections = self.collections.clone();
+        crate::inspector::inspector(&detail, favorite, self.abstract_expanded, &collections, cx)
+    }
+
+    pub fn toggle_abstract(&mut self, cx: &mut Context<Self>) {
+        self.abstract_expanded = !self.abstract_expanded;
+        cx.notify();
+    }
+
+    pub fn set_favorite(&mut self, id: &str, favorite: bool, _: &mut Context<Self>) {
+        // The engine's observer reloads the list when this lands.
+        if let Err(error) = self.engine.set_favorite(&[id.to_string()], favorite) {
+            eprintln!("paper-app: cannot change the favorite: {error}");
+        }
+    }
+
+    pub fn copy_bibtex(&mut self, id: &str, cx: &mut Context<Self>) {
+        match self.engine.bibtex(&[id.to_string()]) {
+            Ok(bibtex) => cx.write_to_clipboard(ClipboardItem::new_string(bibtex)),
+            Err(error) => eprintln!("paper-app: cannot make the BibTeX: {error}"),
+        }
     }
 }
 
@@ -812,7 +858,7 @@ impl Render for Workspace {
                 .justify_center()
                 .text_color(theme.muted_foreground)
                 .child(self.empty_message()),
-            None => div().size_full().pt(metrics::PADDING).child(
+            None => div().size_full().child(
                 list(
                     self.list_state.clone(),
                     cx.processor(|this, index, _, cx| this.render_row(index, cx)),
@@ -857,7 +903,13 @@ impl Render for Workspace {
                             .border_color(border)
                             .child(center),
                     )
-                    .child(self.inspector(cx)),
+                    .child(
+                        div()
+                            .w(metrics::INSPECTOR_WIDTH)
+                            .flex_none()
+                            .h_full()
+                            .child(self.inspector(cx)),
+                    ),
             )
     }
 }
