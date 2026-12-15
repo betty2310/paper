@@ -51,6 +51,7 @@ pub struct Workspace {
     detail: Option<ItemDetail>,
     abstract_expanded: bool,
     _search_changed: Subscription,
+    _save_on_quit: Subscription,
     #[cfg(feature = "bench")]
     bench: Option<crate::bench::Bench>,
     _events: Task<()>,
@@ -121,6 +122,12 @@ impl Workspace {
             detail: None,
             abstract_expanded: false,
             _search_changed: search_changed,
+            // Quitting closes no tab, so the front reader's page is saved
+            // here too, as the Swift app does when it terminates.
+            _save_on_quit: cx.on_app_quit(|this: &mut Self, cx| {
+                this.save_reading_position(cx);
+                async {}
+            }),
             #[cfg(feature = "bench")]
             bench,
             _events: events,

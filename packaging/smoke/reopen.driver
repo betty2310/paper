@@ -1,0 +1,6 @@
+wait 4000
+click 300 120 count=2
+wait 3000
+screenshot @OUT@/reopened.png
+wait @HOLD@
+quit

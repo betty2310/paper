@@ -1,0 +1,144 @@
+# Runs the packaged GPUI app on Linux and Windows, as a user would, and keeps
+# screenshots and checks as an artifact. It takes the packages from the last
+# "GPUI app" run on main (or the run given), so it tests what ships.
+#
+# Each system:
+#   1. Seeds a library with 40 papers and three arXiv PDFs.
+#   2. Launches the package (on Linux in a clean Ubuntu container), waits,
+#      takes a screenshot, and checks that PDFium drew the card previews.
+#   3. Runs a debug build with gpui-kit's driver: opens the reader, selects
+#      text, makes a highlight, scrolls, quits, opens it again, and checks
+#      that the highlight and the page are stored and the PDF is unchanged.
+#      The driver has no screenshots on Linux or Windows, so the screen is
+#      taken while the script holds.
+name: GPUI smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "GPUI app run to take the packages from (default: the last run on main)"
+        required: false
+  push:
+    branches: [proof-smoke]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+  GH_TOKEN: ${{ github.token }}
+  PDFS: "1512.03385 1706.03762 2010.11929"
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GPUI build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-xcb-dev libxcb-xkb-dev libvulkan-dev libfontconfig-dev pkg-config clang
+      - uses: Swatinem/rust-cache@v2
+      - name: Seed a library
+        run: |
+          mkdir -p pdfs work
+          for id in $PDFS; do curl -fsSL --retry 5 -o "pdfs/$id.pdf" "https://arxiv.org/pdf/$id"; done
+          PAPER_SETTINGS_DIR="$RUNNER_TEMP/seed" cargo run --release -p paper-engine --example seed -- "$PWD/seeded" 40 pdfs/*.pdf
+          cp -R seeded work/lib
+          cp -R seeded work/driver-lib
+          sha=$(sha256sum seeded/files/*/Deep*.pdf | cut -d' ' -f1)
+          echo "PDF_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Download the package
+        run: |
+          run="${{ inputs.run_id }}"
+          run="${run:-$(gh run list -R "$GITHUB_REPOSITORY" -w gpui-app.yml -b main -L 1 --json databaseId --jq '.[0].databaseId')}"
+          echo "packages from run $run"
+          # The run may still be building: wait up to 30 minutes for the package.
+          for try in $(seq 60); do
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n package-linux -D work/pkg && break
+            [ "$try" = 60 ] && exit 1
+            sleep 30
+          done
+      - name: Run the package on a clean Ubuntu 24.04
+        run: |
+          cp packaging/smoke/linux-clean.sh packaging/smoke/check.py packaging/smoke/*.driver work/
+          docker run --rm -e PDF_SHA -v "$PWD/work:/work" ubuntu:24.04 bash /work/linux-clean.sh release
+      - name: Drive the reader (debug build with the driver, same clean Ubuntu)
+        run: |
+          cargo build -p paper-app --features driver
+          cp target/debug/paper-app work/
+          packaging/fetch-pdfium.sh linux work/pdfium
+          docker run --rm -e PDF_SHA -v "$PWD/work:/work" ubuntu:24.04 bash /work/linux-clean.sh driver
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-linux
+          path: work/out/
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Seed a library
+        run: |
+          mkdir -p pdfs
+          for id in $PDFS; do curl -fsSL --retry 5 -o "pdfs/$id.pdf" "https://arxiv.org/pdf/$id"; done
+          PAPER_SETTINGS_DIR="$RUNNER_TEMP/seed" cargo run --release -p paper-engine --example seed -- "$PWD/seeded" 40 pdfs/*.pdf
+          cp -R seeded release-lib
+          cp -R seeded driver-lib
+          sha=$(sha256sum seeded/files/*/Deep*.pdf | cut -d' ' -f1)
+          echo "PDF_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Download the package
+        run: |
+          run="${{ inputs.run_id }}"
+          run="${run:-$(gh run list -R "$GITHUB_REPOSITORY" -w gpui-app.yml -b main -L 1 --json databaseId --jq '.[0].databaseId')}"
+          echo "packages from run $run"
+          # The run may still be building: wait up to 30 minutes for the package.
+          for try in $(seq 60); do
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n package-windows -D pkg && break
+            [ "$try" = 60 ] && exit 1
+            sleep 30
+          done
+          7z x -opkg pkg/paper-*-windows-x86_64.zip > /dev/null
+      - name: Run the package
+        run: |
+          mkdir -p out
+          exe=$(ls pkg/paper-*-windows-x86_64/paper.exe)
+          # Native Windows paths: Git Bash does not convert these variables.
+          PAPER_LIBRARY="$(cygpath -w "$PWD/release-lib")" PAPER_SETTINGS_DIR="$(cygpath -w "$PWD/release-settings")" "$exe" > out/windows-release.log 2>&1 &
+          sleep 25
+          tasklist //FI "IMAGENAME eq paper.exe" | tee out/tasklist.txt | grep -q paper.exe
+          echo "== the app is running after 25 s"
+          powershell -File packaging/smoke/screenshot.ps1 "$(cygpath -w "$PWD/out/windows-release.png")"
+          taskkill //F //IM paper.exe
+          python packaging/smoke/check.py release-lib release-settings "$PDF_SHA"
+      - name: Drive the reader (debug build with the driver)
+        run: |
+          cargo build -p paper-app --features driver
+          out="$PWD/out/driver"
+          mkdir -p "$out"
+          packaging/fetch-pdfium.sh windows pdfium
+          export GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=1280x800
+          export PAPER_SETTINGS_DIR="$(cygpath -w "$PWD/driver-settings")" PAPER_PDFIUM_DIR="$(cygpath -w "$PWD/pdfium")"
+          for script in reader reopen; do
+            # No driver screenshots on Windows: the desktop is taken instead.
+            grep -v '^screenshot' "packaging/smoke/$script.driver" | sed -e "s|@HOLD@|20000|" > "$script.txt"
+            target/debug/paper-app.exe driver-lib < "$script.txt" > "$out/$script.log" 2>&1 &
+            sleep 15
+            powershell -File packaging/smoke/screenshot.ps1 "$(cygpath -w "$out/$script-desktop.png")"
+            wait $!
+            cat "$out/$script.log"
+          done
+          python packaging/smoke/check.py driver-lib driver-settings "$PDF_SHA" highlights
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-windows
+          path: out/

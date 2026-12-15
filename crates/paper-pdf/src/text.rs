@@ -104,13 +104,27 @@ pub fn line_rects(chars: &[TextChar], range: Range<usize>) -> Vec<Rect> {
 }
 
 /// The text of `range` as the user copies it: PDFium's line breaks stay as
-/// `\n`, without the `\r`.
+/// `\n`, without the `\r`. PDFium gives a hyphen that splits a word at a line
+/// end as U+0002 and usually drops the break after it; that comes back as the
+/// printed hyphen and a break, so no control character reaches the clipboard
+/// or a highlight.
 pub fn text_in(chars: &[TextChar], range: Range<usize>) -> String {
-    chars[clamp(range, chars.len())]
-        .iter()
-        .map(|char| char.ch)
-        .filter(|ch| *ch != '\r')
-        .collect()
+    let chars = &chars[clamp(range, chars.len())];
+    let mut text = String::with_capacity(chars.len());
+    for (index, char) in chars.iter().enumerate() {
+        match char.ch {
+            '\r' => {}
+            '\u{2}' => {
+                text.push('-');
+                let next = chars.get(index + 1).map(|next| next.ch);
+                if !matches!(next, Some('\r' | '\n') | None) {
+                    text.push('\n');
+                }
+            }
+            ch => text.push(ch),
+        }
+    }
+    text
 }
 
 fn clamp(range: Range<usize>, len: usize) -> Range<usize> {
@@ -217,5 +231,17 @@ mod tests {
     #[test]
     fn copies_text_with_plain_line_breaks() {
         assert_eq!(text_in(&page(), 0..9), "ab cd\nef");
+    }
+
+    /// PDFium gives a hyphen that splits a word at a line end as U+0002 and
+    /// drops the line break after it. Copies show the printed hyphen.
+    #[test]
+    fn copies_a_line_end_hyphen_as_printed() {
+        let chars = |text: &str| -> Vec<TextChar> {
+            text.chars().map(|ch| TextChar { ch, rect: None }).collect()
+        };
+        assert_eq!(text_in(&chars("founda\u{2}tion"), 0..11), "founda-\ntion");
+        // A break that PDFium keeps is not doubled.
+        assert_eq!(text_in(&chars("non\u{2}\r\nbank"), 0..10), "non-\nbank");
     }
 }
