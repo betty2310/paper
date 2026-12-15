@@ -1,9 +1,10 @@
 //! The pictures on the library cards: each paper's first figure, or the top
 //! of its first page when the engine finds no figure.
 //!
-//! The cache is the Swift app's: `cache/previews/<attachment id>.png` holds
-//! the figure, and an empty `<attachment id>.none` says the PDF has none. This
-//! app adds `<attachment id>.top.png` for the top of the first page. Cached
+//! Paper 0.12.0 and older used the same cache:
+//! `cache/previews/<attachment id>.png` holds the figure, and an empty
+//! `<attachment id>.none` says the PDF has none. This app adds
+//! `<attachment id>.top.png` for the top of the first page. Cached
 //! files are never made again, so a paper's picture costs its PDF one read.
 //!
 //! A card's shape is its picture's shape, so the rows must know the shapes
@@ -24,7 +25,7 @@ pub const UNKNOWN_SHAPE: f32 = 1.6;
 /// The shape of the top of a first page, for a paper without a figure.
 const PAGE_TOP_SHAPE: f32 = 1.3;
 /// The longer side of a cached picture, and the most pixels per point it is
-/// drawn at. The Swift app uses the same values.
+/// drawn at. Paper 0.12.0 and older cached at the same size.
 const CACHE_PIXELS: f32 = 720.;
 const CACHE_MAX_SCALE: f32 = 4.;
 /// Pictures are kept this tall in memory: a 140 pt card row on a 2x display,

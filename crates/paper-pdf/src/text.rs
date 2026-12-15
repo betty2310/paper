@@ -75,7 +75,7 @@ pub fn word_at(chars: &[TextChar], index: usize) -> Range<usize> {
     start..end
 }
 
-/// One rectangle per line of the characters in `range`, as the Swift app
+/// One rectangle per line of the characters in `range`, as the library
 /// stores highlights: a character joins the line when its vertical middle is
 /// inside the line and it does not start far to the left of the line's end
 /// (the next column). Characters without boxes are skipped.

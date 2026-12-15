@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Makes the GPUI app's Linux and Windows icons from the Swift app's iconset,
-# so both apps show the same icon. Run on a Mac after the icon changes, and
-# commit the results. macOS uses apps/macos/Paper/Resources/AppIcon.icns.
+# Makes the Linux and Windows icons from the macOS iconset, so every system
+# shows the same icon. Run on a Mac after the icon changes, and commit the
+# results. macOS uses packaging/icons/AppIcon.icns.
 #   packaging/icons/make-icons.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-iconset="$root/apps/macos/Paper/Resources/AppIcon.iconset"
+iconset="$root/packaging/icons/AppIcon.iconset"
 out="$root/packaging/icons"
 
 cp "$iconset/icon_512x512.png" "$out/paper-512.png"

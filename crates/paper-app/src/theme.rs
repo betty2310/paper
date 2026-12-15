@@ -7,7 +7,7 @@
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
-/// Sizes from the shipped Swift app (`apps/macos/Paper/Theme.swift`).
+/// Sizes of the layout.
 pub mod metrics {
     use gpui_kit::{Pixels, px};
 
@@ -57,7 +57,7 @@ pub mod metrics {
     pub const TITLE_BAR_END: Pixels = PADDING;
     #[cfg(not(target_os = "macos"))]
     pub const TITLE_BAR_END: Pixels = GAP;
-    /// The Settings window, as in the Swift app.
+    /// The Settings window.
     pub const SETTINGS_WIDTH: Pixels = px(520.);
     pub const SETTINGS_HEIGHT: Pixels = px(520.);
     pub const SETTINGS_MIN_WIDTH: Pixels = px(420.);
@@ -79,7 +79,7 @@ pub mod metrics {
     pub const PAGE_GAP: Pixels = px(12.);
     pub const CAPSULE_HEIGHT: Pixels = px(36.);
     pub const CAPSULE_INSET: Pixels = px(16.);
-    /// Reader zoom limits and step, as in the Swift app.
+    /// Reader zoom limits and step.
     pub const MIN_ZOOM: f32 = 0.5;
     pub const MAX_ZOOM: f32 = 4.;
     pub const ZOOM_STEP: f32 = 1.25;

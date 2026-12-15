@@ -1,7 +1,7 @@
 /// Every error the engine can return, one variant per subsystem.
 ///
-/// The engine returns this type from every method, and `paper-ffi` mirrors it
-/// so the Swift side gets one thrown error type to switch on.
+/// The engine returns this type from every method, so a caller has one error
+/// type to match on.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PaperError {
     /// The text is neither a DOI nor an arXiv ID.

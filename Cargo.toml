@@ -7,11 +7,9 @@ members = [
     "crates/paper-identify",
     "crates/paper-cite",
     "crates/paper-engine",
-    "crates/paper-ffi",
     "crates/paper-mcp",
     "crates/paper-app",
     "crates/paper-pdf",
-    "tools/uniffi-bindgen",
 ]
 
 [workspace.package]
@@ -28,7 +26,6 @@ paper-identify = { path = "crates/paper-identify" }
 paper-cite = { path = "crates/paper-cite" }
 paper-engine = { path = "crates/paper-engine" }
 paper-pdf = { path = "crates/paper-pdf" }
-uniffi = "0.32"
 thiserror = "2"
 futures-channel = "0.3"
 serde = { version = "1", features = ["derive"] }

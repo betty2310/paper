@@ -1,6 +1,6 @@
 //! A small fixed thread pool for work that must not run on the caller's
 //! thread: lookups, downloads, imports. `run` turns a blocking closure into a
-//! future, which is what UniFFI needs to expose an `async fn` to Swift.
+//! future, so the engine's `async fn`s need no async runtime.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, Sender, channel};

@@ -123,7 +123,7 @@ impl Workspace {
             abstract_expanded: false,
             _search_changed: search_changed,
             // Quitting closes no tab, so the front reader's page is saved
-            // here too, as the Swift app does when it terminates.
+            // here too.
             _save_on_quit: cx.on_app_quit(|this: &mut Self, cx| {
                 this.save_reading_position(cx);
                 async {}

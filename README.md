@@ -1,21 +1,19 @@
 # Paper
 
-A native, local first desktop app for managing scientific papers. The logic is a Rust engine, and each platform gets a native app on top of it. Version 1.0 is the macOS app (AppKit, SwiftUI, PDFKit); Windows and Linux follow on the same engine. Enter a DOI, get the metadata and the open access PDF, organize papers into collections, read and annotate PDFs in a built in viewer, write notes, and copy citations.
+A native, local first desktop app for managing scientific papers, for macOS, Windows, and Linux. A Rust engine (`crates/paper-engine`) stores the library, and a GPUI app (`crates/paper-app`) draws the UI on the GPU. Enter a DOI, get the metadata and the open access PDF, organize papers into collections, read and highlight PDFs in the built in reader, write notes, and copy citations.
 
-Status: milestone 1 of the [roadmap](docs/ROADMAP.md), engine side. The Rust engine stores the library in SQLite (items, creators, collections, tags, notes, full text search), looks metadata up from Crossref with doi.org content negotiation as the fallback, supports delete and undo, and exposes it all through UniFFI. The macOS app is still the spike 1 window on top of the new engine; the sidebar, detail panel, and menus of milestone 1 are next.
+Version 0.13.0 is the first release of the Rust app. It replaces the Swift app of 0.12.0 and older, and keeps its library, settings, and bundle ID.
 
-## Run the demo on macOS
+## Run from source
 
-You need Rust (`rustup`) and Xcode 16 or later.
+You need Rust (`rustup`). On Linux, also install the GPUI system libraries (see [`gpui-app.yml`](.github/workflows/gpui-app.yml)). The reader needs PDFium, a shared library beside the app:
 
 ```sh
-scripts/build-xcframework.sh          # Rust → apps/macos/PaperEngine/PaperFFI.xcframework
-cd apps/macos && swift run Paper      # builds and opens the app
+packaging/fetch-pdfium.sh macos /tmp/pdfium   # or linux, windows
+PAPER_PDFIUM_DIR=/tmp/pdfium cargo run --release -p paper-app
 ```
 
-Search filters the table on every keystroke through a synchronous engine call. Pasting a DOI such as `10.1038/nature14539` and pressing Add DOI runs an `async` engine call on an engine thread, and the new row appears through the `EngineObserver` callback.
-
-After changing the engine API in `crates/paper-engine` and `crates/paper-ffi`, run `scripts/generate-bindings.sh`, commit the regenerated files in `apps/macos/PaperEngine`, and rebuild the XCFramework. `cargo test --workspace` runs the engine tests on any OS.
+Without PDFium, the library works and reader tabs say that PDFium is missing. `PAPER_PDFIUM_DIR=/tmp/pdfium cargo test --workspace` runs all tests.
 
 ## Connect Claude, Codex, or another AI agent
 
@@ -123,8 +121,11 @@ There is no Apple Developer ID yet. The app is signed with a self-signed certifi
 One-time setup, on your Mac:
 
 ```sh
-# Sparkle update keys. Paths are under apps/macos/.build after one `swift build`.
-bin=apps/macos/.build/artifacts/sparkle/Sparkle/bin
+# Sparkle update keys, with the tools of the Sparkle 2.10.1 release.
+# The keys exist already; do this only for a new key pair.
+mkdir -p /tmp/sparkle
+curl -sSfL https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz | tar -xJ -C /tmp/sparkle
+bin=/tmp/sparkle/bin
 $bin/generate_keys                         # stores the key in your login keychain
 $bin/generate_keys -p | gh variable set SPARKLE_PUBLIC_KEY
 $bin/generate_keys -x /tmp/sparkle-key && gh secret set SPARKLE_PRIVATE_KEY < /tmp/sparkle-key && rm /tmp/sparkle-key
@@ -144,7 +145,7 @@ The first install needs one manual step because the app is not notarized. Drag P
 
 - [Product requirements](docs/PRD.md): what the MVP does and does not do, and the performance targets.
 - [Technology decisions](docs/TECH_STACK.md): the chosen crates and the alternatives that were rejected.
-- [Architecture](docs/ARCHITECTURE.md): repository layout, the engine API, database schema, threading, the PDFKit reader, and the macOS app structure.
+- [Architecture](docs/ARCHITECTURE.md): repository layout, the engine API, database schema, threading, the PDFium reader, and the GPUI app structure.
 - [UI design](docs/UI.md): layout, typography, colors, states, shortcuts, with mockups in `docs/design/`.
 - [Roadmap](docs/ROADMAP.md): spikes first, then five milestones.
 - Research notes: [GPUI](docs/research/gpui.md), [Rust engine with native UI shells](docs/research/native-ui-rust-core.md), [PDF engines](docs/research/pdf-engines.md), [DOI and PDF sources](docs/research/doi-and-pdf-sources.md).

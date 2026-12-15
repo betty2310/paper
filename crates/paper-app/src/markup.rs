@@ -1,7 +1,7 @@
 //! Highlights: the five colors, the floating bar over a selection or a
 //! clicked highlight, and the conversion between selected lines and the
 //! quads the library stores. The PDF file never changes; highlights live in
-//! the library, as in the Swift app.
+//! the library.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -19,7 +19,8 @@ pub struct Swatch {
     pub hex: &'static str,
 }
 
-/// The Swift app's highlight colors, light enough for black text on top.
+/// The highlight colors, light enough for black text on top. Libraries from
+/// Paper 0.12.0 and older store the same five.
 pub const SWATCHES: [Swatch; 5] = [
     Swatch {
         name: "Yellow",
@@ -60,7 +61,7 @@ pub fn color(hex: &str) -> Hsla {
 }
 
 /// One selected line as a stored quad, with the corners in the order of a
-/// PDF `QuadPoints` array, as the Swift app writes them.
+/// PDF `QuadPoints` array, as Paper 0.12.0 and older wrote them too.
 pub fn quad(line: Rect) -> Quad {
     let corner = |x: f32, y: f32| PagePoint {
         x: f64::from(x),

@@ -7,8 +7,7 @@
 //!
 //! Without a library folder, the app opens `PAPER_LIBRARY`, then the most
 //! recent library, and with none it creates `Paper Library` in the user's
-//! Documents folder, as the Swift app does. A folder that holds no library
-//! yet becomes a new one.
+//! Documents folder. A folder that holds no library yet becomes a new one.
 //!
 //! `--bench` needs the `bench` feature and `--capture` the `capture` feature.
 //!
@@ -180,7 +179,7 @@ fn main() {
                     titlebar: Some(TitlebarOptions {
                         title: Some("Paper".into()),
                         appears_transparent: true,
-                        // Centered in the 52 px title bar, as in the Swift app.
+                        // Centered in the 52 px title bar.
                         traffic_light_position: Some(point(px(18.), px(18.))),
                     }),
                     // macOS draws an NSVisualEffectView behind the whole window.
