@@ -326,6 +326,8 @@ fn render(page: &PdfPage<'_>, width: u32, height: u32, clear: PdfColor) -> Resul
     let config = PdfRenderConfig::new()
         .set_target_size(width.max(1) as i32, height.max(1) as i32)
         .set_format(PdfBitmapFormat::BGRA)
+        // pdfium-render asks PDFium for RGBA unless told not to.
+        .set_reverse_byte_order(false)
         .set_clear_color(clear)
         .render_form_data(true)
         .render_annotations(true);

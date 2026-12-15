@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 use paper_pdf::{Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect};
 
 /// Two pages. Page 0 is 300 × 400 pt with a black 100 pt square in its
-/// bottom left corner, the word "Hi" in 20 pt Helvetica from (150, 50), and
+/// bottom left corner, a red 40 pt square from (250, 350), the word "Hi" in
+/// 20 pt Helvetica from (150, 50), and
 /// three links: a named destination, a URI, and a GoTo action. Page 1 is
 /// 200 × 100 pt, turned 90°. The outline has an entry with a child, then a
 /// second top level entry.
 fn write_pdf(path: &Path) {
-    let content = "0 0 0 rg 0 0 100 100 re f BT /F1 20 Tf 150 50 Td (Hi) Tj ET";
+    let content = "0 0 0 rg 0 0 100 100 re f 1 0 0 rg 250 350 40 40 re f 0 0 0 rg BT /F1 20 Tf 150 50 Td (Hi) Tj ET";
     let stream = format!(
         "<< /Length {} >>\nstream\n{content}\nendstream",
         content.len()
@@ -100,6 +101,8 @@ fn reads_pages_links_and_outline() {
     assert_eq!(pixel(&bitmap, 210, 790), clear);
     assert_eq!(pixel(&bitmap, 10, 590), clear);
     assert_eq!(pixel(&bitmap, 590, 10), clear);
+    // Red is the third byte: PDFium must not reverse the order to RGBA.
+    assert_eq!(pixel(&bitmap, 540, 40), [0, 0, 255, 255]);
 
     // The bottom left 200 × 200 pt of page 0 at 100 × 100 px: the black
     // square fills its bottom left quarter. A flipped y axis would cut the
