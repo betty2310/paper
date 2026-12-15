@@ -229,6 +229,11 @@ pub struct ItemRow {
     pub favorite: bool,
     pub lookup_status: LookupStatus,
     pub added_at: SystemTime,
+    pub pdf_id: Option<String>,
+    pub last_page: Option<i32>,
+    pub page_count: Option<i32>,
+    pub tag_ids: Vec<String>,
+    pub collection_ids: Vec<String>,
 }
 
 #[uniffi::remote(Record)]

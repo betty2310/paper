@@ -2834,10 +2834,15 @@ public struct ItemRow: Equatable, Hashable {
     public var favorite: Bool
     public var lookupStatus: LookupStatus
     public var addedAt: Date
+    public var pdfId: String?
+    public var lastPage: Int32?
+    public var pageCount: Int32?
+    public var tagIds: [String]
+    public var collectionIds: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, kind: ItemKind, title: String, authors: String, journal: String?, year: Int32?, doi: String?, hasPdf: Bool, favorite: Bool, lookupStatus: LookupStatus, addedAt: Date) {
+    public init(id: String, kind: ItemKind, title: String, authors: String, journal: String?, year: Int32?, doi: String?, hasPdf: Bool, favorite: Bool, lookupStatus: LookupStatus, addedAt: Date, pdfId: String?, lastPage: Int32?, pageCount: Int32?, tagIds: [String], collectionIds: [String]) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -2849,6 +2854,11 @@ public struct ItemRow: Equatable, Hashable {
         self.favorite = favorite
         self.lookupStatus = lookupStatus
         self.addedAt = addedAt
+        self.pdfId = pdfId
+        self.lastPage = lastPage
+        self.pageCount = pageCount
+        self.tagIds = tagIds
+        self.collectionIds = collectionIds
     }
 
     
@@ -2877,7 +2887,12 @@ public struct FfiConverterTypeItemRow: FfiConverterRustBuffer {
                 hasPdf: FfiConverterBool.read(from: &buf), 
                 favorite: FfiConverterBool.read(from: &buf), 
                 lookupStatus: FfiConverterTypeLookupStatus.read(from: &buf), 
-                addedAt: FfiConverterTimestamp.read(from: &buf)
+                addedAt: FfiConverterTimestamp.read(from: &buf), 
+                pdfId: FfiConverterOptionString.read(from: &buf), 
+                lastPage: FfiConverterOptionInt32.read(from: &buf), 
+                pageCount: FfiConverterOptionInt32.read(from: &buf), 
+                tagIds: FfiConverterSequenceString.read(from: &buf), 
+                collectionIds: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -2893,6 +2908,11 @@ public struct FfiConverterTypeItemRow: FfiConverterRustBuffer {
         FfiConverterBool.write(value.favorite, into: &buf)
         FfiConverterTypeLookupStatus.write(value.lookupStatus, into: &buf)
         FfiConverterTimestamp.write(value.addedAt, into: &buf)
+        FfiConverterOptionString.write(value.pdfId, into: &buf)
+        FfiConverterOptionInt32.write(value.lastPage, into: &buf)
+        FfiConverterOptionInt32.write(value.pageCount, into: &buf)
+        FfiConverterSequenceString.write(value.tagIds, into: &buf)
+        FfiConverterSequenceString.write(value.collectionIds, into: &buf)
     }
 }
 

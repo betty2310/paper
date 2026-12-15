@@ -1567,14 +1567,28 @@ const ITEM_ROW_SELECT: &str = "
             FROM creators c WHERE c.item_id = i.id AND c.role = 'author') AS author_names,
            (SELECT coalesce(family, literal, given) FROM creators c
             WHERE c.item_id = i.id AND c.role = 'author' ORDER BY position LIMIT 1) AS first_author,
-           EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id
-                   AND a.deleted_at IS NULL AND a.mime = 'application/pdf') AS has_pdf
-    FROM items i";
+           p.id AS pdf_id, p.last_page, p.page_count,
+           (SELECT group_concat(tag_id, char(31)) FROM item_tags t
+            WHERE t.item_id = i.id) AS tag_ids,
+           (SELECT group_concat(collection_id, char(31)) FROM collection_items ci
+            WHERE ci.item_id = i.id) AS collection_ids
+    FROM items i
+    LEFT JOIN attachments p ON p.id = (
+        SELECT a.id FROM attachments a WHERE a.item_id = i.id
+        AND a.deleted_at IS NULL AND a.mime = 'application/pdf'
+        ORDER BY a.created_at, a.id LIMIT 1)";
 
 fn read_item_row(row: &Row<'_>) -> rusqlite::Result<ItemRow> {
     let names: Option<String> = row.get("author_names")?;
     let container_short: Option<String> = row.get("container_short")?;
     let container_title: Option<String> = row.get("container_title")?;
+    let ids = |column: &str| -> rusqlite::Result<Vec<String>> {
+        Ok(row
+            .get::<_, Option<String>>(column)?
+            .map(|joined| joined.split(NAME_SEPARATOR).map(str::to_string).collect())
+            .unwrap_or_default())
+    };
+    let pdf_id: Option<String> = row.get("pdf_id")?;
     Ok(ItemRow {
         id: row.get("id")?,
         kind: ItemKind::from_db(&row.get::<_, String>("kind")?),
@@ -1583,10 +1597,15 @@ fn read_item_row(row: &Row<'_>) -> rusqlite::Result<ItemRow> {
         journal: container_short.or(container_title),
         year: row.get("year")?,
         doi: row.get("doi")?,
-        has_pdf: row.get("has_pdf")?,
+        has_pdf: pdf_id.is_some(),
         favorite: row.get("favorite")?,
         lookup_status: LookupStatus::from_db(&row.get::<_, String>("lookup_status")?),
         added_at: time::parse(&row.get::<_, String>("created_at")?),
+        pdf_id,
+        last_page: row.get("last_page")?,
+        page_count: row.get("page_count")?,
+        tag_ids: ids("tag_ids")?,
+        collection_ids: ids("collection_ids")?,
     })
 }
 
@@ -2706,6 +2725,29 @@ mod tests {
         let read = library.attachment(&first.id).unwrap();
         assert_eq!((read.last_page, read.last_zoom), (Some(4), Some(1.25)));
         assert_eq!(scope(Scope::Unread), 0);
+        // The row names the first PDF of two, with its reading position, and
+        // the item's tags and collections.
+        library
+            .set_tags(&id, &["vision".into(), "survey".into()])
+            .unwrap();
+        let reading = library.create_collection("Reading", None).unwrap();
+        library
+            .add_to_collection(&reading, std::slice::from_ref(&id))
+            .unwrap();
+        let row = library.item_row(&id).unwrap();
+        assert_eq!(row.pdf_id.as_deref(), Some(first.id.as_str()));
+        assert_eq!(row.last_page, Some(4));
+        let mut tag_names: Vec<String> = library
+            .tags()
+            .unwrap()
+            .into_iter()
+            .filter(|tag| row.tag_ids.contains(&tag.id))
+            .map(|tag| tag.name)
+            .collect();
+        tag_names.sort();
+        assert_eq!(tag_names, ["survey", "vision"]);
+        assert_eq!(row.tag_ids.len(), 2);
+        assert_eq!(row.collection_ids, [reading]);
         assert_eq!(
             library.set_reading_position("nope", 0, 1.0),
             Err(PaperError::NotFound { id: "nope".into() })
