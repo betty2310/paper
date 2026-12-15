@@ -38,6 +38,24 @@ pub mod metrics {
     pub const CARD_INSET: Pixels = px(4.);
     /// macOS hides its system serif behind a dot, as it does `.SystemUIFont`.
     pub const TITLE_FONT: &str = ".New York";
+    pub const INTERFACE_FONT: &str = ".SystemUIFont";
+    /// The Settings window, as in the Swift app.
+    pub const SETTINGS_WIDTH: Pixels = px(520.);
+    pub const SETTINGS_HEIGHT: Pixels = px(520.);
+    pub const SETTINGS_MIN_WIDTH: Pixels = px(420.);
+    pub const SETTINGS_MIN_HEIGHT: Pixels = px(280.);
+    /// The traffic lights' row and the row of pane buttons under it.
+    pub const SETTINGS_TITLE_HEIGHT: Pixels = px(28.);
+    pub const SETTINGS_TOOLBAR_HEIGHT: Pixels = px(56.);
+    pub const PANE_BUTTON_WIDTH: Pixels = px(72.);
+    /// A grouped form: its sections, rows, and the field beside a label.
+    pub const SECTION_RADIUS: Pixels = px(8.);
+    pub const SECTION_GAP: Pixels = px(20.);
+    pub const ROW_HEIGHT: Pixels = px(40.);
+    pub const FIELD_WIDTH: Pixels = px(240.);
+    pub const CAPTION_SIZE: Pixels = px(11.);
+    pub const TOPICS_WIDTH: Pixels = px(480.);
+    pub const TOPICS_LIST_HEIGHT: Pixels = px(320.);
     /// The reader: space beside and between pages, and the floating capsule.
     pub const PAGE_MARGIN: Pixels = px(24.);
     pub const PAGE_GAP: Pixels = px(12.);
@@ -52,6 +70,46 @@ pub mod metrics {
     /// have fixed widths.
     pub fn center_width(window_width: Pixels) -> f32 {
         f32::from(window_width - SIDEBAR_WIDTH - INSPECTOR_WIDTH).max(100.)
+    }
+}
+
+/// The font families the user picked in Settings, `None` for the system's.
+#[derive(Default, Clone, PartialEq)]
+pub struct Fonts {
+    pub title: Option<String>,
+    pub interface: Option<String>,
+}
+
+impl Global for Fonts {}
+
+/// The family for paper titles.
+pub fn title_font(cx: &App) -> SharedString {
+    cx.try_global::<Fonts>()
+        .and_then(|fonts| fonts.title.clone())
+        .map_or(metrics::TITLE_FONT.into(), SharedString::from)
+}
+
+fn interface_font(cx: &App) -> SharedString {
+    cx.try_global::<Fonts>()
+        .and_then(|fonts| fonts.interface.clone())
+        .map_or(metrics::INTERFACE_FONT.into(), SharedString::from)
+}
+
+/// Uses `fonts` from now on, in every window.
+pub fn set_fonts(fonts: Fonts, cx: &mut App) {
+    cx.set_global(fonts);
+    let family = interface_font(cx);
+    Theme::update(cx, |theme| theme.font_family = family);
+    cx.refresh_windows();
+}
+
+/// The Settings window's background, under its grouped sections: AppKit's
+/// window background color.
+pub fn window_background(cx: &App) -> Hsla {
+    if cx.global::<Theme>().mode.is_dark() {
+        gray(0.196, 1.)
+    } else {
+        gray(0.925, 1.)
     }
 }
 
@@ -97,8 +155,9 @@ fn apply(dark: bool, cx: &mut App) {
         cx,
     );
     let accent = system_accent();
+    let family = interface_font(cx);
     Theme::update(cx, |theme| {
-        theme.font_family = ".SystemUIFont".into();
+        theme.font_family = family;
         theme.font_size = px(13.);
         // AppKit's dynamic colors at their documented values. The window
         // background shows the blur, so the chrome is clear.
@@ -128,6 +187,8 @@ fn apply(dark: bool, cx: &mut App) {
         colors.list_hover = fill;
         colors.list_active = accent.opacity(0.12);
         colors.list_active_border = accent;
+        // A grouped form's section, over `window_background`.
+        colors.group_box = if dark { gray(1., 0.05) } else { gray(1., 0.6) };
     });
 }
 

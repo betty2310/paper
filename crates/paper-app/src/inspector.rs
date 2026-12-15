@@ -106,7 +106,7 @@ pub fn inspector(
                     )
                     .child(
                         div()
-                            .font_family(metrics::TITLE_FONT)
+                            .font_family(crate::theme::title_font(cx))
                             .text_size(px(20.))
                             .line_height(px(26.))
                             .text_color(foreground)

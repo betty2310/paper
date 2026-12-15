@@ -432,6 +432,7 @@ impl Workspace {
             theme.muted_foreground,
             theme.muted,
         );
+        let title_font = crate::theme::title_font(cx);
         // Each tab takes an equal share of the track and shows as much of
         // its title as fits. The tab in front sits on the content color.
         let tab = |id: ElementId, label: SharedString, front: bool| {
@@ -456,7 +457,7 @@ impl Workspace {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .font_family(metrics::TITLE_FONT)
+                        .font_family(title_font.clone())
                         .truncate()
                         .child(label),
                 )

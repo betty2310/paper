@@ -13,10 +13,12 @@
 mod bench;
 mod cards;
 mod events;
+mod icons;
 mod inspector;
 mod markup;
 mod previews;
 mod reader;
+mod settings;
 mod theme;
 mod workspace;
 
@@ -42,7 +44,8 @@ actions!(
         ZoomOut,
         FitWidth,
         CopySelection,
-        HighlightSelection
+        HighlightSelection,
+        OpenSettings
     ]
 );
 
@@ -116,7 +119,20 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             init_menus(cx);
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let saved = engine.settings();
+            cx.set_global(theme::Fonts {
+                title: saved.title_font,
+                interface: saved.interface_font,
+            });
+            let library = engine.clone();
+            cx.on_action(move |_: &OpenSettings, cx| settings::open(library.clone(), cx));
+            // Closing the library window quits; closing Settings does not.
+            cx.on_window_closed(|cx, id| {
+                if !settings::is_settings_window(id, cx) {
+                    cx.quit();
+                }
+            })
+            .detach();
             let bounds = Bounds::centered(
                 None,
                 size(theme::metrics::WINDOW_WIDTH, theme::metrics::WINDOW_HEIGHT),
@@ -173,6 +189,7 @@ fn init_menus(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("enter", OpenSelected, None),
         KeyBinding::new("cmd-f", Find, None),
@@ -188,7 +205,11 @@ fn init_menus(cx: &mut App) {
         KeyBinding::new("cmd-shift-h", HighlightSelection, None),
     ]);
     cx.set_menus([
-        Menu::new("Paper").items([MenuItem::action("Quit Paper", Quit)]),
+        Menu::new("Paper").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Paper", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("Open", OpenSelected),
             MenuItem::separator(),
