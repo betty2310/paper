@@ -16,6 +16,8 @@ use std::thread;
 
 use pdfium_render::prelude::*;
 
+pub mod text;
+
 /// A PDFium failure, or a request for a document or page that is not there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PdfError(pub String);
@@ -47,8 +49,9 @@ pub struct PageSize {
     pub height: f32,
 }
 
-/// A rendered page or tile: `width × height` pixels, 4 bytes each, BGRA,
-/// opaque. GPUI's `RenderImage` takes this order as is.
+/// A rendered page or region: `width × height` pixels, 4 bytes each, BGRA
+/// with straight (not premultiplied) alpha. GPUI's `RenderImage` takes this
+/// order as is.
 #[derive(Debug, Clone)]
 pub struct Bitmap {
     pub width: u32,
@@ -160,9 +163,11 @@ impl Pdf {
         self.ask(|reply| Request::Open(path.to_path_buf(), reply))
     }
 
-    /// Renders a whole page, on white, into a bitmap of exactly `width` ×
-    /// `height` pixels. The caller picks the size so that the bitmap maps
-    /// one to one onto the screen's pixels.
+    /// Renders a whole page into a bitmap of exactly `width` × `height`
+    /// pixels. The caller picks the size so that the bitmap maps one to one
+    /// onto the screen's pixels. Where the page has no ink the bitmap is
+    /// transparent, so the reader can draw highlights under the text on a
+    /// white page, as PDFKit's multiply blending looks.
     pub fn render(
         &self,
         document: DocumentId,
@@ -263,7 +268,7 @@ fn serve(pdfium: Pdfium, requests: mpsc::Receiver<Request>) {
                 reply,
             } => {
                 let _ = reply.send(with_page(&documents, document, page, |page| {
-                    render(page, width, height)
+                    render(page, width, height, PdfColor::new(0, 0, 0, 0))
                 }));
             }
             Request::RenderRegion {
@@ -317,11 +322,11 @@ fn with_page<T>(
     f(&page)
 }
 
-fn render(page: &PdfPage<'_>, width: u32, height: u32) -> Result<Bitmap> {
+fn render(page: &PdfPage<'_>, width: u32, height: u32, clear: PdfColor) -> Result<Bitmap> {
     let config = PdfRenderConfig::new()
         .set_target_size(width.max(1) as i32, height.max(1) as i32)
         .set_format(PdfBitmapFormat::BGRA)
-        .set_clear_color(PdfColor::WHITE)
+        .set_clear_color(clear)
         .render_form_data(true)
         .render_annotations(true);
     let bitmap = page.render_with_config(&config)?;
@@ -342,7 +347,7 @@ fn render_region(page: &PdfPage<'_>, region: Rect, width: u32, height: u32) -> R
     let (scale_x, scale_y) = (width as f32 / region_width, height as f32 / region_height);
     let page_width = (page.width().value * scale_x).round() as u32;
     let page_height = (page.height().value * scale_y).round() as u32;
-    let full = render(page, page_width, page_height)?;
+    let full = render(page, page_width, page_height, PdfColor::WHITE)?;
     let left = ((region.left * scale_x).round() as u32).min(full.width.saturating_sub(width));
     let top = (((page.height().value - region.top) * scale_y).round() as u32)
         .min(full.height.saturating_sub(height));

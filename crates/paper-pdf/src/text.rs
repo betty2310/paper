@@ -1,0 +1,180 @@
+//! Text selection on one page: which character is under a point, the
+//! rectangles of the selected lines, and the selected text. Pure geometry on
+//! the characters `Pdf::text` returns, so the reader and the tests need no
+//! PDFium.
+
+use std::ops::Range;
+
+use crate::{Rect, TextChar};
+
+/// The character under `(x, y)` (PDF user space), or else the nearest one.
+/// Nearness counts the vertical distance four times, so a point between two
+/// words of a line picks that line, not the line above. `None` when the page
+/// has no text with boxes.
+pub fn char_at(chars: &[TextChar], x: f32, y: f32) -> Option<usize> {
+    let distance = |rect: &Rect| {
+        let dx = (rect.left - x).max(x - rect.right).max(0.);
+        let dy = (rect.bottom - y).max(y - rect.top).max(0.);
+        dx + 4. * dy
+    };
+    chars
+        .iter()
+        .enumerate()
+        .filter_map(|(index, char)| char.rect.map(|rect| (index, distance(&rect))))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+}
+
+/// The word around character `index`: letters, digits, and the marks inside
+/// words such as "don't" and "state-of-the-art". A space or other character
+/// is a word of its own.
+pub fn word_at(chars: &[TextChar], index: usize) -> Range<usize> {
+    let in_word =
+        |char: &TextChar| char.ch.is_alphanumeric() || matches!(char.ch, '\'' | '’' | '-');
+    if !chars.get(index).is_some_and(in_word) {
+        return index..(index + 1).min(chars.len());
+    }
+    let start = chars[..index]
+        .iter()
+        .rposition(|char| !in_word(char))
+        .map_or(0, |at| at + 1);
+    let end = chars[index..]
+        .iter()
+        .position(|char| !in_word(char))
+        .map_or(chars.len(), |at| index + at);
+    start..end
+}
+
+/// One rectangle per line of the characters in `range`, as the Swift app
+/// stores highlights: a character joins the line when its vertical middle is
+/// inside the line and it does not start far to the left of the line's end
+/// (the next column). Characters without boxes are skipped.
+pub fn line_rects(chars: &[TextChar], range: Range<usize>) -> Vec<Rect> {
+    let mut lines: Vec<Rect> = Vec::new();
+    for rect in chars[clamp(range, chars.len())]
+        .iter()
+        .filter_map(|char| char.rect)
+    {
+        let middle = (rect.bottom + rect.top) / 2.;
+        match lines.last_mut() {
+            Some(line)
+                if middle > line.bottom
+                    && middle < line.top
+                    && rect.left > line.left - (line.top - line.bottom) =>
+            {
+                line.left = line.left.min(rect.left);
+                line.right = line.right.max(rect.right);
+                line.bottom = line.bottom.min(rect.bottom);
+                line.top = line.top.max(rect.top);
+            }
+            _ => lines.push(rect),
+        }
+    }
+    lines
+}
+
+/// The text of `range` as the user copies it: PDFium's line breaks stay as
+/// `\n`, without the `\r`.
+pub fn text_in(chars: &[TextChar], range: Range<usize>) -> String {
+    chars[clamp(range, chars.len())]
+        .iter()
+        .map(|char| char.ch)
+        .filter(|ch| *ch != '\r')
+        .collect()
+}
+
+fn clamp(range: Range<usize>, len: usize) -> Range<usize> {
+    range.start.min(len)..range.end.min(len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two lines of 10 pt text, 14 pt apart: "ab cd" from x 0 and "ef" from
+    /// x 0, each letter 6 pt wide, with PDFium's generated space and line
+    /// break between them (no boxes). A third "gh" stands at x 300 on the
+    /// first line's height, as a second column does.
+    fn page() -> Vec<TextChar> {
+        let letter = |ch, left: f32, bottom: f32| TextChar {
+            ch,
+            rect: Some(Rect {
+                left,
+                bottom,
+                right: left + 6.,
+                top: bottom + 10.,
+            }),
+        };
+        let generated = |ch| TextChar { ch, rect: None };
+        vec![
+            letter('a', 0., 100.),
+            letter('b', 6., 100.),
+            generated(' '),
+            letter('c', 18., 100.),
+            letter('d', 24., 100.),
+            generated('\r'),
+            generated('\n'),
+            letter('e', 0., 86.),
+            letter('f', 6., 86.),
+            generated(' '),
+            letter('g', 300., 100.),
+            letter('h', 306., 100.),
+        ]
+    }
+
+    #[test]
+    fn finds_the_character_under_or_nearest_a_point() {
+        let chars = page();
+        assert_eq!(char_at(&chars, 20., 105.), Some(3), "inside c");
+        // In the gap between "b" and "c", nearer b's right edge.
+        assert_eq!(char_at(&chars, 13., 105.), Some(1));
+        // Past the end of line two and 0.5 pt above it, under "c" of line
+        // one (3.5 pt away). Dragging along the end of a line keeps that
+        // line: f, which a plain distance would lose to c.
+        assert_eq!(char_at(&chars, 20., 96.5), Some(8));
+        assert_eq!(char_at(&chars, 3., 90.), Some(7), "inside e");
+        assert_eq!(char_at(&[], 0., 0.), None);
+    }
+
+    #[test]
+    fn selects_whole_words() {
+        let chars = page();
+        assert_eq!(word_at(&chars, 1), 0..2);
+        assert_eq!(word_at(&chars, 3), 3..5);
+        assert_eq!(word_at(&chars, 2), 2..3, "a space is its own word");
+        assert_eq!(word_at(&chars, 11), 10..12, "a word that ends the page");
+    }
+
+    #[test]
+    fn merges_selected_characters_into_one_rect_per_line() {
+        let chars = page();
+        let rect = |left, bottom, right, top| Rect {
+            left,
+            bottom,
+            right,
+            top,
+        };
+        assert_eq!(
+            line_rects(&chars, 1..9),
+            [rect(6., 100., 30., 110.), rect(0., 86., 12., 96.)]
+        );
+        // A column ends at x 312 and the next starts at x 0 on the same
+        // height: two rects, not one that spans the gap between columns.
+        let columns = [chars[10], chars[11], chars[0], chars[1]];
+        assert_eq!(
+            line_rects(&columns, 0..4),
+            [rect(300., 100., 312., 110.), rect(0., 100., 12., 110.)]
+        );
+        assert_eq!(line_rects(&chars, 2..3), []);
+        assert_eq!(
+            line_rects(&chars, 10..99).len(),
+            1,
+            "a range past the end is cut"
+        );
+    }
+
+    #[test]
+    fn copies_text_with_plain_line_breaks() {
+        assert_eq!(text_in(&page(), 0..9), "ab cd\nef");
+    }
+}

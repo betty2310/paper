@@ -91,13 +91,15 @@ fn reads_pages_links_and_outline() {
     let bitmap = pdf.render(document, 0, 600, 800).unwrap();
     assert_eq!((bitmap.width, bitmap.height), (600, 800));
     assert_eq!(bitmap.bgra.len(), 600 * 800 * 4);
+    // A page is transparent where it has no ink; a region is on white.
     let black = [0, 0, 0, 255];
+    let clear = [0, 0, 0, 0];
     let white = [255, 255, 255, 255];
     assert_eq!(pixel(&bitmap, 10, 790), black);
     assert_eq!(pixel(&bitmap, 190, 610), black);
-    assert_eq!(pixel(&bitmap, 210, 790), white);
-    assert_eq!(pixel(&bitmap, 10, 590), white);
-    assert_eq!(pixel(&bitmap, 590, 10), white);
+    assert_eq!(pixel(&bitmap, 210, 790), clear);
+    assert_eq!(pixel(&bitmap, 10, 590), clear);
+    assert_eq!(pixel(&bitmap, 590, 10), clear);
 
     // The bottom left 200 × 200 pt of page 0 at 100 × 100 px: the black
     // square fills its bottom left quarter. A flipped y axis would cut the
