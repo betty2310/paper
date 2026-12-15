@@ -1,0 +1,142 @@
+//! The look of the app. On macOS the theme follows the system: the accent
+//! color the user picked in System Settings, Light or Dark Mode, and the
+//! system fonts. gpui-component's parts read `cx.theme()`; Paper's own views
+//! read [`metrics`] for sizes and `cx.theme()` for colors, and never write a
+//! literal color or size.
+
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::*;
+
+/// Sizes from the shipped Swift app (`apps/macos/Paper/Theme.swift`).
+pub mod metrics {
+    use gpui_kit::{Pixels, px};
+
+    pub const WINDOW_WIDTH: Pixels = px(1180.);
+    pub const WINDOW_HEIGHT: Pixels = px(760.);
+    pub const SIDEBAR_WIDTH: Pixels = px(220.);
+    pub const INSPECTOR_WIDTH: Pixels = px(340.);
+    /// The title bar row that holds the traffic lights, the list title, and the tabs.
+    pub const TITLE_BAR_HEIGHT: Pixels = px(52.);
+    pub const TAB_TRACK_HEIGHT: Pixels = px(32.);
+    pub const SIDEBAR_ROW_HEIGHT: Pixels = px(28.);
+    pub const PADDING: Pixels = px(16.);
+    pub const GAP: Pixels = px(8.);
+    pub const CARD_GAP: f32 = 12.;
+    pub const ROW_GAP: Pixels = px(16.);
+    /// The figure well height a row starts from before it is justified.
+    pub const CARD_TARGET_HEIGHT: f32 = 140.;
+    pub const CARD_RADIUS: Pixels = px(10.);
+    /// macOS hides its system serif behind a dot, as it does `.SystemUIFont`.
+    pub const TITLE_FONT: &str = ".New York";
+}
+
+/// Applies the system theme now, and again whenever the window's appearance
+/// changes (Light, Dark, or a new accent color).
+pub fn follow_system(window: &mut Window, cx: &mut App) {
+    load_system_serif(cx);
+    apply(window.appearance(), cx);
+    window
+        .observe_window_appearance(|window, cx| apply(window.appearance(), cx))
+        .detach();
+}
+
+fn apply(appearance: WindowAppearance, cx: &mut App) {
+    let dark = matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    );
+    Theme::change(
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
+    let accent = system_accent();
+    Theme::update(cx, |theme| {
+        theme.font_family = ".SystemUIFont".into();
+        theme.font_size = px(13.);
+        // AppKit's dynamic colors at their documented values. The window
+        // background shows the blur, so the chrome is clear.
+        let label = if dark { gray(1., 0.85) } else { gray(0., 0.85) };
+        let secondary = if dark { gray(1., 0.55) } else { gray(0., 0.5) };
+        let separator = if dark { gray(1., 0.1) } else { gray(0., 0.1) };
+        let content = if dark { gray(0.12, 1.) } else { gray(1., 1.) };
+        let fill = if dark { gray(1., 0.06) } else { gray(0., 0.05) };
+        let colors = &mut theme.colors;
+        colors.foreground = label;
+        colors.muted_foreground = secondary;
+        colors.border = separator;
+        colors.background = content;
+        colors.muted = fill;
+        colors.title_bar = transparent_black();
+        colors.title_bar_border = separator;
+        colors.sidebar = transparent_black();
+        colors.sidebar_foreground = label;
+        colors.sidebar_border = separator;
+        colors.sidebar_accent = accent.opacity(0.16);
+        colors.sidebar_accent_foreground = accent;
+        colors.primary = accent;
+        colors.ring = accent;
+        colors.link = accent;
+        colors.selection = accent.opacity(0.22);
+        colors.accent = fill;
+        colors.list_hover = fill;
+        colors.list_active = accent.opacity(0.12);
+        colors.list_active_border = accent;
+    });
+}
+
+/// GPUI lists only the fonts a user can pick, so macOS's hidden system serif
+/// (New York, `.New York`) must be loaded from its file. Without it, titles
+/// fall back to the system sans.
+fn load_system_serif(cx: &mut App) {
+    const NEW_YORK: &str = "/System/Library/Fonts/NewYork.ttf";
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    match std::fs::read(NEW_YORK) {
+        Ok(bytes) => {
+            if let Err(error) = cx.text_system().add_fonts(vec![bytes.into()]) {
+                eprintln!("paper-app: cannot load {NEW_YORK}: {error}");
+            }
+        }
+        Err(error) => eprintln!("paper-app: cannot read {NEW_YORK}: {error}"),
+    }
+}
+
+fn gray(lightness: f32, alpha: f32) -> Hsla {
+    hsla(0., 0., lightness, alpha)
+}
+
+/// The accent color from System Settings > Appearance.
+#[cfg(target_os = "macos")]
+fn system_accent() -> Hsla {
+    use objc2_app_kit::{NSColor, NSColorSpace};
+    #[allow(unused_unsafe)]
+    unsafe {
+        let color = NSColor::controlAccentColor();
+        match color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) {
+            Some(srgb) => Rgba {
+                r: srgb.redComponent() as f32,
+                g: srgb.greenComponent() as f32,
+                b: srgb.blueComponent() as f32,
+                a: 1.,
+            }
+            .into(),
+            None => default_accent(),
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_accent() -> Hsla {
+    default_accent()
+}
+
+/// macOS's default blue.
+fn default_accent() -> Hsla {
+    rgb(0x007aff).into()
+}
