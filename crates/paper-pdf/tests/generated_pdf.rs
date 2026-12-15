@@ -9,16 +9,24 @@ use std::path::{Path, PathBuf};
 use paper_pdf::{Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect};
 
 /// Two pages. Page 0 is 300 × 400 pt with a black 100 pt square in its
-/// bottom left corner and three links: a named destination, a URI, and a
-/// GoTo action. Page 1 is 200 × 100 pt, turned 90°. The outline has an entry
-/// with a child, then a second top level entry.
+/// bottom left corner, the word "Hi" in 20 pt Helvetica from (150, 50), and
+/// three links: a named destination, a URI, and a GoTo action. Page 1 is
+/// 200 × 100 pt, turned 90°. The outline has an entry with a child, then a
+/// second top level entry.
 fn write_pdf(path: &Path) {
+    let content = "0 0 0 rg 0 0 100 100 re f BT /F1 20 Tf 150 50 Td (Hi) Tj ET";
+    let stream = format!(
+        "<< /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    );
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R /Names << /Dests 12 0 R >> >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 5 0 R /Annots [6 0 R 7 0 R 13 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 5 0 R \
+         /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> \
+         /Annots [6 0 R 7 0 R 13 0 R] >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 90 >>",
-        "<< /Length 25 >>\nstream\n0 0 0 rg 0 0 100 100 re f\nendstream",
+        &stream,
         "<< /Type /Annot /Subtype /Link /Rect [150 300 250 320] /Dest (target) >>",
         "<< /Type /Annot /Subtype /Link /Rect [150 200 250 220] /A << /S /URI /URI (https://arxiv.org/) >> >>",
         "<< /Type /Outlines /First 9 0 R /Last 11 0 R /Count 3 >>",
@@ -115,6 +123,22 @@ fn reads_pages_links_and_outline() {
         ]
     );
     assert_eq!(pdf.links(document, 1).unwrap(), []);
+
+    // Helvetica's advance widths are 722 (H) and 222 (i) per 1000 em, so at
+    // 20 pt "H" spans x 150 to 164.44 and "i" spans 164.44 to 168.88. Each
+    // box reaches below the baseline at y 50 and above the cap height.
+    let text = pdf.text(document, 0).unwrap();
+    let letters: String = text.iter().map(|char| char.ch).collect();
+    assert_eq!(letters, "Hi");
+    let near = |value: f32, expected: f32| (value - expected).abs() < 0.5;
+    let h = text[0].rect.expect("H has a box");
+    let i = text[1].rect.expect("i has a box");
+    assert!(near(h.left, 150.0) && near(h.right, 164.44), "{h:?}");
+    assert!(near(i.left, 164.44) && near(i.right, 168.88), "{i:?}");
+    for area in [h, i] {
+        assert!(area.bottom < 50.0 && area.top > 64.0, "{area:?}");
+    }
+    assert_eq!(pdf.text(document, 1).unwrap(), []);
 
     let item = |title: &str, depth, page| OutlineItem {
         title: title.into(),

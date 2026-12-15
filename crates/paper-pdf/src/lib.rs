@@ -79,6 +79,16 @@ pub struct Link {
     pub target: LinkTarget,
 }
 
+/// One character of a page's text, in PDFium's reading order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextChar {
+    pub ch: char,
+    /// The glyph's full box (font ascent to descent, origin to advance).
+    /// `None` for a space or line break that PDFium adds between words and
+    /// lines, which has no glyph on the page.
+    pub rect: Option<Rect>,
+}
+
 /// One outline (bookmark) entry, flattened depth first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlineItem {
@@ -99,6 +109,7 @@ enum Request {
     },
     Outline(DocumentId, mpsc::Sender<Result<Vec<OutlineItem>>>),
     Links(DocumentId, usize, mpsc::Sender<Result<Vec<Link>>>),
+    Text(DocumentId, usize, mpsc::Sender<Result<Vec<TextChar>>>),
     Close(DocumentId),
 }
 
@@ -157,6 +168,11 @@ impl Pdf {
 
     pub fn links(&self, document: DocumentId, page: usize) -> Result<Vec<Link>> {
         self.ask(|reply| Request::Links(document, page, reply))
+    }
+
+    /// The characters of a page, for selection, copy, and highlights.
+    pub fn text(&self, document: DocumentId, page: usize) -> Result<Vec<TextChar>> {
+        self.ask(|reply| Request::Text(document, page, reply))
     }
 
     pub fn close(&self, document: DocumentId) {
@@ -224,6 +240,9 @@ fn serve(pdfium: Pdfium, requests: mpsc::Receiver<Request>) {
                     Ok(links(page))
                 }));
             }
+            Request::Text(document, page, reply) => {
+                let _ = reply.send(with_page(&documents, document, page, text));
+            }
             Request::Close(document) => {
                 documents.remove(&document);
             }
@@ -290,6 +309,23 @@ fn links(page: &PdfPage<'_>) -> Vec<Link> {
             Some(Link { rect: area, target })
         })
         .collect()
+}
+
+fn text(page: &PdfPage<'_>) -> Result<Vec<TextChar>> {
+    let text = page.text()?;
+    let chars = text.chars();
+    Ok(chars
+        .iter()
+        .filter_map(|char| {
+            let ch = char.unicode_char()?;
+            let generated = char.is_generated().unwrap_or(false);
+            let rect = (!generated)
+                .then(|| char.loose_bounds().ok().map(rect))
+                .flatten()
+                .filter(|area| area.right > area.left && area.top > area.bottom);
+            Some(TextChar { ch, rect })
+        })
+        .collect())
 }
 
 fn outline(document: &PdfDocument<'_>) -> Vec<OutlineItem> {
