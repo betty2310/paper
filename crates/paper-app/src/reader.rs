@@ -6,9 +6,16 @@
 //! the list asks for it (on screen or just next to it): PDFium renders it on
 //! its worker thread, and the page shows white until the bitmap arrives.
 //! Pages that leave the screen give their bitmaps back to the GPU.
+//!
+//! The user selects text on one page with the mouse and highlights it from
+//! the floating bar or with ⇧⌘H. The selection and the highlights paint
+//! between the white page and its bitmap, which is transparent where the
+//! page has no ink, so the text stays black on top of them.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -18,9 +25,19 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_pdf::{DocumentId, OutlineItem, PageSize, Pdf};
+use paper_engine::{Annotation, AnnotationKind, AnnotationPatch, Engine, NewAnnotation};
+use paper_pdf::{DocumentId, OutlineItem, PageSize, Pdf, Rect, TextChar, text};
 
+use crate::markup::{self, BarTarget, LastColor};
 use crate::theme::metrics;
+use crate::{CopySelection, HighlightSelection};
+
+/// Characters of page text kept before and after a highlight, so the
+/// library can find it again if the PDF is ever replaced.
+const CONTEXT: usize = 32;
+/// A click this close above or below a highlight's line still hits it, in
+/// points.
+const HIT_SLOP: f32 = 2.;
 
 /// At most this many pages render at once. The list asks again after each
 /// one arrives, so the pages on screen always come first.
@@ -55,8 +72,24 @@ struct PageImage {
     image: Arc<RenderImage>,
 }
 
+/// Selected text on one page, between two caret positions in the page's
+/// characters. The anchor stays where the drag began.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Selection {
+    page: usize,
+    anchor: usize,
+    focus: usize,
+}
+
+impl Selection {
+    fn range(&self) -> Range<usize> {
+        self.anchor.min(self.focus)..self.anchor.max(self.focus)
+    }
+}
+
 pub struct Reader {
     pdf: Option<Pdf>,
+    engine: Arc<Engine>,
     pub item_id: String,
     pub attachment_id: String,
     pub title: SharedString,
@@ -68,6 +101,21 @@ pub struct Reader {
     pages: HashMap<usize, PageImage>,
     rendering: HashSet<usize>,
     visible: Range<usize>,
+    /// The characters of each page drawn so far, for selection.
+    texts: HashMap<usize, Arc<Vec<TextChar>>>,
+    reading_text: HashSet<usize>,
+    /// This PDF's highlights in the library, oldest first.
+    annotations: Vec<Annotation>,
+    selection: Option<Selection>,
+    /// The page the left button went down on, until it comes up.
+    pressed: Option<usize>,
+    /// Focused when the user clicks a page, so ⌘C and ⇧⌘H reach the reader.
+    focus: FocusHandle,
+    /// The highlight the user clicked; the bar recolors or removes it.
+    active: Option<String>,
+    /// Where each page was in the window in the last frame, to turn mouse
+    /// positions into page points.
+    page_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     /// When the first page bitmap arrived, for `--bench`.
     pub first_page_at: Option<std::time::Instant>,
     _open: Task<()>,
@@ -76,8 +124,10 @@ pub struct Reader {
 impl Reader {
     /// Opens `path` on the PDFium worker. `pdf` is `None` when the app found
     /// no PDFium library; the tab then says so.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         pdf: Option<Pdf>,
+        engine: Arc<Engine>,
         item_id: String,
         attachment_id: String,
         title: SharedString,
@@ -92,17 +142,28 @@ impl Reader {
             this.update(cx, |reader, cx| reader.release_far_pages(range, window, cx))
                 .ok();
         });
+        let (library, attachment) = (engine.clone(), attachment_id.clone());
         let open = match pdf.clone() {
             Some(pdf) => cx.spawn(async move |this, cx| {
-                let opened = cx
+                let (opened, annotations) = cx
                     .background_executor()
                     .spawn(async move {
-                        let (document, sizes) = pdf.open(std::path::Path::new(&path))?;
-                        let outline = pdf.outline(document).unwrap_or_default();
-                        Ok::<_, paper_pdf::PdfError>((document, sizes, outline))
+                        let annotations =
+                            library.annotations(&attachment).unwrap_or_else(|error| {
+                                eprintln!("paper-app: cannot read the highlights: {error}");
+                                Vec::new()
+                            });
+                        let opened =
+                            pdf.open(std::path::Path::new(&path))
+                                .map(|(document, sizes)| {
+                                    let outline = pdf.outline(document).unwrap_or_default();
+                                    (document, sizes, outline)
+                                });
+                        (opened, annotations)
                     })
                     .await;
                 this.update(cx, |reader, cx| {
+                    reader.annotations = annotations;
                     reader.state = match opened {
                         Ok((document, sizes, outline)) => {
                             reader.list.reset(sizes.len());
@@ -136,6 +197,7 @@ impl Reader {
                 State::Failed("PDFium is missing. Set PAPER_PDFIUM_DIR to its folder.".into())
             },
             pdf,
+            engine,
             item_id,
             attachment_id,
             title,
@@ -145,6 +207,14 @@ impl Reader {
             pages: HashMap::new(),
             rendering: HashSet::new(),
             visible: 0..0,
+            texts: HashMap::new(),
+            reading_text: HashSet::new(),
+            annotations: Vec::new(),
+            selection: None,
+            pressed: None,
+            focus: cx.focus_handle(),
+            active: None,
+            page_bounds: Rc::default(),
             first_page_at: None,
             _open: open,
         }
@@ -280,6 +350,315 @@ impl Reader {
         .detach();
     }
 
+    fn read_text(&mut self, page: usize, cx: &mut Context<Self>) {
+        let (Some(pdf), State::Open { document, .. }) = (self.pdf.clone(), &self.state) else {
+            return;
+        };
+        let document = *document;
+        self.reading_text.insert(page);
+        cx.spawn(async move |this, cx| {
+            let chars = cx
+                .background_executor()
+                .spawn(async move { pdf.text(document, page) })
+                .await;
+            this.update(cx, |reader, cx| {
+                reader.reading_text.remove(&page);
+                match chars {
+                    Ok(chars) => {
+                        reader.texts.insert(page, Arc::new(chars));
+                    }
+                    Err(error) => eprintln!("paper-app: text of page {page}: {error}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A window position as a point in the page's PDF user space, through
+    /// where the page was drawn in the last frame.
+    fn page_point(&self, page: usize, position: Point<Pixels>) -> Option<(f32, f32)> {
+        let State::Open { sizes, .. } = &self.state else {
+            return None;
+        };
+        let size = *sizes.get(page)?;
+        let bounds = *self.page_bounds.borrow().get(&page)?;
+        let local = position - bounds.origin;
+        Some((
+            f32::from(local.x) / f32::from(bounds.size.width) * size.width,
+            size.height - f32::from(local.y) / f32::from(bounds.size.height) * size.height,
+        ))
+    }
+
+    /// One click puts the caret down for a drag, two select a word, three a
+    /// line.
+    fn mouse_down(
+        &mut self,
+        page: usize,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        window.focus(&self.focus, cx);
+        self.active = None;
+        self.selection = None;
+        self.pressed = None;
+        let (Some((x, y)), Some(chars)) =
+            (self.page_point(page, event.position), self.texts.get(&page))
+        else {
+            cx.notify();
+            return;
+        };
+        let range = match event.click_count {
+            1 => {
+                self.pressed = Some(page);
+                text::caret_at(chars, x, y).map(|caret| caret..caret)
+            }
+            2 => text::char_at(chars, x, y).map(|at| text::word_at(chars, at)),
+            _ => text::char_at(chars, x, y).map(|at| text::line_at(chars, at)),
+        };
+        self.selection = range.map(|range| Selection {
+            page,
+            anchor: range.start,
+            focus: range.end,
+        });
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pressed.is_none() {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The button came up where the reader did not see it.
+            self.pressed = None;
+            cx.notify();
+            return;
+        }
+        let Some(selection) = self.selection else {
+            return;
+        };
+        let focus = self
+            .page_point(selection.page, event.position)
+            .zip(self.texts.get(&selection.page))
+            .and_then(|((x, y), chars)| text::caret_at(chars, x, y));
+        if let Some(focus) = focus
+            && focus != selection.focus
+        {
+            self.selection = Some(Selection { focus, ..selection });
+            cx.notify();
+        }
+    }
+
+    /// Ends a drag. A click without a drag selects nothing, and on a
+    /// highlight it shows the bar for that highlight.
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.pressed.take() else {
+            return;
+        };
+        if self
+            .selection
+            .is_none_or(|selection| selection.range().is_empty())
+        {
+            self.selection = None;
+            self.active = self
+                .page_point(page, event.position)
+                .and_then(|(x, y)| self.highlight_at(page, x, y));
+        }
+        cx.notify();
+    }
+
+    /// A click on the gray around the pages clears the selection.
+    fn clear_marks(&mut self, cx: &mut Context<Self>) {
+        if self.selection.is_some() || self.active.is_some() {
+            self.selection = None;
+            self.active = None;
+            cx.notify();
+        }
+    }
+
+    /// The newest highlight under a page point.
+    fn highlight_at(&self, page: usize, x: f32, y: f32) -> Option<String> {
+        self.annotations
+            .iter()
+            .rev()
+            .filter(|annotation| {
+                annotation.kind == AnnotationKind::Highlight
+                    && annotation.page_index as usize == page
+            })
+            .find(|annotation| {
+                annotation.quads.iter().any(|quad| {
+                    let line = markup::quad_rect(quad);
+                    (line.left..=line.right).contains(&x)
+                        && (line.bottom - HIT_SLOP..=line.top + HIT_SLOP).contains(&y)
+                })
+            })
+            .map(|annotation| annotation.id.clone())
+    }
+
+    /// The selected characters, when the selection is not empty.
+    fn selected(&self) -> Option<(usize, Arc<Vec<TextChar>>, Range<usize>)> {
+        let selection = self.selection?;
+        let chars = self.texts.get(&selection.page)?.clone();
+        let range = selection.range();
+        (!range.is_empty()).then_some((selection.page, chars, range))
+    }
+
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, chars, range)) = self.selected() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text::text_in(&chars, range)));
+        }
+    }
+
+    /// A color dot in the bar: it highlights the selection, or recolors the
+    /// clicked highlight.
+    pub fn pick(&mut self, swatch: usize, cx: &mut Context<Self>) {
+        cx.set_global(LastColor(swatch));
+        let Some(id) = self.active.clone() else {
+            self.highlight(swatch, cx);
+            return;
+        };
+        let patch = AnnotationPatch {
+            color: Some(markup::SWATCHES[swatch].hex.to_string()),
+            comment: None,
+        };
+        match self.engine.update_annotation(&id, &patch) {
+            Ok(updated) => {
+                if let Some(old) = self.annotations.iter_mut().find(|old| old.id == id) {
+                    *old = updated;
+                }
+            }
+            Err(error) => eprintln!("paper-app: cannot change the highlight: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Highlight Selection (⇧⌘H): the last color picked.
+    pub fn highlight_selection(&mut self, cx: &mut Context<Self>) {
+        self.highlight(markup::last_color(cx), cx);
+    }
+
+    /// Saves the selection as a highlight in the library, as the Swift app
+    /// does: one quad per line and the page text around it.
+    fn highlight(&mut self, swatch: usize, cx: &mut Context<Self>) {
+        let Some((page, chars, range)) = self.selected() else {
+            return;
+        };
+        let lines = text::line_rects(&chars, range.clone());
+        let selected = text::text_in(&chars, range.clone());
+        if lines.is_empty() || selected.trim().is_empty() {
+            return;
+        }
+        let words: Vec<&str> = selected
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let new = NewAnnotation {
+            attachment_id: self.attachment_id.clone(),
+            kind: AnnotationKind::Highlight,
+            page_index: page as i32,
+            quads: lines.into_iter().map(markup::quad).collect(),
+            rect: None,
+            color: markup::SWATCHES[swatch].hex.to_string(),
+            selected_text: Some(words.join(" ")),
+            comment: None,
+            text_before: Some(text::text_in(
+                &chars,
+                range.start.saturating_sub(CONTEXT)..range.start,
+            )),
+            text_after: Some(text::text_in(&chars, range.end..range.end + CONTEXT)),
+        };
+        match self.engine.create_annotation(&new) {
+            Ok(annotation) => {
+                self.annotations.push(annotation);
+                self.selection = None;
+            }
+            Err(error) => eprintln!("paper-app: cannot save the highlight: {error}"),
+        }
+        cx.notify();
+    }
+
+    pub fn remove_highlight(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.active.take() else {
+            return;
+        };
+        match self.engine.delete_annotation(&id) {
+            Ok(()) => self.annotations.retain(|annotation| annotation.id != id),
+            Err(error) => eprintln!("paper-app: cannot remove the highlight: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// The highlights and the selection on a page, as boxes in the page's
+    /// logical pixels, and the box and target of the bar when it belongs to
+    /// this page.
+    fn page_marks(
+        &self,
+        page: usize,
+        size: PageSize,
+        page_box: (f32, f32),
+        cx: &App,
+    ) -> (Vec<Div>, Option<(Bounds<Pixels>, BarTarget)>) {
+        let to_box = |line: Rect| {
+            let (x, y) = (page_box.0 / size.width, page_box.1 / size.height);
+            Bounds::new(
+                point(px(line.left * x), px((size.height - line.top) * y)),
+                gpui_kit::size(
+                    px((line.right - line.left) * x),
+                    px((line.top - line.bottom) * y),
+                ),
+            )
+        };
+        let mark = |bounds: Bounds<Pixels>, color: Hsla| {
+            div()
+                .absolute()
+                .left(bounds.origin.x)
+                .top(bounds.origin.y)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .bg(color)
+        };
+        let mut marks = Vec::new();
+        let mut bar = None;
+        for annotation in &self.annotations {
+            if annotation.kind != AnnotationKind::Highlight
+                || annotation.page_index as usize != page
+            {
+                continue;
+            }
+            let lines: Vec<Bounds<Pixels>> = annotation
+                .quads
+                .iter()
+                .map(|quad| to_box(markup::quad_rect(quad)))
+                .collect();
+            let color = markup::color(&annotation.color);
+            marks.extend(lines.iter().map(|line| mark(*line, color)));
+            if self.active.as_deref() == Some(annotation.id.as_str()) {
+                let target = BarTarget::Highlight {
+                    color: annotation.color.clone(),
+                };
+                bar = union(&lines).map(|bounds| (bounds, target));
+            }
+        }
+        if let Some((selected_page, chars, range)) = self.selected()
+            && selected_page == page
+        {
+            let lines: Vec<Bounds<Pixels>> = text::line_rects(&chars, range)
+                .into_iter()
+                .map(to_box)
+                .collect();
+            let color = cx.theme().selection;
+            marks.extend(lines.iter().map(|line| mark(*line, color)));
+            if self.pressed.is_none() {
+                bar = union(&lines).map(|bounds| (bounds, BarTarget::Selection));
+            }
+        }
+        (marks, bar)
+    }
+
     fn render_page(
         &mut self,
         index: usize,
@@ -300,7 +679,17 @@ impl Reader {
         {
             self.request(index, wanted, cx);
         }
+        // After the bitmap, so text never waits in front of a page on the
+        // one PDFium worker.
+        if current.is_some()
+            && !self.texts.contains_key(&index)
+            && !self.reading_text.contains(&index)
+        {
+            self.read_text(index, cx);
+        }
         let picture = self.pages.get(&index).map(|page| page.image.clone());
+        let (marks, bar) = self.page_marks(index, size, (box_width, box_height), cx);
+        let page_bounds = self.page_bounds.clone();
         // Centered on a whole device pixel, so the bitmap is not resampled.
         let left = (((self.content_width() - box_width) / 2. * device).floor() / device)
             .max(f32::from(metrics::PAGE_MARGIN));
@@ -314,12 +703,50 @@ impl Reader {
                     .id(("page", index))
                     .role(Role::Image)
                     .aria_label(format!("Page {}", index + 1))
+                    .relative()
                     .w(px(box_width))
                     .h(px(box_height))
                     .bg(white())
                     .shadow_sm()
+                    .cursor(CursorStyle::IBeam)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |reader, event, window, cx| {
+                            reader.mouse_down(index, event, window, cx)
+                        }),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                page_bounds.borrow_mut().insert(index, bounds);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    // Under the bitmap, so the ink stays on top.
+                    .children(marks)
                     .when_some(picture, |page, picture| {
                         page.child(img(picture).size_full().object_fit(ObjectFit::Fill))
+                    })
+                    .when_some(bar, |page, (target, kind)| {
+                        // Drawn after every page, so the next page does not
+                        // cover it. Above the text, or below it at the top
+                        // of the window.
+                        page.child(
+                            div().absolute().top_0().left_0().child(
+                                deferred(
+                                    anchored()
+                                        .position_mode(AnchoredPositionMode::Local)
+                                        .attach(target, Anchor::TopCenter)
+                                        .anchor(Anchor::BottomCenter)
+                                        .offset(point(px(0.), -markup::metrics::BAR_OFFSET))
+                                        .child(markup::bar(&kind, cx)),
+                                )
+                                .with_priority(1),
+                            ),
+                        )
                     })
                     .test_support(),
             )
@@ -424,9 +851,21 @@ impl Render for Reader {
             State::Open { .. } => div()
                 .size_full()
                 .relative()
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy(cx)))
+                .on_action(
+                    cx.listener(|this, _: &HighlightSelection, _, cx| this.highlight_selection(cx)),
+                )
                 .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                     this.zoom_by(1. + event.delta, cx);
                 }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.clear_marks(cx)),
+                )
+                .on_mouse_move(cx.listener(Self::mouse_move))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
                 .child(
                     // A page zoomed wider than the reader scrolls sideways.
                     div().id("pages").size_full().overflow_x_scroll().child(
@@ -473,6 +912,11 @@ fn bitmap_size(box_width: f32, box_height: f32, device: f32) -> (u32, u32) {
         (width * shrink).round().max(1.) as u32,
         (height * shrink).round().max(1.) as u32,
     )
+}
+
+/// The box around a selection's or a highlight's lines.
+fn union(lines: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
+    lines.iter().copied().reduce(|all, line| all.union(&line))
 }
 
 /// GPUI keeps images as BGRA in an RGBA buffer, which is PDFium's order.

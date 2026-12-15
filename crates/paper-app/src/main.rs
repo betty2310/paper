@@ -14,6 +14,7 @@ mod bench;
 mod cards;
 mod events;
 mod inspector;
+mod markup;
 mod previews;
 mod reader;
 mod theme;
@@ -39,7 +40,9 @@ actions!(
         PreviousTab,
         ZoomIn,
         ZoomOut,
-        FitWidth
+        FitWidth,
+        CopySelection,
+        HighlightSelection
     ]
 );
 
@@ -181,6 +184,8 @@ fn init_menus(cx: &mut App) {
         KeyBinding::new("cmd-+", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", FitWidth, None),
+        KeyBinding::new("cmd-c", CopySelection, None),
+        KeyBinding::new("cmd-shift-h", HighlightSelection, None),
     ]);
     cx.set_menus([
         Menu::new("Paper").items([MenuItem::action("Quit Paper", Quit)]),
@@ -189,7 +194,13 @@ fn init_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
         ]),
-        Menu::new("Edit").items([MenuItem::action("Find", Find)]),
+        Menu::new("Edit").items([
+            MenuItem::action("Copy", CopySelection),
+            MenuItem::separator(),
+            MenuItem::action("Highlight Selection", HighlightSelection),
+            MenuItem::separator(),
+            MenuItem::action("Find", Find),
+        ]),
         Menu::new("View").items([
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),

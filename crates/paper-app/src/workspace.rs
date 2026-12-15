@@ -220,9 +220,10 @@ impl Workspace {
         let start = file
             .last_page
             .map(|page| (page.max(0) as usize, file.last_zoom.unwrap_or(0.) as f32));
-        let pdf = self.pdf.clone();
+        let (pdf, engine) = (self.pdf.clone(), self.engine.clone());
         let (item_id, title) = (item.id.clone(), SharedString::from(item.title.clone()));
-        let reader = cx.new(|cx| Reader::new(pdf, item_id, file.id, title, file.path, start, cx));
+        let reader =
+            cx.new(|cx| Reader::new(pdf, engine, item_id, file.id, title, file.path, start, cx));
         // The sidebar shows the outline, which arrives after the PDF opens.
         cx.observe(&reader, |_, _, cx| cx.notify()).detach();
         self.readers.push(reader);
