@@ -7,8 +7,10 @@
 #   2. Launches the package (on Linux in a clean Ubuntu container), waits,
 #      takes a screenshot, and checks that PDFium drew the card previews.
 #   3. Runs a debug build with gpui-kit's driver: opens the reader, selects
-#      text, makes a highlight, quits, opens it again, and checks the
-#      highlight is stored and the PDF file is unchanged.
+#      text, makes a highlight, scrolls, quits, opens it again, and checks
+#      that the highlight and the page are stored and the PDF is unchanged.
+#      The driver has no screenshots on Linux or Windows, so the screen is
+#      taken while the script holds.
 name: GPUI smoke
 
 on:
@@ -34,12 +36,11 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install GPUI build packages, Xvfb, and software Vulkan
+      - name: Install GPUI build packages
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libx11-xcb-dev libxcb-xkb-dev libvulkan-dev libfontconfig-dev pkg-config clang \
-            xvfb mesa-vulkan-drivers imagemagick
+            libx11-xcb-dev libxcb-xkb-dev libvulkan-dev libfontconfig-dev pkg-config clang
       - uses: Swatinem/rust-cache@v2
       - name: Seed a library
         run: |
@@ -47,7 +48,7 @@ jobs:
           for id in $PDFS; do curl -fsSL --retry 5 -o "pdfs/$id.pdf" "https://arxiv.org/pdf/$id"; done
           PAPER_SETTINGS_DIR="$RUNNER_TEMP/seed" cargo run --release -p paper-engine --example seed -- "$PWD/seeded" 40 pdfs/*.pdf
           cp -R seeded work/lib
-          cp -R seeded driver-lib
+          cp -R seeded work/driver-lib
           sha=$(sha256sum seeded/files/*/Deep*.pdf | cut -d' ' -f1)
           echo "PDF_SHA=$sha" >> "$GITHUB_ENV"
       - name: Download the package
@@ -63,28 +64,14 @@ jobs:
           done
       - name: Run the package on a clean Ubuntu 24.04
         run: |
-          cp packaging/smoke/linux-clean.sh packaging/smoke/check.py work/
-          docker run --rm -e PDF_SHA -v "$PWD/work:/work" ubuntu:24.04 bash /work/linux-clean.sh
-          sudo chown -R "$USER" work
-      - name: Drive the reader (debug build with the driver)
+          cp packaging/smoke/linux-clean.sh packaging/smoke/check.py packaging/smoke/*.driver work/
+          docker run --rm -e PDF_SHA -v "$PWD/work:/work" ubuntu:24.04 bash /work/linux-clean.sh release
+      - name: Drive the reader (debug build with the driver, same clean Ubuntu)
         run: |
           cargo build -p paper-app --features driver
-          out="$PWD/work/out/driver"
-          mkdir -p "$out"
-          Xvfb :99 -screen 0 1600x1000x24 &
-          sleep 2
-          export DISPLAY=:99 GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=1280x800
-          export PAPER_SETTINGS_DIR="$RUNNER_TEMP/driver-settings" PAPER_PDFIUM_DIR="$PWD/pdfium"
-          packaging/fetch-pdfium.sh linux pdfium
-          for script in reader reopen; do
-            sed -e "s|@OUT@|$out|" -e "s|@HOLD@|20000|" "packaging/smoke/$script.driver" \
-              | target/debug/paper-app driver-lib > "$out/$script.log" 2>&1 &
-            sleep 15
-            import -window root "$out/$script-desktop.png"
-            wait $!
-            cat "$out/$script.log"
-          done
-          python3 packaging/smoke/check.py driver-lib "$PAPER_SETTINGS_DIR" "$PDF_SHA" highlights
+          cp target/debug/paper-app work/
+          packaging/fetch-pdfium.sh linux work/pdfium
+          docker run --rm -e PDF_SHA -v "$PWD/work:/work" ubuntu:24.04 bash /work/linux-clean.sh driver
       - uses: actions/upload-artifact@v4
         if: always()
         with:
