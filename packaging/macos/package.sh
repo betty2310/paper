@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Packs the release builds for Apple Silicon and Intel into one universal
-# Paper.app, with PDFium in its Frameworks folder and the MCP server next to
-# the app's executable. Writes to OUT_DIR:
-#   paper-VERSION-macos-universal.dmg   for people to download
-#   Paper-VERSION.zip                   the Sparkle update, at the URL the
-#                                       Swift releases used
-#   appcast.xml                         only with SPARKLE_PRIVATE_KEY
+# Packs the Apple Silicon release build into Paper.app, with PDFium in its
+# Frameworks folder and the MCP server next to the app's executable. Paper
+# does not support Intel Macs. Writes to OUT_DIR:
+#   paper-VERSION-macos-arm64.dmg   for people to download
+#   Paper-VERSION.zip               the Sparkle update, at the URL the
+#                                   Swift releases used
+#   appcast.xml                     only with SPARKLE_PRIVATE_KEY
 #
 #   packaging/macos/package.sh VERSION OUT_DIR
-# Build both targets first:
+# Build first:
 #   MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release -p paper-app -p paper-mcp \
-#     --target aarch64-apple-darwin --target x86_64-apple-darwin
+#     --target aarch64-apple-darwin
 #
 # Environment:
 #   MACOS_SIGN_IDENTITY  codesign identity, such as the SHA-1 of the
@@ -33,11 +33,8 @@ stage="$(mktemp -d)"
 app="$stage/Paper.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 
-for binary in paper-app:Paper paper-mcp:paper-mcp; do
-  lipo -create -output "$app/Contents/MacOS/${binary#*:}" \
-    "$target/aarch64-apple-darwin/release/${binary%:*}" \
-    "$target/x86_64-apple-darwin/release/${binary%:*}"
-done
+cp "$target/aarch64-apple-darwin/release/paper-app" "$app/Contents/MacOS/Paper"
+cp "$target/aarch64-apple-darwin/release/paper-mcp" "$app/Contents/MacOS/paper-mcp"
 # The app looks for PDFium in ../Frameworks from its executable.
 "$root/packaging/fetch-pdfium.sh" macos "$stage/pdfium"
 cp "$stage/pdfium/libpdfium.dylib" "$app/Contents/Frameworks/"
@@ -91,6 +88,9 @@ if [[ -n "${SPARKLE_PRIVATE_KEY:-}" ]]; then
       <sparkle:version>$version</sparkle:version>
       <sparkle:shortVersionString>$version</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>$minimum</sparkle:minimumSystemVersion>
+      <!-- The app runs only on Apple Silicon. The Swift app's Sparkle
+           (2.10) skips this update on an Intel Mac. -->
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
       <enclosure url="$url" type="application/octet-stream" $signature />
     </item>
   </channel>
@@ -102,7 +102,7 @@ fi
 # The window that opens from the disk image shows the app next to a link to
 # Applications, so the user drags one onto the other.
 ln -s /Applications "$stage/Applications"
-dmg="$out/paper-$version-macos-universal.dmg"
+dmg="$out/paper-$version-macos-arm64.dmg"
 # On GitHub's macOS runners, a scan of the new files can keep them busy for
 # a short time, and hdiutil then fails with "Resource busy". Try again.
 for attempt in 1 2 3 4 5; do

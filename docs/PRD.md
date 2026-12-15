@@ -82,7 +82,7 @@ From the item list or the viewer, the user can copy a BibTeX entry or a formatte
 | Annotations | Highlight, underline, strikethrough, sticky note, rectangle. Colors, comment text, created and modified times. Export to PDF copy. |
 | Notes | One Markdown note per item, autosaved. |
 | Citation | Copy BibTeX, copy APA (rich and plain text), copy citation keys, export a selection or a collection to .bib. Stable, unique, editable citation keys. |
-| Platforms | macOS on Apple silicon and Intel, Windows, and Linux, from one app. Release 0.13.0 needs macOS 11 or later, Windows x86_64, or Linux x86_64 with glibc 2.35 or later. The macOS app is signed with a self-signed certificate and is not notarized or sandboxed yet. The app has no update checker yet. The engine builds and passes its tests on all three. |
+| Platforms | macOS on Apple silicon, Windows, and Linux, from one app. Intel Macs are not supported after release 0.14.0. The app needs macOS 11 or later, Windows x86_64, or Linux x86_64 with glibc 2.35 or later. The macOS app is signed with a self-signed certificate and is not notarized or sandboxed yet. The app has no update checker yet. The engine builds and passes its tests on all three. |
 | Offline | Everything except adding by DOI works offline. Adding a DOI offline queues the lookup. |
 
 ## Performance targets

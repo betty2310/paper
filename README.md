@@ -1,6 +1,6 @@
 # Paper
 
-A native, local first desktop app for managing scientific papers, for macOS, Windows, and Linux. A Rust engine (`crates/paper-engine`) stores the library, and a GPUI app (`crates/paper-app`) draws the UI on the GPU. Enter a DOI, get the metadata and the open access PDF, organize papers into collections, read and highlight PDFs in the built in reader, write notes, and copy citations.
+A native, local first desktop app for managing scientific papers, for macOS on Apple Silicon, Windows, and Linux. A Rust engine (`crates/paper-engine`) stores the library, and a GPUI app (`crates/paper-app`) draws the UI on the GPU. Enter a DOI, get the metadata and the open access PDF, organize papers into collections, read and highlight PDFs in the built in reader, write notes, and copy citations.
 
 Version 0.13.0 is the first release of the Rust app. It replaces the Swift app of 0.12.0 and older, and keeps its library, settings, and bundle ID.
 
@@ -107,12 +107,12 @@ If the agent says it cannot open the library, open it in Paper once: the server 
 
 Paper ships as the Rust GPUI app (`crates/paper-app`) from version 0.13.0. Set the version in the root `Cargo.toml`, then push a matching tag such as `v0.13.0`. [`.github/workflows/release.yml`](.github/workflows/release.yml) calls [`gpui-app.yml`](.github/workflows/gpui-app.yml) in release mode, which builds and tests the app on macOS, Windows, and Linux. On macOS, [`packaging/macos/package.sh`](packaging/macos/package.sh) signs `Paper.app` with the release certificate and writes the Sparkle zip and `appcast.xml`. The release has these files:
 
-- `paper-<version>-macos-universal.dmg`, for people to download.
+- `paper-<version>-macos-arm64.dmg`, for people to download. Paper 0.14.0 was the last release for Intel Macs; later releases run only on Apple Silicon.
 - `Paper-<version>.zip` and `appcast.xml`, for Sparkle.
 - `paper-<version>-windows-x86_64.zip`.
 - `paper-<version>-linux-x86_64.tar.gz`.
 
-The Swift app (0.12.0 and older) checks `releases/latest/download/appcast.xml` once a day, and Paper › Check for Updates… checks at once. Sparkle installs the new app over the Swift app only when the zip's EdDSA signature matches the public key in the running app, and when the new app still has that key. So `package.sh` writes `SUPublicEDKey` into the Rust app. The Rust app has the Swift app's bundle ID, so it keeps its library, settings, and privacy grants. It has no update checker yet, so later versions are downloaded by hand.
+The Swift app (0.12.0 and older) checks `releases/latest/download/appcast.xml` once a day, and Paper › Check for Updates… checks at once. Sparkle installs the new app over the Swift app only when the zip's EdDSA signature matches the public key in the running app, and when the new app still has that key. So `package.sh` writes `SUPublicEDKey` into the Rust app. The appcast item requires Apple Silicon (`sparkle:hardwareRequirements`), so on an Intel Mac the Swift app does not offer the update. The Rust app has the Swift app's bundle ID, so it keeps its library, settings, and privacy grants. It has no update checker yet, so later versions are downloaded by hand.
 
 The Rust app sends no crash reports.
 

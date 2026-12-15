@@ -1,6 +1,6 @@
 # Builds and tests the GPUI app (crates/paper-app) on macOS, Windows, and
 # Linux, and keeps a package for each system as an artifact of the run:
-#   macOS    paper-<version>-macos-universal.dmg   Paper.app, Apple Silicon and Intel
+#   macOS    paper-<version>-macos-arm64.dmg       Paper.app, Apple Silicon only
 #            Paper-<version>.zip                   the same app, for Sparkle
 #   Windows  paper-<version>-windows-x86_64.zip    paper.exe and pdfium.dll
 #   Linux    paper-<version>-linux-x86_64.tar.gz   bin/, lib/paper/, share/
@@ -132,10 +132,11 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      # Apple Silicon only: Paper does not support Intel Macs.
+      - run: rustup target add aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       # The MCP server for AI assistants ships inside Paper.app, as before.
-      - run: cargo build --release --locked -p paper-app -p paper-mcp --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - run: cargo build --release --locked -p paper-app -p paper-mcp --target aarch64-apple-darwin
       - name: Import the release signing certificate
         if: inputs.release
         env:

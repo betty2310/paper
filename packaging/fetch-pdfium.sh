@@ -11,8 +11,8 @@ platform="$1"
 out="$2"
 version="8179"
 case "$platform" in
-  macos) archive=pdfium-mac-univ.tgz library=lib/libpdfium.dylib
-    sha256=7512d05e5efdb977f00148b9325ebd788ec936a84751cb945c7135c6a2525383 ;;
+  macos) archive=pdfium-mac-arm64.tgz library=lib/libpdfium.dylib
+    sha256=44b7c6f55dd33454d0909728bd0adf6c86a8e141b36f07a6b6f50e228e1dfb46 ;;
   linux) archive=pdfium-linux-x64.tgz library=lib/libpdfium.so
     sha256=b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b ;;
   windows) archive=pdfium-win-x64.tgz library=bin/pdfium.dll

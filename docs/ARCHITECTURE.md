@@ -23,7 +23,7 @@ paper/
 │   └── paper-mcp/             MCP server over stdio that lets AI assistants read the library
 ├── packaging/
 │   ├── fetch-pdfium.sh        downloads and checks the PDFium build that the app ships
-│   ├── macos/                 package.sh and Info.plist: the universal Paper.app, the dmg, and the Sparkle zip
+│   ├── macos/                 package.sh and Info.plist: the Apple Silicon Paper.app, the dmg, and the Sparkle zip
 │   ├── windows/               paper.rc: the icon in the exe
 │   ├── linux/                 paper.desktop
 │   ├── icons/                 the app icon for each system
