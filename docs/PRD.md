@@ -4,7 +4,7 @@ Status: draft for discussion, 2026-10-27. The app is called Paper, bundle identi
 
 ## Summary
 
-Paper is a native desktop application for managing scientific papers. The user enters a DOI, and the app fetches the metadata, tries to download the open access PDF, and stores both in a local library. The user organizes papers into collections, reads the PDFs in a built-in viewer, highlights text, adds sticky notes, writes notes about each paper, and copies citations. Everything is stored on the user's machine. The logic is a Rust engine, and each platform gets a native app on top of it. Version 1.0 is the macOS app, built with AppKit, SwiftUI, and PDFKit. Windows and Linux apps follow after 1.0 on the same engine.
+Paper is a native desktop application for managing scientific papers. The user enters a DOI, and the app fetches the metadata, tries to download the open access PDF, and stores both in a local library. The user organizes papers into collections, reads the PDFs in a built-in viewer, highlights text, adds sticky notes, writes notes about each paper, and copies citations. Everything is stored on the user's machine. The logic is a Rust engine, and one Rust app built with GPUI runs on top of it on macOS, Windows, and Linux, with PDFium for the reader. Up to release 0.12.0 the app was a Swift macOS app on AppKit, SwiftUI, and PDFKit, and release 0.13.0 replaced it (see the decisions of 2026-12-15 below).
 
 ## Problem
 
@@ -82,7 +82,7 @@ From the item list or the viewer, the user can copy a BibTeX entry or a formatte
 | Annotations | Highlight, underline, strikethrough, sticky note, rectangle. Colors, comment text, created and modified times. Export to PDF copy. |
 | Notes | One Markdown note per item, autosaved. |
 | Citation | Copy BibTeX, copy APA (rich and plain text), copy citation keys, export a selection or a collection to .bib. Stable, unique, editable citation keys. |
-| Platforms | Version 1.0: macOS 13 and later on Apple silicon and Intel, signed, notarized, sandboxed, with Sparkle updates. After 1.0: Windows 10 and later, Linux. The engine builds and passes its tests on all three from the start. |
+| Platforms | macOS on Apple silicon and Intel, Windows, and Linux, from one app. Release 0.13.0 needs macOS 11 or later, Windows x86_64, or Linux x86_64 with glibc 2.35 or later. The macOS app is signed with a self-signed certificate and is not notarized or sandboxed yet. The app has no update checker yet. The engine builds and passes its tests on all three. |
 | Offline | Everything except adding by DOI works offline. Adding a DOI offline queues the lookup. |
 
 ## Performance targets
@@ -113,8 +113,16 @@ The MVP is done when the author can move their own reading from Zotero to Paper 
 2. macOS first. Version 1.0 is the macOS app only, built with AppKit, SwiftUI for leaf content, and PDFKit for the reader. The goal is an app that is as good as a Mac app can be.
 3. Windows and Linux apps come after 1.0, reuse the engine unchanged, and use PDFium for rendering and text because Windows has no system text or annotation API.
 
+The Swift app built on these decisions shipped up to release 0.12.0.
+
+## Decisions made on 2026-12-15
+
+1. Shape: one Rust app, `paper-app`, built with GPUI through gpui-kit 1.0, replaces the Swift app and runs on macOS, Windows, and Linux. It calls the engine in process as a Rust crate, so UniFFI and `paper-ffi` are gone. The reasons are in `docs/TECH_STACK.md`.
+2. The reader uses PDFium on all three systems. Highlights stay in the library database, and the PDF file on disk is never written.
+3. Release 0.13.0 ships the app as a macOS dmg, a Windows zip, and a Linux tar.gz. It has no update checker and no crash reports. A Sparkle zip and appcast exist only so that installs of the Swift app 0.12.0 and older can update once to the Rust app.
+
 ## Open questions
 
-1. Dark Mode. `docs/UI.md` schedules the dark theme after 1.0, but Mac users expect a native app to follow the system appearance from day one. Decide before milestone 1 whether the dark tokens are part of 1.0.
-2. Distribution. Direct download with Sparkle is planned. If the Mac App Store is wanted too, the sandbox entitlements and the update path have to be settled before milestone 4.
-3. Minimum macOS version. 13 is the plan. Raising it to 14 would allow more SwiftUI and the newer `PDFView` behavior, at the cost of one year of Macs.
+1. Dark Mode. Release 0.13.0 follows the system's Light or Dark appearance, and on macOS also the system accent color. `docs/UI.md` still schedules the dark theme after 1.0, so the visual spec has no dark values yet.
+2. Distribution. The app is downloaded by hand from GitHub releases. An update checker, and a Developer ID signature with notarization on macOS, are still open. If the Mac App Store is wanted too, the sandbox entitlements and the update path have to be settled first.
+3. Performance. The targets above have not all been measured on the Rust app. The frame check at 120 Hz and the memory use on small libraries with real PDFs are still open, and `--bench` in a build with the `bench` feature measures both.

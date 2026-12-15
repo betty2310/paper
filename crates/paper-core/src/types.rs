@@ -1,7 +1,7 @@
-//! Plain data types shared by every crate and mirrored one to one by the FFI.
+//! Plain data types shared by every crate.
 //!
 //! Records hold only strings, numbers, booleans, `SystemTime`, options, and
-//! vectors of those, so UniFFI can pass them to Swift unchanged. Timestamps
+//! vectors of those, so the app and the MCP server use them as they are. Timestamps
 //! are `SystemTime` here and RFC 3339 text in the database (see `time`).
 
 use std::time::SystemTime;

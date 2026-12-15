@@ -1,7 +1,7 @@
 //! The right pane: everything about one paper. The kind, title, authors,
 //! venue, and links come first, then the actions, the abstract, the tags,
-//! the collections, and the details. As in the Swift app, each section opens
-//! with a hairline and a small uppercase label.
+//! the collections, and the details. Each section opens with a hairline and a
+//! small uppercase label.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -304,7 +304,7 @@ pub fn parse_hex(text: &str) -> Option<Hsla> {
 }
 
 /// A tag's name on its chip: the tag color, moved toward black in Light Mode
-/// and toward white in Dark Mode, so even yellow reads (as in the Swift app).
+/// and toward white in Dark Mode, so even yellow reads.
 fn chip_text(color: Hsla, dark: bool) -> Hsla {
     if dark {
         color.blend(white().opacity(0.35))

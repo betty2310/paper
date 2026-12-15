@@ -1,4 +1,4 @@
-//! The Settings window, as in the Swift app: General (what the metadata
+//! The Settings window: General (what the metadata
 //! services see, and the topic list) and Appearance (the two fonts). Every
 //! change saves at once, as macOS settings do. One Settings window at most;
 //! ⌘, brings it to the front.

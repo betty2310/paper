@@ -1,6 +1,8 @@
 # Roadmap
 
-Each milestone ends with something the author can run on their Mac. Risky parts are proven first with small spikes, so the order below is by risk, not by user value. Version 1.0 is the macOS app only. Windows and Linux apps start after 1.0 on the same engine.
+Each milestone ends with something the author can run on their Mac. Risky parts are proven first with small spikes, so the order below is by risk, not by user value.
+
+The roadmap of 2026-10-28 planned a Swift macOS app on AppKit, SwiftUI, and PDFKit as version 1.0, with Windows and Linux apps after 1.0. Milestones 0 to 4 below keep that plan as it was written, and the Swift app shipped up to release 0.12.0. Release 0.13.0 replaced the Swift app with `paper-app`, a Rust GPUI app with a PDFium reader that runs on macOS, Windows, and Linux (see `docs/TECH_STACK.md`). The section on release 0.13.0 below says what it ships and what remains.
 
 ## Milestone 0: spikes (about one week)
 
@@ -30,6 +32,20 @@ Copy BibTeX, copy APA, export .bib, citation keys, settings window (contact emai
 
 Import from `zotero.sqlite` and the `storage/` folder: items with DOIs, creators, collections, tags, notes, PDF attachments, and reader annotations (Zotero stores them in `itemAnnotations` with page index and position JSON, which maps onto our quads). Items without a DOI are imported with their fields as given. The import runs from the File menu, shows progress, and reports what was skipped.
 
+## Release 0.13.0: the Rust GPUI app
+
+Release 0.13.0 ships `paper-app` for macOS (a universal dmg), Windows (a zip), and Linux (a tar.gz), on the same engine and library as the Swift app. It has the library as paper cards in justified rows, the sidebar with smart lists, collections, and tags, the inspector, search, favorites, Copy BibTeX, PDF import by drop, and the Settings window. The reader has PDFium pages, the outline, zoom, text selection and copy, and highlights in five colors, and it remembers the last page and zoom. `paper-mcp` ships inside `Paper.app` as before. The app has no update checker and no crash reports. The dmg also comes with a Sparkle zip and `appcast.xml`, only so that installs of the Swift app can update once to the Rust app.
+
+Remaining work for the Rust app:
+
+- Distribution
+  - An update checker, because later versions are downloaded by hand.
+  - A Developer ID signature and notarization for the macOS app.
+- Performance checks
+  - The frame check at 120 Hz while the library and the reader scroll, with `--bench`.
+  - Memory use on small libraries with real PDFs, against the 400 MB target in `docs/PRD.md`.
+- Features from milestones 1 to 4 that the Rust app does not have yet, such as add by DOI, underline, strikeout, sticky notes, in-document search, links, the annotations panel, notes, export of a PDF with annotations, copy APA, and export .bib.
+
 ## After 1.0
 
-Windows app (WinUI 3, PDFium through `paper-pdf`) and Linux app (GTK 4, PDFium through `paper-pdf`), in the order the author needs them. Then more CSL styles and a style picker, full text search inside PDFs across the library, sync through a user chosen folder, browser extension, group libraries, and ink annotations for tablets.
+More CSL styles and a style picker, full text search inside PDFs across the library, sync through a user chosen folder, browser extension, group libraries, and ink annotations for tablets.

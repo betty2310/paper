@@ -540,8 +540,8 @@ impl Reader {
         self.highlight(markup::last_color(cx), cx);
     }
 
-    /// Saves the selection as a highlight in the library, as the Swift app
-    /// does: one quad per line and the page text around it.
+    /// Saves the selection as a highlight in the library: one quad per line
+    /// and the page text around it.
     fn highlight(&mut self, swatch: usize, cx: &mut Context<Self>) {
         let Some((page, chars, range)) = self.selected() else {
             return;

@@ -44,7 +44,7 @@ cp "$stage/pdfium/libpdfium.dylib" "$app/Contents/Frameworks/"
 cp -R "$stage/pdfium/licenses" "$app/Contents/Resources/licenses"
 rm -rf "$stage/pdfium"
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
-cp "$root/apps/macos/Paper/Resources/AppIcon.icns" "$app/Contents/Resources/"
+cp "$root/packaging/icons/AppIcon.icns" "$app/Contents/Resources/"
 plist="$app/Contents/Info.plist"
 sed "s/@VERSION@/$version/g" "$root/packaging/macos/Info.plist" > "$plist"
 if [[ -n "${SPARKLE_PUBLIC_KEY:-}" ]]; then

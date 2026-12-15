@@ -2,15 +2,15 @@
 
 ## Shape
 
-Paper is a Rust engine with a native app on top of it per platform. The engine owns the library database, metadata lookup, PDF downloads, citations, and settings, and it exposes one API through `paper-engine`. The macOS app is a Swift application that calls the engine in process through UniFFI generated bindings and does everything visual with AppKit, SwiftUI, and PDFKit. Windows and Linux apps come after 1.0 and reuse the engine unchanged. See `docs/TECH_STACK.md` for why.
+Paper is a Rust engine with one Rust desktop app on top of it. The engine owns the library database, metadata lookup, PDF downloads, citations, and settings, and it exposes one API through `paper-engine`. The app is `paper-app`, built with GPUI through gpui-kit, and it runs on macOS, Windows, and Linux. It calls the engine in process as an ordinary Rust crate and renders PDFs with PDFium through `paper-pdf`. Up to release 0.12.0, the macOS app was a Swift application on AppKit, SwiftUI, and PDFKit. Release 0.13.0 replaced it with `paper-app`. See `docs/TECH_STACK.md` for why.
 
 ## Repository layout
 
-The repository holds a Cargo workspace for the engine and an `apps/` directory with one native app per platform. Every crate under `crates/` can be unit tested with plain `cargo test` on any OS, and none of them depends on a UI toolkit.
+The repository is one Cargo workspace. Every crate builds and runs its tests with `cargo test --workspace` on macOS, Windows, and Linux. Only `paper-app` depends on a UI toolkit, and only `paper-pdf` loads PDFium.
 
 ```text
 paper/
-├── Cargo.toml                 workspace for the engine crates
+├── Cargo.toml                 the workspace for all crates
 ├── crates/
 │   ├── paper-core/            domain types, SQLite storage, library service, settings
 │   ├── paper-ids/             DOI and arXiv parsing and normalization
@@ -18,46 +18,47 @@ paper/
 │   ├── paper-identify/        reads the first pages of a PDF (pdf_oxide) and ranks its DOI and arXiv candidates
 │   ├── paper-cite/            citation keys, BibTeX, and CSL output (hayagriva)
 │   ├── paper-engine/          the public API: Engine, commands, view models, observer, threads
-│   ├── paper-ffi/             UniFFI exports of paper-engine, builds the static library
-│   ├── paper-mcp/             MCP server over stdio that lets AI assistants read the library
-│   └── paper-pdf/             PDFium worker for the later Windows and Linux apps, not built on macOS
-├── apps/
-│   └── macos/
-│       ├── Paper.xcodeproj
-│       ├── Paper/             Swift sources: AppKit windows and views, PDFKit reader, SwiftUI panels
-│       ├── PaperEngine/       Swift package: the XCFramework and the generated bindings
-│       ├── PaperTests/        XCTest unit and snapshot tests
-│       └── PaperUITests/      XCUITest flows
-├── scripts/                   build-xcframework.sh, generate-bindings.sh
+│   ├── paper-pdf/             PDFium on one worker thread: pages, characters, outline, links; no UI code
+│   ├── paper-app/             the desktop app in GPUI: library cards, reader, inspector, settings
+│   └── paper-mcp/             MCP server over stdio that lets AI assistants read the library
+├── packaging/
+│   ├── fetch-pdfium.sh        downloads and checks the PDFium build that the app ships
+│   ├── macos/                 package.sh and Info.plist: the universal Paper.app, the dmg, and the Sparkle zip
+│   ├── windows/               paper.rc: the icon in the exe
+│   ├── linux/                 paper.desktop
+│   ├── icons/                 the app icon for each system
+│   └── smoke/                 the scripts and driver files that gpui-smoke.yml runs
+├── scripts/                   create-signing-cert.sh
 ├── docs/
-└── .github/workflows/
+└── .github/workflows/         gpui-app.yml, release.yml, gpui-smoke.yml
 ```
 
-Dependency direction is strictly `paper-ffi` (and `paper-mcp`) → `paper-engine` → (`paper-core`, `paper-ids`, `paper-fetch`, `paper-identify`, `paper-cite`), and `paper-core` depends on nothing else in the workspace. `paper-identify` depends only on `paper-ids` and the pure Rust `pdf_oxide`, never touches the network, and runs the same on every platform; it is how the engine reads a PDF it is given, separate from the app's reader. `paper-fetch` returns plain data types defined in `paper-core`. `paper-pdf` is behind a `pdfium` cargo feature of `paper-engine` that the macOS build leaves off. The Swift app depends only on the `PaperEngine` package and never opens the database, calls the network, or reads API responses itself. The exceptions are Sparkle's update checks and the Sentry SDK, which sends crash reports when the user agreed to it.
+Dependency direction is strictly (`paper-app`, `paper-mcp`) → `paper-engine` → (`paper-core`, `paper-ids`, `paper-fetch`, `paper-identify`, `paper-cite`), and `paper-core` depends on nothing else in the workspace. `paper-app` also depends on `paper-pdf`, which depends on no other workspace crate. `paper-identify` depends only on `paper-ids` and the pure Rust `pdf_oxide`, never touches the network, and runs the same on every platform; it is how the engine reads a PDF it is given, separate from the app's reader. `paper-fetch` returns plain data types defined in `paper-core`. The app never opens the database, calls the network, or reads API responses itself. It has no update checker and sends no crash reports.
 
 ```diagram
-┌──────────────────────────────────────────────────────────────┐
-│ apps/macos (Swift)                                           │
-│  MainWindow  Sidebar  LibraryTable  Reader (PDFKit)  Panels  │
-└──────────────────────────────┬───────────────────────────────┘
-                               │ PaperEngine package (UniFFI)
-                               ▼
-┌──────────────────────────────────────────────────────────────┐
-│ paper-ffi → paper-engine                                     │
-│  Engine, commands, view models, EngineObserver, thread pool  │
-└───────┬──────────────────┬──────────────────┬────────────────┘
+┌──────────────────────────────────────────────────────┐   ┌──────────────────┐
+│ paper-app (GPUI)                                     │──▶│ paper-pdf        │
+│  Workspace  Sidebar  Cards  Inspector  Reader        │   │ PDFium worker    │
+└──────────────────────────┬───────────────────────────┘   └──────────────────┘
+                           │ Rust calls, in process        ┌──────────────────┐
+                           │                               │ paper-mcp        │
+                           ▼                               │ (stdio, read     │
+┌──────────────────────────────────────────────────────┐◀──│ only)            │
+│ paper-engine                                         │   └──────────────────┘
+│  Engine, commands, view models, EngineObserver, pool │
+└───────┬──────────────────┬──────────────────┬────────┘
         ▼                  ▼                  ▼
-┌──────────────┐  ┌──────────────┐  ┌────────────┐  ┌──────────────────┐
-│ paper-core   │  │ paper-fetch  │  │ paper-cite │  │ paper-pdf        │
-│ Library,     │  │ Resolver     │  │ bibtex,    │  │ PDFium worker,   │
-│ SQLite, FTS  │  │ pipeline     │  │ csl        │  │ Windows & Linux  │
-└──────────────┘  └──────────────┘  └────────────┘  └──────────────────┘
+┌──────────────┐  ┌──────────────┐  ┌────────────┐  ┌────────────────┐
+│ paper-core   │  │ paper-fetch  │  │ paper-cite │  │ paper-identify │
+│ Library,     │  │ Resolver     │  │ bibtex,    │  │ pdf_oxide,     │
+│ SQLite, FTS  │  │ pipeline     │  │ csl        │  │ DOI candidates │
+└──────────────┘  └──────────────┘  └────────────┘  └────────────────┘
                    paper-ids (shared types live in paper-core)
 ```
 
 ## Engine API
 
-`paper-engine` exposes one `Engine` object per open library. Its surface is small and typed so the generated Swift reads like a native SDK and so a Windows or Linux app can use it unchanged later.
+`paper-engine` exposes one `Engine` object per open library. Its surface is small and typed, so `paper-app` and `paper-mcp` call it directly as a Rust library.
 
 | Group | Methods | Notes |
 |---|---|---|
@@ -65,14 +66,14 @@ Dependency direction is strictly `paper-ffi` (and `paper-mcp`) → `paper-engine
 | Items | `list_items(ItemQuery) -> Vec<ItemRow>`, `item_detail(id) -> ItemDetail`, `find_item(reference) -> Option<String>`, `add_by_identifier(text)`, `retry_lookup(id)`, `import_pdf(path)`, `update_metadata(id, MetadataPatch)`, `delete_items(ids)`, `undo_delete()` | `ItemQuery` is text, scope, sort column, and direction; the text runs through FTS5. `scope` is a collection, a tag, or one of the smart lists. `add_by_identifier` inserts a `Pending` placeholder row at once, then fills it in from the lookup; a failed lookup leaves the row `Failed` for `retry_lookup`. `import_pdf` does the same for a PDF file and returns `ImportedPdf` with how the paper was identified (see below); a file nothing identifies stays as an item with its PDF and a `Failed` row, and a paper already in the library gets the PDF and returns `Duplicate`. |
 | Collections and tags | `collection_tree() -> Vec<CollectionNode>`, `create_collection`, `rename_collection`, `move_collection`, `add_to_collection`, `tags()`, `set_tags(id, names)`, `set_tag_color(id, color)`, `set_favorite(ids, favorite)` | A tag's color is `#RRGGBB`; the app picks it from its palette when the tag is new. |
 | Topics | `topics() -> Vec<Topic>`, `set_topics(topics)`, `tag_with_topics(ids) -> Vec<TopicTags>` | The library's topic list (name and description), which automatic tags come from. With a Jev API key set, a finished lookup or an identified import asks Jev once per paper which topics it is about and adds up to three as ordinary tags (see Topic tags below). `tag_with_topics` asks again for the papers the user picks and returns the tags each one gained. |
-| Attachments | `attachment_file(id) -> AttachmentFile` (absolute path, last page, last zoom), `set_reading_position(id, page, zoom)`, `attach_file(item_id, path)`, `find_pdf(item_id)`, `first_figure(id) -> Option<Figure>`, `pdf_text(id, first_page, max_chars) -> PdfText`, `set_reader_tabs(ReaderTabs)`, `reader_tabs() -> Option<ReaderTabs>` | `pdf_text` and the reader tabs serve the MCP server (see below). `first_figure` says where a PDF's first figure is, for the paper's preview picture: the drawings and images above the "Figure 1" caption in the first four pages, or else the largest embedded image. The app draws that region with PDFKit and caches it under `cache/previews/`. A finished `add_by_identifier` starts `find_pdf` on its own, and the app follows it through `pdf_progress` and `pdf_step`. `find_pdf` returns the PDF the item already has without touching the network, fails with `PdfNotFound` when no source offers one, and allows one search per item at a time. Zoom 0 means fit width. |
+| Attachments | `attachment_file(id) -> AttachmentFile` (absolute path, last page, last zoom), `set_reading_position(id, page, zoom)`, `attach_file(item_id, path)`, `find_pdf(item_id)`, `first_figure(id) -> Option<Figure>`, `pdf_text(id, first_page, max_chars) -> PdfText`, `set_reader_tabs(ReaderTabs)`, `reader_tabs() -> Option<ReaderTabs>` | `pdf_text` and the reader tabs serve the MCP server (see below). `first_figure` says where a PDF's first figure is, for the paper's preview picture: the drawings and images above the "Figure 1" caption in the first four pages, or else the largest embedded image. The app renders that region with PDFium through `paper-pdf` and caches it under `cache/previews/`. A finished `add_by_identifier` starts `find_pdf` on its own, and the app follows it through `pdf_progress` and `pdf_step`. `find_pdf` returns the PDF the item already has without touching the network, fails with `PdfNotFound` when no source offers one, and allows one search per item at a time. Zoom 0 means fit width. |
 | Annotations | `annotations(attachment_id) -> Vec<Annotation>`, `create_annotation(New)`, `update_annotation(id, Patch)`, `delete_annotation(id)`, `import_embedded(attachment_id, Vec<New>)` | Geometry is in PDF user space, see below. |
 | Notes | `note(item_id)`, `save_note(item_id, markdown)` | Autosave calls `save_note` with a debounce in the app. |
 | Citations | `bibtex(ids) -> String`, `citation(ids, CitationStyle) -> Citation`, `export_bib(ids, path) -> u32` | Entries come sorted by citation key, and an id listed twice is cited once. `citation` returns the style's reference list as plain text and as HTML with the style's italics, for a rich paste; `CitationStyle` is `Apa` for now. `export_bib` writes the `.bib` file on an engine thread and returns the entry count. See Citation keys below. |
 | Settings | `settings()`, `update_settings(Patch)`, `pinned_tabs()`, `set_pinned_tabs(item_ids)` | Pinned tabs are kept per library path, in tab order. Contact email, OpenAlex key, Anthropic key, Jev API key, window state, panel sizes. |
-| Events | `set_observer(Arc<dyn EngineObserver>)` with `items_changed(ids)`, `collections_changed()`, `tags_changed()`, `lookup_progress(item_id, LookupStatus)`, `pdf_progress(item_id, PdfStatus)`, `pdf_step(item_id, PdfStep)` (the source being asked, or bytes downloaded of the total, at most every 50 ms), `topics_added(item_id, tags)` (tags Jev gave a paper that was just added) | A foreign trait the app implements. An event caused by a synchronous call arrives on the caller's thread before that call returns; everything a lookup does after it leaves for the network (database writes and events) runs on an engine thread, so the app hops to the main thread asynchronously, never with a blocking dispatch. Errors are not events: every `async fn` returns its own `PaperError`, and lookup errors carry the id of the row they left behind. |
+| Events | `set_observer(Arc<dyn EngineObserver>)` with `items_changed(ids)`, `collections_changed()`, `tags_changed()`, `lookup_progress(item_id, LookupStatus)`, `pdf_progress(item_id, PdfStatus)`, `pdf_step(item_id, PdfStep)` (the source being asked, or bytes downloaded of the total, at most every 50 ms), `topics_added(item_id, tags)` (tags Jev gave a paper that was just added) | A trait the app implements. An event caused by a synchronous call arrives on the caller's thread before that call returns; everything a lookup does after it leaves for the network (database writes and events) runs on an engine thread, so the app hops to the main thread asynchronously, never with a blocking dispatch. Errors are not events: every `async fn` returns its own `PaperError`, and lookup errors carry the id of the row they left behind. |
 
-Rules for the API. Reads that the UI needs on every keystroke or scroll, such as `list_items`, are synchronous and return in a few milliseconds from the database. Anything that touches the network or takes more than a few milliseconds is an `async fn` that completes a UniFFI future on the engine's thread pool. Records are plain data (`ItemRow`, `ItemDetail`, `CollectionNode`, `Annotation`, `AttachmentFile`), enums are closed sets (`ItemKind`, `AnnotationKind`, `LookupStatus`, `SortColumn`), errors are one `PaperError` enum with a variant per subsystem, and no method returns a handle that the caller must keep alive except `Engine` itself. The app subscribes once with `set_observer`, so nothing in the engine ever calls back into the UI toolkit.
+Rules for the API. Reads that the UI needs on every keystroke or scroll, such as `list_items`, are synchronous and return in a few milliseconds from the database. Anything that touches the network or takes more than a few milliseconds is an `async fn` whose work runs on the engine's thread pool, so the engine needs no async runtime. Records are plain data (`ItemRow`, `ItemDetail`, `CollectionNode`, `Annotation`, `AttachmentFile`), enums are closed sets (`ItemKind`, `AnnotationKind`, `LookupStatus`, `SortColumn`), errors are one `PaperError` enum with a variant per subsystem, and no method returns a handle that the caller must keep alive except `Engine` itself. The app subscribes once with `set_observer`, so nothing in the engine ever calls back into the UI toolkit.
 
 ## MCP server for AI assistants
 
@@ -110,7 +111,7 @@ A paper is tagged automatically once. The `typesafe` record marks it, so a later
 
 ## Data on disk
 
-The library directory is chosen on first launch. The chooser offers to create a new folder (suggesting `~/Documents/Paper`) or to open an existing one. A folder is recognized as a library when it contains `library.db`. The app keeps a list of recent libraries in its settings and opens the last used one on start.
+On first launch, the app creates `Paper Library` in the user's Documents folder, or in the home folder when the system names no Documents folder. A folder is recognized as a library when it contains `library.db`. The app keeps a list of recent libraries in its settings and opens the last used one on start. A folder given on the command line or in `PAPER_LIBRARY` opens instead, and a folder that holds no library yet becomes a new one.
 
 ```text
 <library>/
@@ -121,7 +122,7 @@ The library directory is chosen on first launch. The chooser offers to create a 
 └── cache/              page thumbnails, figure previews, extracted text; safe to delete
 ```
 
-Settings (recent libraries, window state, each library's pinned reader tabs, theme, contact email for API user agents, OpenAlex, Anthropic, and Jev keys) are stored separately in the platform config directory (`~/Library/Application Support/com.betty2310.paper` on macOS, `%APPDATA%\betty2310\paper\config` on Windows, `~/.config/paper` on Linux) as `settings.json`, so a library directory can be shared between machines without sharing machine settings. The sandboxed macOS app also stores a security scoped bookmark for each recent library next to the settings, because the sandbox forgets folder access between launches otherwise.
+Settings (recent libraries, window state, each library's pinned reader tabs, theme, contact email for API user agents, OpenAlex, Anthropic, and Jev keys) are stored separately in the platform config directory (`~/Library/Application Support/com.betty2310.paper` on macOS, `%APPDATA%\betty2310\paper\config` on Windows, `~/.config/paper` on Linux) as `settings.json`, so a library directory can be shared between machines without sharing machine settings. The macOS app is not sandboxed, so it keeps no security scoped bookmarks. `PAPER_SETTINGS_DIR` replaces the settings folder, so test runs leave the user's settings alone.
 
 ## Database schema
 
@@ -236,33 +237,43 @@ The `items_fts` table is an external content index kept in sync by the library s
 
 ## Threading model
 
-The engine owns its threads, and the app owns the main thread. Nothing in the engine knows which thread the app calls from, and nothing in the app touches engine internals.
+The engine owns its threads, and the app owns the GPUI main thread. Nothing in the engine knows which thread the app calls from, and nothing in the app touches engine internals.
 
-1. Synchronous engine reads (`list_items`, `item_detail`, `annotations`, `collection_tree`) run on the caller's thread against a `Mutex<Connection>`. They are called from the main thread and must return in a few milliseconds, which the 5,000 item target in `docs/PRD.md` holds at. Writes are short transactions on the same connection.
-2. Async engine work (lookups, downloads, imports, exports, Zotero import) runs on a small fixed thread pool inside the engine. UniFFI turns each `async fn` into a Swift `async` call. HTTP uses the blocking `ureq` client on these threads. The resolver pipeline runs the lookups for one item sequentially and several items concurrently, with a per host rate limiter (Crossref 10 per second, arXiv one per three seconds, others 5 per second).
-3. Events reach the app through `EngineObserver`: on the caller's thread for synchronous calls, on an engine thread for everything a lookup does once it has left for the network. The app's `LibraryStore` forwards each call to the main thread asynchronously before it touches any view. `close()` returns at once; a lookup still waiting on the network finishes on its thread without reaching the observer, and the database closes when the last reference goes away.
-4. PDF work on macOS is PDFKit's. `PDFView` renders pages on its own background threads and the app never renders a page bitmap itself. Opening a `PDFDocument` and building the thumbnail strip happen on a utility queue, then the document is handed to the main thread.
+1. Synchronous engine reads (`list_items`, `item_detail`, `annotations`, `collection_tree`) run on the caller's thread against a `Mutex<Connection>`. The app calls them from the GPUI main thread, so they must return in a few milliseconds, which the 5,000 item target in `docs/PRD.md` holds at. Writes are short transactions on the same connection.
+2. Async engine work (lookups, downloads, imports, exports, Zotero import) runs on a small fixed thread pool inside the engine (`POOL_SIZE`, four threads). Each `async fn` returns a future that a pool thread completes, and the app awaits it in a GPUI task. HTTP uses the blocking `ureq` client on these threads. The resolver pipeline runs the lookups for one item sequentially and several items concurrently, with a per host rate limiter (Crossref 10 per second, arXiv one per three seconds, others 5 per second).
+3. Events reach the app through `EngineObserver`: on the caller's thread for synchronous calls, on an engine thread for everything a lookup does once it has left for the network. The app never touches a view from the observer (see Events below). `close()` returns at once; a lookup still waiting on the network finishes on its thread without reaching the observer, and the database closes when the last reference goes away.
+4. PDF work runs on one PDFium worker thread that `paper-pdf` starts at launch. PDFium is not thread safe, so this thread owns the PDFium library and every open document. A `Pdf` handle sends a request to the worker and blocks until the answer comes back, so the app calls it only from GPUI's background executor, never from the main thread.
 
 ```diagram
- main thread (AppKit)                engine thread pool             PDFKit
+ GPUI main thread                    engine thread pool             PDFium worker
 ┌─────────────────────┐  sync call  ┌─────────────────────┐   ┌──────────────────┐
-│ views, LibraryStore │────────────▶│ sqlite (mutex),     │   │ PDFView renders  │
-│                     │  async fn   │ ureq, pipeline      │   │ on its own       │
-│ (owns PDFView)      │◀────────────│ EngineObserver      │   │ threads          │
-└─────────────────────┘  hop to main└─────────────────────┘   └──────────────────┘
+│ Workspace, Reader,  │────────────▶│ sqlite (mutex),     │   │ libpdfium and    │
+│ views               │  async fn   │ ureq, pipeline      │   │ the open         │
+│ event channel       │◀────────────│ EngineObserver      │   │ documents        │
+└──────────┬──────────┘   channel   └─────────────────────┘   └────────▲─────────┘
+           │ background executor: page, text, and outline requests     │
+           └───────────────────────────────────────────────────────────┘
 ```
 
-## PDF reader on macOS (PDFKit)
+## Events
 
-A `ReaderViewController` owns one `PDFView` in continuous single page mode with `autoScales` off, the zoom from the attachment's `last_zoom`, page shadows off, and the warm gray background from the theme. Opening works as follows. First, the app asks the engine for `attachment_file(id)`, which returns the absolute path inside the library folder, the last page, the last zoom, and the page count. Second, on a utility queue it creates `PDFDocument(url:)`, asks the engine for `annotations(attachment_id)`, and turns each row into a `PDFAnnotation` that it adds to the matching `PDFPage`. Third, on the main thread it assigns the document to the view and scrolls to the last page. Fourth, the thumbnail strip asks each page for `thumbnail(of:for:)` on the utility queue and caches the images by page index. The first page is visible as soon as PDFKit draws it, which is what the 300 ms target measures.
+`paper-app` implements `EngineObserver` as `ChannelObserver` in `crates/paper-app/src/events.rs`. Each observer call only sends an `EngineEvent` (items, collections, or tags) on an unbounded channel, so it is safe on any thread. The workspace runs one task on the main thread that waits for the first event, takes every other event already in the channel, reloads the rows, collections, and tags that changed, and redraws the window once. The observer ignores the lookup, PDF search, and topic events for now.
 
-The library file is never written. `PDFAnnotation` objects are added to the in memory `PDFDocument` only so that PDFKit draws them, and `PDFDocument.write(to:)` is called only on the "Export PDF with annotations" path, into a new file the user chooses. The reader keeps a dictionary from annotation id to `PDFAnnotation`, so an edit or delete from the annotations panel updates the page without reloading, and each `PDFAnnotation` created by Paper has `userName` set to `Paper` so embedded annotations that came with the file can be told apart. On open, annotations in the file that Paper did not create are listed read only in the panel with an "Import" action that calls `import_embedded`.
+## PDF reader
 
-Coordinates in the database are PDF user space (points, origin bottom left, unrotated, inside the crop box). PDFKit page space is user space too, so a quad from the database becomes a `PDFAnnotation` with `bounds` set to the union rectangle and `quadrilateralPoints` set to each line rectangle expressed relative to `bounds`, which is the one conversion PDFKit needs because it stores quad points relative to the annotation bounds rather than absolute like PDF QuadPoints. Both directions of this conversion live in one Swift file (`AnnotationGeometry.swift`) with unit tests on rotated and odd crop box fixtures, and spike 2 of the roadmap confirms the crop box origin behavior before any annotation code is written.
+A reader tab (`crates/paper-app/src/reader.rs`) shows the pages of one PDF in a scrolling GPUI list. Opening works as follows. First, the app asks the engine for `attachment_file(id)`, which returns the absolute path inside the library folder, the last page, and the last zoom. Second, on the background executor it asks the engine for `annotations(attachment_id)` and asks the PDFium worker to open the file, which returns the size of each page and the outline. Third, on the main thread the list lays out every page at its size in points times the zoom, so the scroll bar is right before any page is drawn, and it scrolls to the last page. The zoom is fit width or a scale from 50% to 400%.
 
-Selection and markup. `PDFView` handles drag selection and posts `PDFViewSelectionChanged`. On mouse up with a non empty selection, the reader calls `selection.selectionsByLine()`, takes `bounds(for: page)` of each line in page space, builds the quads, and shows the floating markup toolbar 8 px above the selection in view coordinates. Choosing a markup kind and color calls `create_annotation` with the quads, the selected string from `selection.string`, and 32 characters of context on each side taken from `page.string`, then adds the returned annotation to the page. A sticky note comes from a click with the note tool, converted with `pdfView.convert(point, to: page)`, and is stored as a 20 by 20 pt rectangle. A figure rectangle is drawn with a drag in the rectangle tool and stored as `rect` only. Search uses `PDFDocument.beginFindString` with the delegate callbacks feeding the search bar and `pdfView.highlightedSelections` for the matches. The outline comes from `document.outlineRoot`. Links are handled by `PDFView` itself. The current page is read from `PDFViewPageChanged` and written back with `set_reading_position` after a one second debounce.
+A page is drawn only when the list asks for it, which means it is on screen or next to it. The worker renders the page into a bitmap that maps one to one onto the screen's pixels, and the page shows white until the bitmap arrives. At most two pages render at once (`MAX_RENDERING`), and pages more than two pages away from the screen give their bitmaps back to the GPU (`KEEP_AROUND`). The time to the first page bitmap is what the 300 ms target measures, and `--bench` reports it.
 
-The PDFium reader for Windows and Linux (tiles, overlay painting, character boxes) is documented in `docs/research/pdf-engines.md` and will get its own section when those apps are planned. Both readers feed the same annotation table, which is why the geometry is defined in PDF user space and not in either engine's terms.
+Selection comes from character boxes. After a page's bitmap arrives, the reader asks the worker for the page's characters (`Pdf::text`), each with its box in PDF user space. The functions in `crates/paper-pdf/src/text.rs` turn a mouse position into a caret between two characters, a double click into a word, and a triple click into a line. They also group the selected characters into one rectangle per line (`line_rects`) and return the text to copy (`text_in`). These functions are pure geometry, so their tests need no PDFium.
+
+Highlights are engine annotations. The floating bar over a selection, or ⇧⌘H, calls `create_annotation` with one quad per line, the selected text, and 32 characters of page text before and after it. The five colors are in `crates/paper-app/src/markup.rs`. A click on a highlight shows the bar again, which recolors it with `update_annotation` or removes it with `delete_annotation`. Each page paints in three layers: the white page, then the highlights and the selection, then the bitmap. PDFium renders the bitmap transparent where the page has no ink, so the highlights sit under the text and the text stays black.
+
+The library file is never written. Highlights live only in the `annotations` table, and PDFium opens the file only to read it. In 0.13.0 the reader makes highlights only. Underline, strikeout, sticky notes, rectangles, in-document search, links, the import of embedded annotations, and the export of a PDF copy with annotations are not in the app yet.
+
+Coordinates in the database are PDF user space (points, origin bottom left, unrotated, inside the crop box). `paper-pdf` returns every page size, character box, and link in that space, and the reader converts points to pixels only when it paints. A stored quad keeps its corners in the order of a PDF `QuadPoints` array, the same order the Swift app of 0.12.0 and older wrote, so highlights made in that app show in the same place.
+
+The sidebar of a reader tab lists the outline, and a click on an entry scrolls to its page. The workspace saves the current page and zoom with `set_reading_position` when a reader tab leaves the front, when it closes, and when the app quits. It also calls `set_reader_tabs` whenever the tabs or the tab in front change, for the MCP server. The research behind the PDFium reader is in `docs/research/pdf-engines.md`.
 
 ## Lookup pipeline
 
@@ -288,18 +299,18 @@ input ──▶ normalize (paper-ids) ──▶ Crossref /works/{doi}
 
 Each stage writes its raw response to `source_records` and emits a `LookupEvent` so the UI can show progress per item.
 
-## macOS application structure
+## Application structure
 
-One `LibraryStore` object per open library wraps the `Engine`, implements `EngineObserver`, hops every event to the main thread, and publishes changes with Combine (`ObservableObject` with `@Published` snapshots of the item rows, the collection tree, and per item lookup state). AppKit controllers subscribe with Combine and SwiftUI panels observe it with `@ObservedObject`. The store is the only object in the app that holds an `Engine`, and it is created by `AppDelegate` when a library is opened and handed to the window controller.
+`crates/paper-app/src/main.rs` opens the library with `Engine::open_library_with` or `Engine::create_library_with`, starts the PDFium worker, and then starts GPUI. It looks for PDFium in `PAPER_PDFIUM_DIR`, next to the executable, in `../lib/paper` (the Linux package), and in `../Frameworks` (the macOS app bundle), in that order. Without PDFium the library still works, and a reader tab says that PDFium is missing. The app holds the `Engine` in an `Arc` and gives clones to the workspace, the previews, the reader tabs, and the Settings window.
 
-Each library opens one `MainWindowController`. Its window hides the standard title and uses full size content so the custom 40 px tab bar can sit next to the traffic lights. The content is an `NSSplitViewController` with three items: `SidebarViewController` (an `NSOutlineView` with the smart lists, the collection tree, and the tags), a `TabContainerViewController` that owns the tab bar and swaps between one `LibraryViewController` (an `NSTableView` with view based cells, 44 px rows, and the columns from `docs/UI.md`) and one `ReaderViewController` per open PDF, and a right `NSHostingController` that shows the SwiftUI `ItemDetailPanel` for the library tab or the `ReaderSidePanel` (annotations, outline, notes) for a reader tab. Divider positions are saved through `update_settings`.
+The library opens in one window with a transparent title bar, 52 px high, that holds the list title and the tabs. On macOS the traffic lights sit in this bar and the window background is blurred. `Workspace` (`workspace.rs`) owns the window's content in three panes. The sidebar lists the smart lists, the collections, and the tags, or the outline in a reader tab. The center shows the library as paper cards in justified rows (`cards/`), or one reader tab per open PDF. The inspector (`inspector.rs`) shows everything about the selected paper. `previews.rs` makes each card's picture from the paper's first figure, or from the top of its first page, and caches it under `cache/previews/`. A PDF dropped on the window goes to `import_pdf` on the background executor. The Settings window (`settings.rs`) opens at most once and saves each change at once through `update_settings` and `set_topics`.
 
-User commands are selectors on the responder chain (`addByIdentifier:`, `importFile:`, `openSelected:`, `highlightSelection:`, `findInDocument:`, `copyBibtex:`, `copyCitation:`, `copyCitationKey:`, `exportBibtex:`, `zoomIn:`, and so on). The main menu is built in code with the key equivalents from `docs/UI.md`, and the toolbar buttons, the SwiftUI buttons (`NSApp.sendAction`), and the command palette all send the same selectors, so there is one code path per command and menu items enable and disable themselves through `validateMenuItem`.
+User commands are GPUI actions declared once in `main.rs` (`OpenSelected`, `CloseTab`, `Find`, `NextTab`, `PreviousTab`, `ZoomIn`, `ZoomOut`, `FitWidth`, `CopySelection`, `HighlightSelection`, `OpenSettings`, `Quit`). The key bindings use ⌘ on macOS and Ctrl on Windows and Linux. The app menu sends the same actions, and on macOS GPUI shows it in the system menu bar. The menu, the keys, and the buttons therefore share one code path per command.
 
-Error handling follows one rule. Engine crates return `Result<T, PaperError>` with `thiserror` variants per subsystem, flattened to one `PaperError` enum at the FFI, which UniFFI turns into a thrown Swift error. The app shows errors as a toast at the bottom right and logs them with `os.Logger`. Network failures during lookup leave the item in a `needs_lookup` state that a retry button clears.
+Error handling follows one rule. Engine crates return `Result<T, PaperError>` with `thiserror` variants per subsystem, and `paper-engine` returns the one `PaperError` enum to the app. The app writes each error to standard error with a `paper-app:` prefix and has no toasts yet. A failed lookup leaves the item `Failed`, and `retry_lookup` runs it again.
 
 ## Testing
 
-`paper-core` tests run against an in-memory SQLite database. `paper-ids` has table driven tests for DOI and arXiv forms. `paper-fetch` tests parse recorded JSON fixtures from each API and never hit the network. `paper-engine` tests exercise the public API end to end on a temporary library folder with a fake HTTP layer, and they are the contract that the later Windows and Linux apps can rely on. `paper-pdf` tests run only with the `pdfium` feature on Linux and Windows CI.
+`paper-core` tests run against an in-memory SQLite database. `paper-ids` has table driven tests for DOI and arXiv forms. `paper-fetch` tests parse recorded JSON fixtures from each API and never hit the network. `paper-engine` tests exercise the public API end to end on a temporary library folder with a fake HTTP layer, and they are the contract that `paper-app` and `paper-mcp` rely on. `paper-pdf` tests the selection geometry in `text.rs` without PDFium, and `tests/generated_pdf.rs` reads a PDF built in the test through the real PDFium library when `PAPER_PDFIUM_DIR` names its folder. `paper-app` has unit tests for the justified card rows, the page bitmap sizes, and the key bindings. `cargo test --workspace` runs all of them, and `gpui-app.yml` runs it on macOS, Windows, and Linux with PDFium in place, after it builds each package.
 
-The macOS app has XCTest unit tests for `AnnotationGeometry` (database quads to `PDFAnnotation` and back on rotated and odd crop box fixtures), for `LibraryStore` (events arrive on the main thread and update the published snapshots), and for the identifier detection in the search field. Snapshot tests render each screen state (empty library, library with a selection, reader with the selection toolbar, annotations panel with an open comment) from a fixture library at 1x and 2x and compare them with reference images checked in next to the tests, with the mockups in `docs/design/` as the source for the references. XCUITest covers the add by DOI flow with a stubbed engine and the selection to highlight to export flow on a fixture PDF, and the exported copy is checked by reading its annotations back with PDFKit. Manual checks on each supported macOS version happen before a release, because PDFKit behavior changes between releases.
+`gpui-smoke.yml` tests the packages that ship, and someone runs it by hand. It uses the scripts in `packaging/smoke/` and runs on Linux and Windows. First, it seeds a library with 40 papers and three arXiv PDFs. Second, it launches the package (on Linux in a clean Ubuntu container), takes a screenshot, and checks that PDFium drew the card previews. Third, it runs a debug build with gpui-kit's driver, which opens the reader, selects text, makes a highlight, scrolls, quits, and opens the app again. The run then checks that the library stored the highlight and the page, and that the PDF's SHA-256 did not change. The `bench` feature adds `--bench`, which measures the startup time, the frame work while the library and the reader scroll, the time to the first page, and the memory with three tabs open.

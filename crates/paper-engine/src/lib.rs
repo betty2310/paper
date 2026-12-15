@@ -6,7 +6,7 @@
 //! the network is an `async fn` whose work runs on the engine's own thread
 //! pool. Events reach the app through `EngineObserver` on engine threads.
 //!
-//! Nothing here knows about UniFFI or Swift. `paper-ffi` exports this API.
+//! Nothing here knows about a UI. `paper-app` and `paper-mcp` call this API.
 
 mod import;
 mod pool;

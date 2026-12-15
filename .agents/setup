@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepares an Amp orb (Debian 12) for work on the Rust engine.
 # Runs on a fresh orb and again on stale snapshots, so every step is idempotent.
-# The macOS app cannot build here; it builds on the Mac runner.
+# The macOS package cannot build here; it builds on a Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,7 +22,7 @@ step "Fetch crates"
 cargo fetch --locked
 done_step
 
-step "Warm build (tests, bindgen tool, FFI library)"
+step "Warm build (tests)"
 cargo build --workspace --all-targets --locked
 done_step
 
@@ -35,7 +35,7 @@ if ! grep -Fqx "$marker" "$notes" 2>/dev/null; then
 
 # Paper orb notes
 
-- This orb is Linux. `cargo test --workspace` and `scripts/generate-bindings.sh` work here; the AppKit app and `scripts/build-xcframework.sh` need macOS.
+- This orb is Linux. `cargo test --workspace` works here. The GPUI app (`crates/paper-app`) needs a display to run, and the macOS package (`packaging/macos/package.sh`) needs macOS.
 - Build and run the macOS app on the Mac runner `meowwww-amp-app` in `/Users/betty/Developer/paper`.
 EOF
 fi

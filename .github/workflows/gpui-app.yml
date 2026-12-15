@@ -23,7 +23,6 @@ on:
       - Cargo.lock
       - crates/**
       - packaging/**
-      - apps/macos/Paper/Resources/AppIcon.icns
   # A run by hand with `release` checks the release signing and appcast
   # without a tag; it publishes nothing.
   workflow_dispatch:
