@@ -1,0 +1,636 @@
+//! The command palette: one field that finds papers and runs commands, as in
+//! Zed and VS Code. A query that starts with `>` lists only commands.
+//!
+//! The palette knows nothing of the window's layout. The workspace draws it
+//! over the window and acts on its [`PaletteEvent`]s.
+
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::base::actions::{Cancel, Confirm};
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use paper_engine::{Engine, ItemQuery, ItemRow, Scope};
+
+use crate::theme::metrics;
+use crate::{
+    CloseTab, FitWidth, NextTab, OpenSelected, OpenSettings, PreviousTab, Quit, ZoomIn, ZoomOut,
+};
+
+/// A query that starts with this lists only commands.
+pub const COMMAND_PREFIX: &str = ">";
+
+/// The papers an empty query lists, and the most any query lists.
+const FIRST_PAPERS: usize = 6;
+const MAX_PAPERS: usize = 50;
+
+pub enum PaletteEvent {
+    /// Open the paper, or show it in the library when it has no PDF.
+    OpenPaper(Box<ItemRow>),
+    ShowScope(Scope),
+    /// Run the action where the focus was before the palette opened, so a
+    /// command reaches the view the user was in.
+    Run(Rc<dyn Action>),
+    Dismissed,
+}
+
+/// What the window shows now, so the palette lists only commands that work.
+pub struct PaletteContext {
+    pub reading: bool,
+    pub has_tabs: bool,
+}
+
+/// What a command row shows before its label.
+#[derive(Clone)]
+enum Glyph {
+    Icon(IconName),
+    /// A tag's color dot, as in the sidebar. A tag with no color gets the
+    /// theme's muted color.
+    Dot(Option<Hsla>),
+}
+
+#[derive(Clone)]
+enum Run {
+    Action(Rc<dyn Action>),
+    Scope(Scope),
+}
+
+struct PaletteCommand {
+    label: SharedString,
+    glyph: Glyph,
+    run: Run,
+}
+
+/// The groups the list shows now, in order. A group with no rows is left
+/// out, so a row's section index points into this list.
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Papers,
+    Commands,
+}
+
+pub struct CommandPalette {
+    engine: Arc<Engine>,
+    state: Entity<CommandState>,
+    commands: Vec<PaletteCommand>,
+    papers: Vec<ItemRow>,
+    /// The commands that match the query, best first: the index into
+    /// `commands` and the byte ranges of the label to highlight.
+    matches: Vec<(usize, Vec<Range<usize>>)>,
+    /// The words of the paper query, for the title highlights.
+    words: Vec<String>,
+    sections: Vec<Section>,
+}
+
+impl EventEmitter<PaletteEvent> for CommandPalette {}
+
+impl CommandPalette {
+    pub fn new(
+        engine: Arc<Engine>,
+        context: PaletteContext,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.update(cx, |state, cx| {
+            state.set_query(query.to_string(), window, cx);
+            state.focus(window, cx);
+        });
+        let commands = commands(&engine, &context);
+        let mut palette = Self {
+            engine,
+            state,
+            commands,
+            papers: Vec::new(),
+            matches: Vec::new(),
+            words: Vec::new(),
+            sections: Vec::new(),
+        };
+        palette.search(query);
+        palette
+    }
+
+    fn search(&mut self, query: &str) {
+        let query = query.trim_start();
+        let (paper_query, command_query) = match query.strip_prefix(COMMAND_PREFIX) {
+            Some(rest) => (None, rest.trim()),
+            None => (Some(query.trim()), query.trim()),
+        };
+        self.papers = match paper_query {
+            None => Vec::new(),
+            Some(text) => {
+                let query = ItemQuery {
+                    text: text.to_string(),
+                    ..ItemQuery::default()
+                };
+                let mut papers = self.engine.list_items(&query).unwrap_or_else(|error| {
+                    eprintln!("paper-app: cannot search the library: {error}");
+                    Vec::new()
+                });
+                // The search also matches abstracts and notes. A paper whose
+                // title holds more of the words comes first; the sort is
+                // stable, so the library's order breaks ties.
+                let words = lowercase_words(text);
+                papers.sort_by_key(|paper| {
+                    std::cmp::Reverse(word_prefix_ranges(&paper.title, &words).len())
+                });
+                papers.truncate(if text.is_empty() {
+                    FIRST_PAPERS
+                } else {
+                    MAX_PAPERS
+                });
+                papers
+            }
+        };
+        self.words = lowercase_words(paper_query.unwrap_or_default());
+        let mut matches: Vec<(i32, usize, Vec<Range<usize>>)> = self
+            .commands
+            .iter()
+            .enumerate()
+            .filter_map(|(index, command)| {
+                fuzzy_match(command_query, &command.label)
+                    .map(|(score, ranges)| (score, index, ranges))
+            })
+            .collect();
+        // Stable, so equal scores keep the table's order.
+        matches.sort_by_key(|(score, _, _)| std::cmp::Reverse(*score));
+        self.matches = matches
+            .into_iter()
+            .map(|(_, index, ranges)| (index, ranges))
+            .collect();
+    }
+
+    fn confirm(&mut self, path: IndexPath, cx: &mut Context<Self>) {
+        let event = match self.sections.get(path.section) {
+            Some(Section::Papers) => self
+                .papers
+                .get(path.row)
+                .map(|paper| PaletteEvent::OpenPaper(Box::new(paper.clone()))),
+            Some(Section::Commands) => {
+                self.matches
+                    .get(path.row)
+                    .map(|(index, _)| match &self.commands[*index].run {
+                        Run::Action(action) => PaletteEvent::Run(action.clone()),
+                        Run::Scope(scope) => PaletteEvent::ShowScope(scope.clone()),
+                    })
+            }
+            None => None,
+        };
+        if let Some(event) = event {
+            cx.emit(event);
+        }
+    }
+
+    fn paper_item(&self, paper: &ItemRow) -> CommandItem {
+        let title = SharedString::from(paper.title.clone());
+        let highlights = word_prefix_ranges(&paper.title, &self.words);
+        let year = paper.year.map(|year| year.to_string());
+        let subtitle: SharedString = [
+            Some(paper.authors.as_str()),
+            year.as_deref(),
+            paper.journal.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{00b7} ")
+        .into();
+        let icon = if paper.has_pdf {
+            IconName::FileText
+        } else {
+            IconName::File
+        };
+        let label = title.clone();
+        CommandItem::new().label(label).child(move |_, cx| {
+            let theme = cx.theme();
+            let muted = theme.muted_foreground;
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(metrics::PALETTE_ICON_GAP)
+                .child(Icon::new(icon.clone()).size_4().text_color(muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .font_family(crate::theme::title_font(cx))
+                                .text_size(px(14.))
+                                .truncate()
+                                .child(highlighted(title.clone(), &highlights, cx)),
+                        )
+                        .when(!subtitle.is_empty(), |column| {
+                            column.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(muted)
+                                    .truncate()
+                                    .child(subtitle.clone()),
+                            )
+                        }),
+                )
+        })
+    }
+
+    fn command_item(&self, command: &PaletteCommand, ranges: &[Range<usize>]) -> CommandItem {
+        let (label, glyph, ranges) = (
+            command.label.clone(),
+            command.glyph.clone(),
+            ranges.to_vec(),
+        );
+        let action = match &command.run {
+            Run::Action(action) => Some(action.clone()),
+            Run::Scope(_) => None,
+        };
+        CommandItem::new()
+            .label(label.clone())
+            .child(move |window, cx| {
+                let muted = cx.theme().muted_foreground;
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(metrics::PALETTE_ICON_GAP)
+                    .child(match &glyph {
+                        Glyph::Icon(icon) => Icon::new(icon.clone())
+                            .size_4()
+                            .text_color(muted)
+                            .into_any_element(),
+                        Glyph::Dot(color) => div()
+                            .size_4()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .size(metrics::PALETTE_TAG_DOT)
+                                    .rounded_full()
+                                    .bg(color.unwrap_or(muted)),
+                            )
+                            .into_any_element(),
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(highlighted(
+                        label.clone(),
+                        &ranges,
+                        cx,
+                    )))
+                    .when_some(
+                        action.as_ref().and_then(|action| {
+                            Kbd::binding_for_action(action.as_ref(), None, window)
+                        }),
+                        |row, kbd| row.child(kbd),
+                    )
+            })
+    }
+}
+
+impl Render for CommandPalette {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = cx.entity().downgrade();
+        let mut command = Command::new(&self.state)
+            .filterable(false)
+            .placeholder("Search papers, or type > for commands")
+            .aria_label("Command palette")
+            .max_h(metrics::PALETTE_LIST_HEIGHT)
+            .large()
+            .on_query({
+                let palette = palette.clone();
+                move |query, _, cx| {
+                    let _ = palette.update(cx, |palette, cx| {
+                        palette.search(query);
+                        cx.notify();
+                    });
+                }
+            })
+            .on_confirm(move |path, _, cx| {
+                let _ = palette.update(cx, |palette, cx| palette.confirm(path, cx));
+            })
+            .empty(|_, _, cx| {
+                div()
+                    .py(px(20.))
+                    .w_full()
+                    .text_center()
+                    .text_size(px(13.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No papers or commands match.")
+            });
+        self.sections.clear();
+        if !self.papers.is_empty() {
+            let items: Vec<CommandItem> = self
+                .papers
+                .iter()
+                .map(|paper| self.paper_item(paper))
+                .collect();
+            command = command.group(CommandGroup::new().label("Papers").items(items));
+            self.sections.push(Section::Papers);
+        }
+        if !self.matches.is_empty() {
+            let items: Vec<CommandItem> = self
+                .matches
+                .iter()
+                .map(|(index, ranges)| self.command_item(&self.commands[*index], ranges))
+                .collect();
+            command = command.group(CommandGroup::new().label("Commands").items(items));
+            self.sections.push(Section::Commands);
+        }
+        // The whole window: a click outside the panel closes the palette and
+        // reaches nothing under it.
+        div()
+            .id("command-palette")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(metrics::PALETTE_TOP)
+            // Escape closes the palette at once, also with text in the field.
+            .capture_action(cx.listener(|_, _: &Cancel, _, cx| {
+                cx.stop_propagation();
+                cx.emit(PaletteEvent::Dismissed);
+            }))
+            // The app binds enter to OpenSelected in every context, and GPUI
+            // ranks that binding above the palette's own. Enter here picks
+            // the highlighted row.
+            .capture_action(|_: &OpenSelected, window, cx| {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed)),
+            )
+            .child(
+                div()
+                    .w(metrics::PALETTE_WIDTH)
+                    .max_w(relative(0.9))
+                    .rounded(metrics::PALETTE_RADIUS)
+                    .shadow_xl()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // `Command` draws itself on the theme's raised surface,
+                    // `popover`, with the theme's border.
+                    .child(command.rounded(metrics::PALETTE_RADIUS)),
+            )
+    }
+}
+
+/// Every command the window can run now.
+fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
+    fn action(label: &str, icon: IconName, action: impl Action) -> PaletteCommand {
+        PaletteCommand {
+            label: label.to_string().into(),
+            glyph: Glyph::Icon(icon),
+            run: Run::Action(Rc::new(action)),
+        }
+    }
+    fn go_to(label: String, glyph: Glyph, scope: Scope) -> PaletteCommand {
+        PaletteCommand {
+            label: label.into(),
+            glyph,
+            run: Run::Scope(scope),
+        }
+    }
+    let mut commands = Vec::new();
+    if context.reading {
+        commands.extend([
+            action("Zoom In", IconName::Plus, ZoomIn),
+            action("Zoom Out", IconName::Minus, ZoomOut),
+            action("Fit Width", IconName::Maximize, FitWidth),
+            action("Close Tab", IconName::Close, CloseTab),
+        ]);
+    }
+    if context.has_tabs {
+        commands.extend([
+            action("Show Next Tab", IconName::ArrowRight, NextTab),
+            action("Show Previous Tab", IconName::ArrowLeft, PreviousTab),
+        ]);
+    }
+    let fixed = [
+        ("All Papers", IconName::BookOpen, Scope::All),
+        ("Unread", IconName::Eye, Scope::Unread),
+        ("Recently Added", IconName::Calendar, Scope::RecentlyAdded),
+        ("No PDF", IconName::File, Scope::NoPdf),
+    ];
+    commands.extend(
+        fixed
+            .into_iter()
+            .map(|(name, icon, scope)| go_to(format!("Go to {name}"), Glyph::Icon(icon), scope)),
+    );
+    let collections = engine.collection_tree().unwrap_or_default();
+    commands.extend(collections.into_iter().map(|node| {
+        go_to(
+            format!("Go to Collection: {}", node.name),
+            Glyph::Icon(IconName::Folder),
+            Scope::Collection { id: node.id },
+        )
+    }));
+    let tags = engine.tags().unwrap_or_default();
+    commands.extend(tags.into_iter().map(|tag| {
+        let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
+        go_to(
+            format!("Go to Tag: {}", tag.name),
+            Glyph::Dot(color),
+            Scope::Tag { id: tag.id },
+        )
+    }));
+    commands.extend([
+        action("Open Settings", IconName::Settings, OpenSettings),
+        action("Quit Paper", IconName::WindowClose, Quit),
+    ]);
+    commands
+}
+
+/// `text` with the `ranges` drawn in the theme's color for matched text.
+fn highlighted(text: SharedString, ranges: &[Range<usize>], cx: &App) -> StyledText {
+    let style = HighlightStyle {
+        color: Some(cx.theme().list_highlight_foreground),
+        ..HighlightStyle::default()
+    };
+    StyledText::new(text).with_highlights(ranges.iter().map(|range| (range.clone(), style)))
+}
+
+/// Matches `query` against `label` as Zed's palette does: the query's
+/// characters must appear in the label in order, ignoring case and spaces.
+/// Of all the ways they appear, it picks the one that scores best: a match
+/// at a word start or right after the previous match scores more. Returns
+/// the score and the byte ranges of the matched characters. An empty query
+/// matches every label with no ranges.
+fn fuzzy_match(query: &str, label: &str) -> Option<(i32, Vec<Range<usize>>)> {
+    const MATCH: i32 = 1;
+    const WORD_START: i32 = 8;
+    const CONSECUTIVE: i32 = 4;
+    let query: Vec<char> = query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if query.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let chars: Vec<(usize, char)> = label.char_indices().collect();
+    let lower: Vec<char> = chars
+        .iter()
+        .map(|&(_, c)| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    let word_start: Vec<bool> = (0..chars.len())
+        .map(|j| j == 0 || !chars[j - 1].1.is_alphanumeric())
+        .collect();
+    // best[i][j]: the best score with query[..=i] matched and query[i] at
+    // label character j; from[i][j]: where query[i - 1] went for it.
+    let (m, n) = (query.len(), chars.len());
+    let mut best = vec![vec![None::<i32>; n]; m];
+    let mut from = vec![vec![0usize; n]; m];
+    for i in 0..m {
+        // The best score of query[..i] at any character before j - 1, and
+        // where it was.
+        let mut earlier: Option<(i32, usize)> = None;
+        for j in 0..n {
+            if i > 0
+                && j >= 2
+                && let Some(score) = best[i - 1][j - 2]
+                && earlier.is_none_or(|(top, _)| score > top)
+            {
+                earlier = Some((score, j - 2));
+            }
+            if lower[j] != query[i] {
+                continue;
+            }
+            let gain = MATCH + if word_start[j] { WORD_START } else { 0 };
+            if i == 0 {
+                best[i][j] = Some(gain);
+                continue;
+            }
+            let adjacent = (j >= 1)
+                .then(|| best[i - 1][j - 1])
+                .flatten()
+                .map(|score| (score + CONSECUTIVE, j - 1));
+            let previous = [adjacent, earlier]
+                .into_iter()
+                .flatten()
+                .max_by_key(|(score, _)| *score);
+            if let Some((score, k)) = previous {
+                best[i][j] = Some(score + gain);
+                from[i][j] = k;
+            }
+        }
+    }
+    let (mut score, mut j) = (0..n)
+        .filter_map(|j| best[m - 1][j].map(|score| (score, j)))
+        .max_by_key(|(score, _)| *score)?;
+    let mut positions = vec![0; m];
+    for i in (0..m).rev() {
+        positions[i] = j;
+        j = from[i][j];
+    }
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for position in positions {
+        let (start, c) = chars[position];
+        let end = start + c.len_utf8();
+        match ranges.last_mut() {
+            Some(range) if range.end == start => range.end = end,
+            _ => ranges.push(start..end),
+        }
+    }
+    // A shorter label with the same matches is the closer one.
+    score -= n as i32 / 8;
+    Some((score, ranges))
+}
+
+fn lowercase_words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_lowercase).collect()
+}
+
+/// The byte ranges of `text` where a word starts with one of `words`, which
+/// are lowercase. The library search matches each word as a prefix, so these
+/// are the parts of a title that matched.
+fn word_prefix_ranges(text: &str, words: &[String]) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut previous: Option<char> = None;
+    for (start, c) in text.char_indices() {
+        let at_word_start = c.is_alphanumeric() && previous.is_none_or(|p| !p.is_alphanumeric());
+        previous = Some(c);
+        if !at_word_start {
+            continue;
+        }
+        let longest = words
+            .iter()
+            .filter_map(|word| prefix_len(&text[start..], word))
+            .max();
+        if let Some(len) = longest {
+            ranges.push(start..start + len);
+        }
+    }
+    ranges
+}
+
+/// The byte length of the part of `text` that `prefix` (lowercase) starts,
+/// ignoring case, or `None` when `text` does not start with it.
+fn prefix_len(text: &str, prefix: &str) -> Option<usize> {
+    let mut wanted = prefix.chars();
+    let mut len = 0;
+    let mut next = wanted.next()?;
+    for c in text.chars() {
+        for lower in c.to_lowercase() {
+            if lower != next {
+                return None;
+            }
+            match wanted.next() {
+                Some(after) => next = after,
+                None => return Some(len + c.len_utf8()),
+            }
+        }
+        len += c.len_utf8();
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fuzzy_match, word_prefix_ranges};
+
+    fn matched<'a>(label: &'a str, query: &str) -> Vec<&'a str> {
+        let (_, ranges) = fuzzy_match(query, label).expect("matches");
+        ranges.into_iter().map(|range| &label[range]).collect()
+    }
+
+    #[test]
+    fn fuzzy_match_needs_every_character_in_order() {
+        assert_eq!(matched("Zoom In", "zi"), ["Z", "I"]);
+        assert_eq!(matched("Go to Unread", "unr"), ["Unr"]);
+        // The first "t" and "a" in order are in "to" and "Tag"; the word
+        // starts win.
+        assert_eq!(matched("Go to Tag: to-read", "go tag"), ["Go", "Tag"]);
+        assert!(fuzzy_match("iz", "Zoom In").is_none());
+        assert!(fuzzy_match("settingsx", "Open Settings").is_none());
+    }
+
+    #[test]
+    fn word_starts_rank_above_letters_inside_words() {
+        let score = |label| fuzzy_match("fw", label).expect("matches").0;
+        assert!(score("Fit Width") > score("Go to Folder Work"));
+        assert!(score("Fit Width") > score("Go to Tag: Offworld"));
+    }
+
+    #[test]
+    fn title_highlights_follow_the_prefix_search() {
+        let title = "Attention Is All You Need";
+        let ranges = word_prefix_ranges(title, &["att".into(), "need".into(), "u".into()]);
+        let parts: Vec<&str> = ranges.into_iter().map(|range| &title[range]).collect();
+        // "u" starts no word: "You" only contains it.
+        assert_eq!(parts, ["Att", "Need"]);
+    }
+}

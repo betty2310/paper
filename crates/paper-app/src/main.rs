@@ -26,6 +26,7 @@ mod events;
 mod icons;
 mod inspector;
 mod markup;
+mod palette;
 mod previews;
 mod reader;
 mod settings;
@@ -55,7 +56,11 @@ actions!(
         FitWidth,
         CopySelection,
         HighlightSelection,
-        OpenSettings
+        OpenSettings,
+        /// Finds papers and runs commands.
+        ToggleCommandPalette,
+        /// The palette with only its commands.
+        ShowCommands
     ]
 );
 
@@ -272,6 +277,8 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Find", Find),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Command Palette", ToggleCommandPalette),
+            MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
             MenuItem::action("Fit Width", FitWidth),
@@ -301,6 +308,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("0"), FitWidth, None),
         KeyBinding::new(primary!("c"), CopySelection, None),
         KeyBinding::new(primary!("shift-h"), HighlightSelection, None),
+        KeyBinding::new(primary!("k"), ToggleCommandPalette, None),
+        KeyBinding::new(primary!("shift-p"), ShowCommands, None),
     ]
 }
 

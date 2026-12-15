@@ -79,6 +79,15 @@ pub mod metrics {
     pub const PAGE_GAP: Pixels = px(12.);
     pub const CAPSULE_HEIGHT: Pixels = px(36.);
     pub const CAPSULE_INSET: Pixels = px(16.);
+    /// The command palette: a panel near the top of the window, as in Zed.
+    pub const PALETTE_WIDTH: Pixels = px(600.);
+    pub const PALETTE_TOP: Pixels = px(64.);
+    pub const PALETTE_LIST_HEIGHT: Pixels = px(380.);
+    pub const PALETTE_RADIUS: Pixels = px(12.);
+    /// Between a palette row's icon and its text.
+    pub const PALETTE_ICON_GAP: Pixels = px(10.);
+    /// A tag's color dot, in place of a command's icon.
+    pub const PALETTE_TAG_DOT: Pixels = px(8.);
     /// Reader zoom limits and step.
     pub const MIN_ZOOM: f32 = 0.5;
     pub const MAX_ZOOM: f32 = 4.;

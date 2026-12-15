@@ -19,10 +19,14 @@ use paper_pdf::Pdf;
 
 use crate::cards::{self, layout};
 use crate::events::{ChannelObserver, EngineEvent};
+use crate::palette::{COMMAND_PREFIX, CommandPalette, PaletteContext, PaletteEvent};
 use crate::previews::Previews;
 use crate::reader::Reader;
 use crate::theme::metrics;
-use crate::{CloseTab, Find, FitWidth, NextTab, OpenSelected, PreviousTab, ZoomIn, ZoomOut};
+use crate::{
+    CloseTab, Find, FitWidth, NextTab, OpenSelected, PreviousTab, ShowCommands,
+    ToggleCommandPalette, ZoomIn, ZoomOut,
+};
 
 pub struct Workspace {
     engine: Arc<Engine>,
@@ -50,6 +54,10 @@ pub struct Workspace {
     /// of on each frame.
     detail: Option<ItemDetail>,
     abstract_expanded: bool,
+    /// The open command palette, and what had focus before it opened.
+    palette: Option<(Entity<CommandPalette>, Option<FocusHandle>, Subscription)>,
+    /// Scroll the library to the selected card on the next frame.
+    reveal_selected: bool,
     _search_changed: Subscription,
     _save_on_quit: Subscription,
     #[cfg(feature = "bench")]
@@ -121,6 +129,8 @@ impl Workspace {
             focus,
             detail: None,
             abstract_expanded: false,
+            palette: None,
+            reveal_selected: false,
             _search_changed: search_changed,
             // Quitting closes no tab, so the front reader's page is saved
             // here too.
@@ -206,9 +216,13 @@ impl Workspace {
 
     /// Opens the paper's PDF in a reader tab, or brings its tab to the front.
     fn open(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(index) else {
-            return;
-        };
+        if let Some(item) = self.items.get(index).cloned() {
+            self.open_item(&item, cx);
+        }
+    }
+
+    /// Opens any paper of the library, also one the library does not list now.
+    fn open_item(&mut self, item: &ItemRow, cx: &mut Context<Self>) {
         if let Some(tab) = self
             .readers
             .iter()
@@ -345,6 +359,85 @@ impl Workspace {
         self.bring_to_front(None, cx);
         self.search
             .update(cx, |search, cx| search.focus(window, cx));
+    }
+
+    /// Opens the command palette, or closes it when it is open.
+    pub fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_palette_with("", window, cx);
+    }
+
+    fn toggle_command_palette(
+        &mut self,
+        _: &ToggleCommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_palette(window, cx);
+    }
+
+    fn show_commands(&mut self, _: &ShowCommands, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_palette_with(COMMAND_PREFIX, window, cx);
+    }
+
+    fn toggle_palette_with(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        let return_focus = window.focused(cx);
+        let context = PaletteContext {
+            reading: self.front.is_some(),
+            has_tabs: !self.readers.is_empty(),
+        };
+        let engine = self.engine.clone();
+        let palette = cx.new(|cx| CommandPalette::new(engine, context, query, window, cx));
+        let events = cx.subscribe_in(&palette, window, Self::on_palette_event);
+        self.palette = Some((palette, return_focus, events));
+        cx.notify();
+    }
+
+    /// Closes the palette and gives the focus back to the view it came from.
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, return_focus, _)) = self.palette.take() {
+            let focus = return_focus.unwrap_or_else(|| self.focus.clone());
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn on_palette_event(
+        &mut self,
+        _: &Entity<CommandPalette>,
+        event: &PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_palette(window, cx);
+        match event {
+            PaletteEvent::OpenPaper(item) if item.has_pdf => self.open_item(item, cx),
+            PaletteEvent::OpenPaper(item) => self.reveal(&item.id, cx),
+            PaletteEvent::ShowScope(scope) => self.set_scope(scope.clone(), cx),
+            PaletteEvent::Run(action) => {
+                // After the focus is back, so the action reaches that view.
+                let action = action.boxed_clone();
+                window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+            }
+            PaletteEvent::Dismissed => {}
+        }
+    }
+
+    /// Selects the paper in the library and scrolls to its card. A paper the
+    /// list does not show now is shown with all papers.
+    fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.items.iter().any(|item| item.id == id) {
+            self.set_scope(Scope::All, cx);
+        }
+        self.bring_to_front(None, cx);
+        if let Some(index) = self.items.iter().position(|item| item.id == id) {
+            self.selected = Some(index);
+            self.reveal_selected = true;
+        }
+        cx.notify();
     }
 
     fn next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
@@ -858,6 +951,16 @@ impl Render for Workspace {
         let center =
             metrics::center_width(window.viewport_size().width) - 2. * f32::from(metrics::PADDING);
         self.layout_rows(center.max(100.), cx);
+        if std::mem::take(&mut self.reveal_selected)
+            && let Some(selected) = self.selected
+            && let Some(row) = self
+                .rows
+                .iter()
+                .position(|row| row.cards.contains(&selected))
+        {
+            self.list_state.scroll_to_reveal_item(row);
+        }
+        let palette = self.palette.as_ref().map(|(palette, _, _)| palette.clone());
         let theme = cx.theme();
         let foreground = theme.foreground;
         let content = theme.background;
@@ -894,6 +997,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::previous_tab))
+            .on_action(cx.listener(Self::toggle_command_palette))
+            .on_action(cx.listener(Self::show_commands))
             .child(self.title_bar(cx))
             .child(
                 div()
@@ -925,6 +1030,7 @@ impl Render for Workspace {
                             .child(self.inspector(cx)),
                     ),
             )
+            .when_some(palette, |root, palette| root.child(palette))
     }
 }
 
