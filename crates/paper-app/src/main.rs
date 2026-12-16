@@ -208,8 +208,7 @@ fn main() {
                         // Centered in the 44 px top row of the sidebar.
                         traffic_light_position: Some(point(px(18.), px(16.))),
                     }),
-                    // The theme paints one color over the whole window.
-                    window_background: WindowBackgroundAppearance::Opaque,
+                    window_background: theme::LIBRARY_WINDOW_BACKGROUND,
                     window_min_size: Some(size(px(760.), px(440.))),
                     // Linux desktops match the window to paper.desktop and
                     // its icon by this ID.

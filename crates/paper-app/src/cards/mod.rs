@@ -1,10 +1,12 @@
-//! The paper cards of the library tab, in justified rows (`layout`).
+//! The papers of the library tab: cards in justified rows (`layout`) for
+//! the grid, and one line per paper for the list.
 
 pub mod layout;
 
 use std::sync::Arc;
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{ItemRow, LookupStatus};
@@ -131,6 +133,72 @@ pub fn card(
                 .text_color(theme.muted_foreground)
                 .truncate()
                 .child(meta),
+        )
+}
+
+/// One line of the list view: the title, then the authors, the journal, and
+/// the year in columns.
+pub fn list_row(item: &ItemRow, selected: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let identified = item.lookup_status == LookupStatus::Done;
+    let muted = theme.muted_foreground;
+    let column = |width: Pixels, text: Option<String>| {
+        div()
+            .flex_none()
+            .w(width)
+            .truncate()
+            .text_size(px(12.))
+            .text_color(muted)
+            .child(text.unwrap_or_default())
+    };
+    let (authors, journal) = if identified {
+        (Some(item.authors.clone()), item.journal.clone())
+    } else {
+        (Some("Not identified".to_string()), None)
+    };
+    // `uniform_list` lays each row out on its own, so only a full width
+    // lines the columns up from row to row.
+    div()
+        .w_full()
+        .h(metrics::LIST_ROW_HEIGHT)
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .rounded(px(6.))
+        .when(selected, |row| row.bg(theme.list_active))
+        .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
+        .child(
+            Icon::new(if item.has_pdf {
+                Lucide::FileText
+            } else {
+                Lucide::FileX
+            })
+            .size(metrics::ICON_SIZE)
+            .text_color(muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(crate::theme::title_font(cx))
+                .text_size(px(13.))
+                .text_color(if identified { theme.foreground } else { muted })
+                .child(if item.favorite {
+                    format!("★ {}", item.title)
+                } else {
+                    item.title.clone()
+                }),
+        )
+        .child(column(metrics::LIST_AUTHORS_WIDTH, authors))
+        .child(column(metrics::LIST_JOURNAL_WIDTH, journal))
+        .child(
+            column(
+                metrics::LIST_YEAR_WIDTH,
+                item.year.map(|year| year.to_string()),
+            )
+            .text_right(),
         )
 }
 

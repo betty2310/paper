@@ -1,10 +1,12 @@
 //! The look of the app. The colors come from Eldir's themes in
 //! `themes.json`; Settings picks one for Light Mode and one for Dark Mode,
 //! and whether to follow the system. Each part of the window has its own
-//! color of the theme: `sidebar` for the side panels, `tab_bar` and
-//! `tab_active` for the tabs, and `background` for the content. gpui-component's parts
-//! read `cx.theme()`; Paper's own views read [`metrics`] for sizes and
-//! `cx.theme()` for colors, and never write a literal color or size.
+//! color of the theme: `sidebar` for the side panels, and `background` for
+//! the content and the toolbar over it. On macOS the sidebar is a little
+//! translucent over the window's blur (`sidebar_background`).
+//! gpui-component's parts read `cx.theme()`; Paper's own views read
+//! [`metrics`] for sizes and `cx.theme()` for colors, and never write a
+//! literal color or size.
 
 use std::rc::Rc;
 
@@ -25,6 +27,19 @@ pub mod metrics {
     /// A reader tab shrinks to its minimum before the tabs scroll.
     pub const TAB_MIN_WIDTH: Pixels = px(96.);
     pub const TAB_MAX_WIDTH: Pixels = px(220.);
+    /// A tab's pill, and the toolbar controls beside the tabs.
+    pub const TAB_HEIGHT: Pixels = px(28.);
+    pub const TAB_RADIUS: Pixels = px(7.);
+    /// The thin line between two tabs that are not in front.
+    pub const TAB_SEPARATOR_HEIGHT: Pixels = px(14.);
+    /// The Grid and List buttons of the view switch.
+    pub const VIEW_BUTTON_WIDTH: Pixels = px(30.);
+    pub const VIEW_BUTTON_HEIGHT: Pixels = px(22.);
+    /// A row of the library's list view.
+    pub const LIST_ROW_HEIGHT: Pixels = px(34.);
+    pub const LIST_AUTHORS_WIDTH: Pixels = px(180.);
+    pub const LIST_JOURNAL_WIDTH: Pixels = px(160.);
+    pub const LIST_YEAR_WIDTH: Pixels = px(40.);
     /// Icons in the tabs and the sidebar.
     pub const ICON_SIZE: Pixels = px(14.);
     pub const SIDEBAR_ROW_HEIGHT: Pixels = px(28.);
@@ -164,6 +179,42 @@ pub fn set_fonts(fonts: Fonts, cx: &mut App) {
 /// The Settings window's background, under its grouped sections.
 pub fn window_background(cx: &App) -> Hsla {
     cx.global::<Theme>().colors.background
+}
+
+/// How the library window's background is made. On macOS the window blurs
+/// the desktop behind it, and the sidebar lets that blur show through. Other
+/// systems blur unevenly or not at all, so there the theme paints solid
+/// colors.
+#[cfg(target_os = "macos")]
+pub const LIBRARY_WINDOW_BACKGROUND: WindowBackgroundAppearance =
+    WindowBackgroundAppearance::Blurred;
+#[cfg(not(target_os = "macos"))]
+pub const LIBRARY_WINDOW_BACKGROUND: WindowBackgroundAppearance =
+    WindowBackgroundAppearance::Opaque;
+
+/// The sidebar's color: the theme's, a little translucent where the window
+/// blurs the desktop, so the wallpaper shows through softly.
+pub fn sidebar_background(cx: &App) -> Hsla {
+    let sidebar = cx.global::<Theme>().colors.sidebar;
+    if LIBRARY_WINDOW_BACKGROUND == WindowBackgroundAppearance::Blurred {
+        sidebar.opacity(0.78)
+    } else {
+        sidebar
+    }
+}
+
+/// A surface that sits above the content, such as the tab in front or the
+/// picked button of a switch: lighter than the content in both modes, in
+/// the content's own hue.
+pub fn raised(cx: &App) -> Hsla {
+    let theme = cx.global::<Theme>();
+    let mut color = theme.colors.background;
+    color.l = if theme.mode.is_dark() {
+        (color.l + 0.07).min(1.)
+    } else {
+        color.l + (1. - color.l) * 0.75
+    };
+    color
 }
 
 /// The color themes Settings picked, saved in `settings.json`.

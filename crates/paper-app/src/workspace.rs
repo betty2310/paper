@@ -14,13 +14,16 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
-    CollectionNode, Engine, ItemDetail, ItemQuery, ItemRow, ReaderTabs, Scope, Tag,
+    CollectionNode, Engine, ItemDetail, ItemQuery, ItemRow, ReaderTabs, Scope, SortColumn, Tag,
 };
 use paper_pdf::Pdf;
 
@@ -74,6 +77,32 @@ impl ReaderPanel {
     }
 }
 
+/// How the Library tab shows its papers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibraryView {
+    /// Cards with the paper's first figure, in justified rows.
+    Grid,
+    /// One line per paper.
+    List,
+}
+
+/// The Library rows of the sidebar, with their label and icon.
+const LIBRARY_SCOPES: [(&str, Lucide, Scope); 4] = [
+    ("All Papers", Lucide::LibraryBig, Scope::All),
+    ("Unread", Lucide::CircleDot, Scope::Unread),
+    ("Recently Added", Lucide::Clock, Scope::RecentlyAdded),
+    ("No PDF", Lucide::FileX, Scope::NoPdf),
+];
+
+/// The sort menu's columns, in its order.
+const SORT_COLUMNS: [(&str, SortColumn); 5] = [
+    ("Date Added", SortColumn::Added),
+    ("Title", SortColumn::Title),
+    ("First Author", SortColumn::FirstAuthor),
+    ("Journal", SortColumn::Journal),
+    ("Year", SortColumn::Year),
+];
+
 pub struct Workspace {
     engine: Arc<Engine>,
     pdf: Option<Pdf>,
@@ -83,8 +112,15 @@ pub struct Workspace {
     /// What the library shows: the sidebar's scope and the search text.
     query: ItemQuery,
     items: Vec<ItemRow>,
+    /// The papers in each of `LIBRARY_SCOPES`, for the sidebar.
+    scope_counts: [usize; 4],
     collections: Vec<CollectionNode>,
     tags: Vec<Tag>,
+    view: LibraryView,
+    /// The list view's scroll position.
+    list_scroll: UniformListScrollHandle,
+    /// The name field of a collection the user is adding.
+    new_collection: Option<(Entity<InputState>, Subscription)>,
     rows: Vec<layout::Row>,
     /// The center width the rows were made for.
     rows_width: f32,
@@ -137,6 +173,9 @@ impl Workspace {
                 if this
                     .update(cx, |this, cx| {
                         this.reload(&events);
+                        if events.contains(&EngineEvent::Items) {
+                            this.count_scopes();
+                        }
                         cx.notify();
                     })
                     .is_err()
@@ -183,8 +222,12 @@ impl Workspace {
             rows_shapes: 0,
             query: ItemQuery::default(),
             items: Vec::new(),
+            scope_counts: [0; 4],
             collections: Vec::new(),
             tags: Vec::new(),
+            view: LibraryView::Grid,
+            list_scroll: UniformListScrollHandle::new(),
+            new_collection: None,
             rows: Vec::new(),
             rows_width: 0.,
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -216,7 +259,24 @@ impl Workspace {
             EngineEvent::Collections,
             EngineEvent::Tags,
         ]);
+        workspace.count_scopes();
         workspace
+    }
+
+    /// Counts the papers of each Library row. Collections and tags come
+    /// with their counts. Only an engine change moves a count, so a new
+    /// scope, search, or sort does not count again.
+    fn count_scopes(&mut self) {
+        for (count, (_, _, scope)) in self.scope_counts.iter_mut().zip(LIBRARY_SCOPES) {
+            let query = ItemQuery {
+                scope,
+                ..ItemQuery::default()
+            };
+            *count = self
+                .engine
+                .list_items(&query)
+                .map_or(0, |items| items.len());
+        }
     }
 
     fn reload(&mut self, events: &[EngineEvent]) {
@@ -717,6 +777,25 @@ impl Workspace {
         line.into_any_element()
     }
 
+    fn render_list_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = self.items.get(index) else {
+            return div().into_any_element();
+        };
+        cards::list_row(item, self.selected == Some(index), cx)
+            .id(index)
+            .role(Role::ListItem)
+            .aria_label(item.title.clone())
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.selected = Some(index);
+                if event.click_count() == 2 {
+                    this.open(index, cx);
+                }
+                cx.notify();
+            }))
+            .test_support()
+            .into_any_element()
+    }
+
     /// The top row of a column. It moves the window like a title bar, and
     /// the last column's row holds the window controls on Windows and Linux.
     fn top_row(window_controls: bool) -> TitleBar {
@@ -729,17 +808,27 @@ impl Workspace {
             .bg(transparent_black())
     }
 
+    /// A quiet icon button, as in the top rows.
+    fn toolbar_button(id: impl Into<ElementId>, icon: Lucide, tooltip: &'static str) -> Button {
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(Icon::new(icon))
+            .tooltip(tooltip)
+    }
+
+    /// A top row's button that runs `action`. A press on it stays with it:
+    /// the row under it moves the window, and zooms it on a double click.
+    /// (A dropdown's button needs no such stop: the dropdown takes the
+    /// press itself.)
     fn panel_button(
         id: &'static str,
         icon: Lucide,
         tooltip: &'static str,
         action: impl Action,
     ) -> Button {
-        Button::new(id)
-            .ghost()
-            .small()
-            .icon(Icon::new(icon))
-            .tooltip(tooltip)
+        Self::toolbar_button(id, icon, tooltip)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
     }
 
@@ -778,48 +867,46 @@ impl Workspace {
         )
     }
 
-    /// The tabs over the content, as in Zed and Eldir. The Library tab is
-    /// pinned first: it never closes, names the papers the library shows,
-    /// and counts them. Then comes a tab per open PDF. The tab in front
-    /// takes the content's color with a line in the accent on top, and joins
-    /// the content below it; the other tabs sit on the bar's color.
+    /// The toolbar over the content, on the content's color with a hairline
+    /// under it. The Library tab is pinned first: it never closes and names
+    /// the papers the library shows. Then comes a tab per open PDF and a
+    /// button that finds a paper to open. The tab in front is a raised pill;
+    /// the others are quiet until hovered, with a thin line between them. On
+    /// the Library tab, the sort menu and the Grid and List switch sit at
+    /// the end.
     fn tab_bar(&self, window_controls: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (bar, border, active, active_fg, idle_fg, hover, accent) = (
-            theme.tab_bar,
+        let (bar, border, idle_fg, active_fg, hover) = (
+            theme.background,
             theme.border,
-            theme.tab_active,
-            theme.tab_active_foreground,
-            theme.tab_foreground,
-            theme.list_hover,
-            theme.primary,
+            theme.muted_foreground,
+            theme.foreground,
+            theme.foreground.opacity(0.05),
         );
+        let raised = crate::theme::raised(cx);
         let tab = move |id: ElementId, icon: Lucide, label: SharedString, front: bool| {
             let color = if front { active_fg } else { idle_fg };
             div()
                 .id(id)
                 .role(Role::Tab)
                 .aria_label(label.clone())
-                .h_full()
-                .pl(px(12.))
-                .pr(px(12.))
+                .flex_none()
+                .h(metrics::TAB_HEIGHT)
+                .px(px(10.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .border_r_1()
-                .border_color(border)
-                .text_size(px(12.))
+                .rounded(metrics::TAB_RADIUS)
+                .border_1()
+                .text_size(px(13.))
                 .text_color(color)
                 .when(front, |tab| {
-                    tab.bg(active).shadow(vec![BoxShadow {
-                        color: accent,
-                        offset: point(px(0.), px(2.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(0.),
-                        inset: true,
-                    }])
+                    tab.bg(raised).border_color(border.opacity(0.7)).shadow_xs()
                 })
-                .when(!front, |tab| tab.border_b_1().hover(|tab| tab.bg(hover)))
+                .when(!front, |tab| {
+                    tab.border_color(transparent_black())
+                        .hover(|tab| tab.bg(hover).text_color(active_fg))
+                })
                 // A press on a tab must not move the window. On Windows a
                 // press on the bar starts the system move loop, which
                 // swallows the release, unless the tab occludes it.
@@ -831,30 +918,35 @@ impl Workspace {
                 .child(Icon::new(icon).size(metrics::ICON_SIZE).text_color(color))
                 .child(div().flex_1().min_w_0().truncate().child(label))
         };
+        // The thin line between two tabs; it hides beside the tab in front.
+        let separator = move |shown: bool| {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h(metrics::TAB_SEPARATOR_HEIGHT)
+                .mx(px(2.))
+                .when(shown, |line| line.bg(border))
+        };
         let library = tab(
             "tab-library".into(),
             Lucide::LibraryBig,
             self.scope_title().into(),
             self.front.is_none(),
         )
-        .flex_none()
         .max_w(metrics::TAB_MAX_WIDTH)
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(11.))
-                .text_color(idle_fg)
-                .child(self.items.len().to_string()),
-        )
         .on_click(cx.listener(|this, _, _, cx| this.bring_to_front(None, cx)))
         .test_support();
-        let reader_tabs: Vec<AnyElement> = self
-            .readers
-            .iter()
-            .enumerate()
-            .map(|(index, reader)| {
-                let front = self.front == Some(index);
-                let group = SharedString::from(format!("tab-{index}"));
+        let mut tabs = vec![library.into_any_element()];
+        for (index, reader) in self.readers.iter().enumerate() {
+            let front = self.front == Some(index);
+            let after_front = index
+                .checked_sub(1)
+                .map_or(self.front.is_none(), |previous| {
+                    self.front == Some(previous)
+                });
+            tabs.push(separator(!front && !after_front).into_any_element());
+            let group = SharedString::from(format!("tab-{index}"));
+            tabs.push(
                 tab(
                     ("tab", index).into(),
                     Lucide::FileText,
@@ -862,9 +954,10 @@ impl Workspace {
                     front,
                 )
                 .group(group.clone())
+                .flex_shrink(1.)
                 .min_w(metrics::TAB_MIN_WIDTH)
                 .max_w(metrics::TAB_MAX_WIDTH)
-                .pr(px(6.))
+                .pr(px(4.))
                 .on_click(cx.listener(move |this, _, _, cx| this.bring_to_front(Some(index), cx)))
                 .on_mouse_up(
                     MouseButton::Middle,
@@ -884,6 +977,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(Lucide::X))
+                                .tooltip("Close Tab")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.close_tab(index, cx);
@@ -891,70 +985,184 @@ impl Workspace {
                         ),
                 )
                 .test_support()
-                .into_any_element()
-            })
-            .collect();
-        // A stretch of the bar that is not a tab: it has the line under the
-        // tabs, and a press on it moves the window.
-        let strip = move || {
+                .into_any_element(),
+            );
+        }
+        let last_is_front = match self.front {
+            None => self.readers.is_empty(),
+            Some(front) => front + 1 == self.readers.len(),
+        };
+        tabs.push(separator(!last_is_front).into_any_element());
+        tabs.push(
+            Self::panel_button(
+                "open-paper",
+                Lucide::Plus,
+                "Open a Paper",
+                ToggleCommandPalette,
+            )
+            .into_any_element(),
+        );
+        let library_front = self.front.is_none();
+        Self::top_row(window_controls)
+            .bg(bar)
+            .border_b_1()
+            .border_color(border.opacity(0.6))
+            .child(
+                // TitleBar's inner bar does not shrink below its content.
+                // A zero base width keeps many tabs from widening it; the
+                // tabs scroll instead.
+                div()
+                    .w_0()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .px(metrics::GAP)
+                    .when(!self.left_open, |row| {
+                        row.pl(metrics::TITLE_BAR_START).child(Self::panel_button(
+                            "show-sidebar",
+                            Lucide::PanelLeft,
+                            "Show Sidebar",
+                            ToggleLeftPanel,
+                        ))
+                    })
+                    .child(
+                        div()
+                            .id("tabs")
+                            .role(Role::TabList)
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .overflow_x_scroll()
+                            .children(tabs),
+                    )
+                    .when(library_front, |row| {
+                        row.child(self.sort_button(cx)).child(self.view_switch(cx))
+                    })
+                    // A new version, its install, or the restart.
+                    .when_some(update::tab_bar_item(cx), |row, item| {
+                        row.child(div().flex_none().pl(metrics::GAP).child(item))
+                    })
+                    .when(library_front && !self.right_open, |row| {
+                        row.child(Self::panel_button(
+                            "show-inspector",
+                            Lucide::PanelRight,
+                            "Show Inspector",
+                            ToggleRightPanel,
+                        ))
+                    }),
+            )
+    }
+
+    /// The sort menu: the column the library sorts by, and its direction.
+    fn sort_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let (sort, ascending) = (self.query.sort, self.query.ascending);
+        Self::toolbar_button("sort", Lucide::ListFilter, "Sort By").dropdown_menu_with_anchor(
+            Anchor::TopRight,
+            move |mut menu: PopupMenu, _, _| {
+                let set = |this: &WeakEntity<Self>, sort, ascending| {
+                    let this = this.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        _ = this.update(cx, |this, cx| this.set_sort(sort, ascending, cx));
+                    }
+                };
+                menu = menu.label("Sort By");
+                for (label, column) in SORT_COLUMNS {
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(sort == column)
+                            .on_click(set(&this, column, ascending)),
+                    );
+                }
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new("Ascending")
+                            .checked(ascending)
+                            .on_click(set(&this, sort, true)),
+                    )
+                    .item(
+                        PopupMenuItem::new("Descending")
+                            .checked(!ascending)
+                            .on_click(set(&this, sort, false)),
+                    )
+            },
+        )
+    }
+
+    /// The Grid and List switch: a recessed track with the picked view
+    /// raised in it.
+    fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (track, border, foreground, muted) = (
+            theme.foreground.opacity(0.06),
+            theme.border.opacity(0.7),
+            theme.foreground,
+            theme.muted_foreground,
+        );
+        let raised = crate::theme::raised(cx);
+        let option = |view: LibraryView, icon: Lucide, label: &'static str| {
+            let picked = self.view == view;
             div()
-                .h_full()
+                .id(label)
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .w(metrics::VIEW_BUTTON_WIDTH)
+                .h(metrics::VIEW_BUTTON_HEIGHT)
                 .flex()
                 .items_center()
-                .border_b_1()
-                .border_color(border)
-        };
-        Self::top_row(window_controls).bg(bar).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .when(!self.left_open, |row| {
-                    row.child(
-                        strip()
-                            .flex_none()
-                            .pl(metrics::TITLE_BAR_START)
-                            .pr(px(6.))
-                            .child(Self::panel_button(
-                                "show-sidebar",
-                                Lucide::PanelLeft,
-                                "Show Sidebar",
-                                ToggleLeftPanel,
-                            )),
-                    )
+                .justify_center()
+                .rounded(px(5.))
+                .border_1()
+                .border_color(transparent_black())
+                .when(picked, |button| {
+                    button.bg(raised).border_color(border).shadow_xs()
                 })
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.view = view;
+                    this.reveal_selected = true;
+                    cx.notify();
+                }))
                 .child(
-                    div()
-                        .id("tabs")
-                        .role(Role::TabList)
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .overflow_x_scroll()
-                        .child(library)
-                        .children(reader_tabs)
-                        .child(strip().flex_1().min_w(px(24.))),
+                    Icon::new(icon)
+                        .size(metrics::ICON_SIZE)
+                        .text_color(if picked { foreground } else { muted }),
                 )
-                // A new version, its install, or the restart.
-                .when_some(update::tab_bar_item(cx), |row, item| {
-                    row.child(strip().flex_none().px(metrics::GAP).child(item))
-                })
-                .when(self.front.is_none() && !self.right_open, |row| {
-                    row.child(
-                        strip()
-                            .flex_none()
-                            .px(metrics::GAP)
-                            .child(Self::panel_button(
-                                "show-inspector",
-                                Lucide::PanelRight,
-                                "Show Inspector",
-                                ToggleRightPanel,
-                            )),
-                    )
-                }),
-        )
+                .test_support()
+        };
+        div()
+            .id("library-view")
+            .role(Role::RadioGroup)
+            .flex_none()
+            .ml(px(4.))
+            .p(px(2.))
+            .flex()
+            .gap(px(2.))
+            .rounded(px(7.))
+            .bg(track)
+            .child(option(LibraryView::Grid, Lucide::LayoutGrid, "Grid"))
+            .child(option(LibraryView::List, Lucide::List, "List"))
+    }
+
+    fn set_sort(&mut self, sort: SortColumn, ascending: bool, cx: &mut Context<Self>) {
+        self.query.sort = sort;
+        self.query.ascending = ascending;
+        // The selection follows its paper to its new place.
+        self.reload(&[EngineEvent::Items]);
+        self.reveal_selected = true;
+        cx.notify();
     }
 
     /// The left panel. On the Library tab it lists the library's scopes,
@@ -965,15 +1173,14 @@ impl Workspace {
             Some(reader) => self.reader_sidebar(&reader, window, cx),
             None => self.library_sidebar(cx),
         };
-        let theme = cx.theme();
         div()
             .w(metrics::SIDEBAR_WIDTH)
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .bg(theme.sidebar)
-            .text_color(theme.sidebar_foreground)
+            .bg(crate::theme::sidebar_background(cx))
+            .text_color(cx.theme().sidebar_foreground)
             .child(self.sidebar_header())
             .child(
                 div()
@@ -992,34 +1199,34 @@ impl Workspace {
                          icon: Lucide,
                          tint: Option<Hsla>,
                          label: SharedString,
+                         count: usize,
                          scope: Scope,
                          depth: i64| {
             let selected = self.query.scope == scope;
             sidebar_row(id, Some(icon), tint, label, selected, depth, cx)
+                .child(count_label(count, muted))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope.clone(), cx)))
                 .test_support()
         };
-        let fixed = [
-            ("All Papers", Lucide::LibraryBig, Scope::All),
-            ("Unread", Lucide::CircleDot, Scope::Unread),
-            ("Recently Added", Lucide::Clock, Scope::RecentlyAdded),
-            ("No PDF", Lucide::FileX, Scope::NoPdf),
-        ];
+        let add_collection = Self::toolbar_button("add-collection", Lucide::Plus, "New Collection")
+            .xsmall()
+            .on_click(cx.listener(|this, _, window, cx| this.start_new_collection(window, cx)));
         div()
             .child(group_label("Library", muted))
-            .children(fixed.into_iter().map(|(label, icon, scope)| {
-                scope_row(
-                    ElementId::Name(format!("scope-{label}").into()),
-                    icon,
-                    None,
-                    label.into(),
-                    scope,
-                    0,
-                )
-            }))
-            .when(!self.collections.is_empty(), |list| {
-                list.child(group_label("Collections", muted))
-            })
+            .children(LIBRARY_SCOPES.into_iter().zip(self.scope_counts).map(
+                |((label, icon, scope), count)| {
+                    scope_row(
+                        ElementId::Name(format!("scope-{label}").into()),
+                        icon,
+                        None,
+                        label.into(),
+                        count,
+                        scope,
+                        0,
+                    )
+                },
+            ))
+            .child(group_label("Collections", muted).child(add_collection))
             .children(self.collections.iter().map(|node| {
                 let scope = Scope::Collection {
                     id: node.id.clone(),
@@ -1034,10 +1241,25 @@ impl Workspace {
                     icon,
                     None,
                     node.name.clone().into(),
+                    node.item_count.max(0) as usize,
                     scope,
                     node.depth,
                 )
             }))
+            .when_some(self.new_collection.as_ref(), |list, (name, _)| {
+                list.child(
+                    div()
+                        .mx(px(8.))
+                        .pl(px(4.))
+                        .h(metrics::SIDEBAR_ROW_HEIGHT)
+                        .flex()
+                        .items_center()
+                        .capture_action(cx.listener(|this, _: &Cancel, window, cx| {
+                            this.end_new_collection(window, cx)
+                        }))
+                        .child(Input::new(name).small()),
+                )
+            })
             .when(!self.tags.is_empty(), |list| {
                 list.child(group_label("Tags", muted))
             })
@@ -1051,11 +1273,47 @@ impl Workspace {
                     Lucide::Tag,
                     color,
                     tag.name.clone().into(),
+                    tag.item_count.max(0) as usize,
                     scope,
                     0,
                 )
             }))
             .into_any_element()
+    }
+
+    /// Shows a name field under the collections. Return adds the
+    /// collection and shows it; Escape, or a click elsewhere, drops it.
+    fn start_new_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((name, _)) = &self.new_collection {
+            name.update(cx, |name, cx| name.focus(window, cx));
+            return;
+        }
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Collection Name"));
+        name.update(cx, |name, cx| name.focus(window, cx));
+        let events = cx.subscribe_in(&name, window, |this, name, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                let typed = name.read(cx).value().trim().to_string();
+                this.end_new_collection(window, cx);
+                if typed.is_empty() {
+                    return;
+                }
+                match this.engine.create_collection(&typed, None) {
+                    Ok(id) => this.set_scope(Scope::Collection { id }, cx),
+                    Err(error) => eprintln!("paper-app: cannot add {typed}: {error}"),
+                }
+            }
+            InputEvent::Blur => this.end_new_collection(window, cx),
+            _ => {}
+        });
+        self.new_collection = Some((name, events));
+        cx.notify();
+    }
+
+    fn end_new_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_collection.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
     }
 
     fn reader_sidebar(
@@ -1410,19 +1668,28 @@ impl Render for Workspace {
         self.layout_rows(center.max(100.), cx);
         if std::mem::take(&mut self.reveal_selected)
             && let Some(selected) = self.selected
-            && let Some(row) = self
-                .rows
-                .iter()
-                .position(|row| row.cards.contains(&selected))
         {
-            self.list_state.scroll_to_reveal_item(row);
+            match self.view {
+                LibraryView::Grid => {
+                    if let Some(row) = self
+                        .rows
+                        .iter()
+                        .position(|row| row.cards.contains(&selected))
+                    {
+                        self.list_state.scroll_to_reveal_item(row);
+                    }
+                }
+                LibraryView::List => self
+                    .list_scroll
+                    .scroll_to_item(selected, ScrollStrategy::Nearest),
+            }
         }
         let palette = self.palette.as_ref().map(|(palette, _, _)| palette.clone());
         let add_doi = self.add_doi.as_ref().map(|(popup, _, _)| popup.clone());
         let theme = cx.theme();
         let foreground = theme.foreground;
         let content = theme.background;
-        let border = theme.border;
+        let border = theme.border.opacity(0.6);
         let drop_target = theme.primary.opacity(0.08);
         let center = match self.front_reader() {
             Some(reader) => div().size_full().child(reader.clone()),
@@ -1433,11 +1700,24 @@ impl Render for Workspace {
                 .justify_center()
                 .text_color(theme.muted_foreground)
                 .child(self.empty_message()),
-            None => div().size_full().child(
+            None if self.view == LibraryView::Grid => div().size_full().child(
                 list(
                     self.list_state.clone(),
                     cx.processor(|this, index, _, cx| this.render_row(index, cx)),
                 )
+                .size_full(),
+            ),
+            None => div().size_full().child(
+                uniform_list(
+                    "paper-list",
+                    self.items.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|index| this.render_list_row(index, cx)).collect()
+                    }),
+                )
+                .py(metrics::GAP)
+                .px(metrics::PADDING)
+                .track_scroll(&self.list_scroll)
                 .size_full(),
             ),
         };
@@ -1445,11 +1725,12 @@ impl Render for Workspace {
         // Each column runs the full height, and its top row moves the window.
         // The root is `relative`, so an overlay such as the command palette
         // can be its last child, placed with `absolute()` over the window.
+        // The root paints nothing, so on macOS the window's blur shows
+        // through the sidebar; each column paints its own color.
         div()
             .relative()
             .size_full()
             .flex()
-            .bg(content)
             .text_color(foreground)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::zoom_in))
@@ -1492,6 +1773,7 @@ impl Render for Workspace {
                     .h_full()
                     .flex()
                     .flex_col()
+                    .bg(content)
                     .border_color(border)
                     .when(self.left_open, |center| center.border_l_1())
                     .when(right_visible, |center| center.border_r_1())
@@ -1540,8 +1822,13 @@ fn sidebar_row(
         .gap(px(8.))
         .rounded(px(6.))
         .text_size(px(13.))
-        .when(selected, |row| row.bg(accent_bg).text_color(accent_fg))
-        .when(!selected, |row| row.hover(|row| row.bg(hover)))
+        // Translucent, so the sidebar's blur shows through the pill too.
+        .when(selected, |row| {
+            row.bg(accent_bg.opacity(0.75)).text_color(accent_fg)
+        })
+        .when(!selected, |row| {
+            row.hover(|row| row.bg(hover.opacity(0.75)))
+        })
         .when_some(icon, |row, icon| {
             row.child(
                 Icon::new(icon)
@@ -1554,15 +1841,29 @@ fn sidebar_row(
         .child(div().flex_1().min_w_0().truncate().child(label))
 }
 
-/// The small heading over a group of sidebar rows.
+/// The small heading over a group of sidebar rows. A button it holds, such
+/// as the one that adds a collection, sits at its end.
 fn group_label(label: &'static str, color: Hsla) -> Div {
     div()
+        .h(px(32.))
         .pt(px(12.))
-        .pb(px(4.))
-        .px(px(16.))
+        .pl(px(16.))
+        .pr(px(12.))
+        .flex()
+        .items_center()
+        .justify_between()
         .text_size(px(11.))
         .text_color(color)
         .child(label)
+}
+
+/// The number of papers at the end of a sidebar row.
+fn count_label(count: usize, color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(12.))
+        .text_color(color)
+        .child(count.to_string())
 }
 
 /// What a sidebar panel says when it has nothing to list.

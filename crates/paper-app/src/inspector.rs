@@ -41,7 +41,7 @@ pub fn inspector(
             .gap(metrics::GAP)
             .pt(metrics::GAP)
             .border_t_1()
-            .border_color(border)
+            .border_color(border.opacity(0.6))
             .child(
                 div()
                     .text_size(px(11.))

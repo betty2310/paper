@@ -41,6 +41,9 @@ gpui_kit::assets::icon_assets!(
         PanelRight,
         Search,
         X,
+        ListFilter,
+        LayoutGrid,
+        List,
     ]
 );
 
