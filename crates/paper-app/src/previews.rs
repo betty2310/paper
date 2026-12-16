@@ -4,8 +4,10 @@
 //! Paper 0.12.0 and older used the same cache:
 //! `cache/previews/<attachment id>.png` holds the figure, and an empty
 //! `<attachment id>.none` says the PDF has none. This app adds
-//! `<attachment id>.top.png` for the top of the first page. Cached
-//! files are never made again, so a paper's picture costs its PDF one read.
+//! `<attachment id>.top.png` for the top of the first page, and writes
+//! `FIGURE_SEARCH` into `.none`. A figure is never made again. A paper
+//! whose `.none` came from an older figure search is searched once more,
+//! so a picture costs its PDF one read per figure search version.
 //!
 //! A card's shape is its picture's shape, so the rows must know the shapes
 //! before the pictures load: the app reads the size of every cached PNG at
@@ -35,6 +37,11 @@ const DISPLAY_HEIGHT: u32 = 360;
 const MAX_LOADING: usize = 2;
 /// Decoded pictures kept in memory; the least recently drawn go first.
 const MAX_IMAGES: usize = 120;
+/// What `.none` holds when the current figure search found no figure.
+/// Raise it when the search changes to find more figures, so papers that
+/// show the top of their first page are searched again. 2: the search
+/// reads eight pages and keeps captions whole.
+const FIGURE_SEARCH: &[u8] = b"2";
 
 pub struct Previews {
     dir: PathBuf,
@@ -199,67 +206,90 @@ async fn make_picture(
 ) -> Result<(f32, Arc<RenderImage>), String> {
     let figure_png = dir.join(format!("{id}.png"));
     let top_png = dir.join(format!("{id}.top.png"));
-    let rgba = if let Ok(image) = image::open(&figure_png) {
-        image.to_rgba8()
-    } else if let Ok(image) = image::open(&top_png) {
-        image.to_rgba8()
-    } else {
-        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-        let none = dir.join(format!("{id}.none"));
-        let figure = if none.exists() {
-            None
-        } else {
-            engine
-                .first_figure(id)
-                .await
-                .map_err(|error| error.to_string())?
-        };
-        let path = engine
-            .attachment_file(id)
-            .map_err(|error| error.to_string())?
-            .path;
-        let (document, sizes) = pdf
-            .open(Path::new(&path))
-            .map_err(|error| error.to_string())?;
-        let picture = match &figure {
-            Some(figure) => {
-                let region = Rect {
-                    left: figure.rect.x0 as f32,
-                    bottom: figure.rect.y0 as f32,
-                    right: figure.rect.x1 as f32,
-                    top: figure.rect.y1 as f32,
-                };
-                render_cached(pdf, document, figure.page_index.max(0) as usize, region)
-            }
-            None => {
-                let page = sizes.first().ok_or("the PDF has no pages")?;
-                let height = (page.width / PAGE_TOP_SHAPE).min(page.height);
-                let region = Rect {
-                    left: 0.,
-                    bottom: page.height - height,
-                    right: page.width,
-                    top: page.height,
-                };
-                render_cached(pdf, document, 0, region)
-            }
-        };
-        pdf.close(document);
-        let rgba = picture?;
-        let (target, other) = if figure.is_some() {
-            (&figure_png, None)
-        } else {
-            (&top_png, Some(&none))
-        };
-        rgba.save(target).map_err(|error| error.to_string())?;
-        if let Some(none) = other
-            && !none.exists()
-        {
-            std::fs::write(none, b"").map_err(|error| error.to_string())?;
-        }
-        rgba
+    let none = dir.join(format!("{id}.none"));
+    let shaped = |rgba: image::RgbaImage| {
+        let shape = rgba.width() as f32 / rgba.height().max(1) as f32;
+        (shape, display_image(rgba))
     };
-    let shape = rgba.width() as f32 / rgba.height().max(1) as f32;
-    Ok((shape, display_image(rgba)))
+    if let Ok(image) = image::open(&figure_png) {
+        return Ok(shaped(image.to_rgba8()));
+    }
+    let searched = std::fs::read(&none).is_ok_and(|search| search == FIGURE_SEARCH);
+    if searched && let Ok(image) = image::open(&top_png) {
+        return Ok(shaped(image.to_rgba8()));
+    }
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let figure = if searched {
+        None
+    } else {
+        engine
+            .first_figure(id)
+            .await
+            .map_err(|error| error.to_string())?
+    };
+    let rgba = match figure {
+        Some(figure) => {
+            let region = Rect {
+                left: figure.rect.x0 as f32,
+                bottom: figure.rect.y0 as f32,
+                right: figure.rect.x1 as f32,
+                top: figure.rect.y1 as f32,
+            };
+            let page = figure.page_index.max(0) as usize;
+            let rgba = render_picture(engine, pdf, id, Some((page, region)))?;
+            rgba.save(&figure_png).map_err(|error| error.to_string())?;
+            // The figure replaces the top of the page an older search drew.
+            std::fs::remove_file(&top_png).ok();
+            std::fs::remove_file(&none).ok();
+            rgba
+        }
+        None => {
+            let rgba = match image::open(&top_png) {
+                Ok(image) => image.to_rgba8(),
+                Err(_) => {
+                    let rgba = render_picture(engine, pdf, id, None)?;
+                    rgba.save(&top_png).map_err(|error| error.to_string())?;
+                    rgba
+                }
+            };
+            std::fs::write(&none, FIGURE_SEARCH).map_err(|error| error.to_string())?;
+            rgba
+        }
+    };
+    Ok(shaped(rgba))
+}
+
+/// Renders the figure, given as a page and a region on it, or the top of
+/// the first page when there is no figure.
+fn render_picture(
+    engine: &Engine,
+    pdf: &Pdf,
+    id: &str,
+    figure: Option<(usize, Rect)>,
+) -> Result<image::RgbaImage, String> {
+    let path = engine
+        .attachment_file(id)
+        .map_err(|error| error.to_string())?
+        .path;
+    let (document, sizes) = pdf
+        .open(Path::new(&path))
+        .map_err(|error| error.to_string())?;
+    let picture = match (figure, sizes.first()) {
+        (Some((page, region)), _) => render_cached(pdf, document, page, region),
+        (None, Some(page)) => {
+            let height = (page.width / PAGE_TOP_SHAPE).min(page.height);
+            let region = Rect {
+                left: 0.,
+                bottom: page.height - height,
+                right: page.width,
+                top: page.height,
+            };
+            render_cached(pdf, document, 0, region)
+        }
+        (None, None) => Err("the PDF has no pages".to_string()),
+    };
+    pdf.close(document);
+    picture
 }
 
 /// Renders a region at the cache's size, as RGBA for the PNG.
