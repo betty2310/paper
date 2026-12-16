@@ -147,8 +147,11 @@ struct Segment {
 }
 
 fn segments(doc: &PdfDocument, index: usize) -> Vec<Segment> {
-    let mut spans = doc.extract_spans(index).unwrap_or_default();
-    spans.sort_by_key(|span| span.sequence);
+    // The spans come in reading order. Do not sort them by `sequence`:
+    // pdf_oxide reuses the spans it read from an embedded drawing before,
+    // with their old numbers, so a figure's labels would land between
+    // "Figure" and "1:" and the caption would never be whole.
+    let spans = doc.extract_spans(index).unwrap_or_default();
     let mut segments: Vec<Segment> = Vec::new();
     for span in spans {
         let text = span.text.trim();
@@ -353,5 +356,74 @@ mod tests {
         // It starts at the caption and ends at the bar, below the body text.
         assert!(rect.y0 > 440.0 && rect.y0 < 460.0, "{rect:?}");
         assert!((rect.y1 - (600.0 + PADDING)).abs() < 1.0, "{rect:?}");
+    }
+
+    #[test]
+    fn a_caption_stays_whole_when_the_figure_labels_share_its_span_numbers() {
+        // One drawing with its own labels, on two pages. pdf_oxide reuses
+        // the labels it read on page 1 for page 2, with page 1's span
+        // numbers, which page 2's caption also uses. On page 2 the drawing
+        // lies to the right of the "Figure 1:" label, so only the whole
+        // caption line reaches under it.
+        let drawing = "0.8 0.5 0.2 rg 300 460 160 100 re f \
+            BT /F1 9 Tf 320 520 Td (Encoder) Tj ET \
+            BT /F1 9 Tf 320 490 Td (Decoder) Tj ET";
+        let first_page = "q /Fx Do Q";
+        let second_page = "BT /F2 10 Tf 100 440 Td (Figure) Tj ( ) Tj (1:) Tj \
+            /F1 10 Tf ( The model, with its encoder and decoder.) Tj ET q /Fx Do Q";
+        let page = |contents: usize| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {contents} 0 R \
+                 /Resources << /Font << /F1 7 0 R /F2 8 0 R >> /XObject << /Fx 9 0 R >> >> >>"
+            )
+        };
+        let stream = |dict: &str, data: &str| {
+            format!(
+                "<< {dict} /Length {} >>\nstream\n{data}\nendstream",
+                data.len()
+            )
+        };
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_string(),
+            page(5),
+            page(6),
+            stream("", first_page),
+            stream("", second_page),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_string(),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 612 792] \
+                 /Resources << /Font << /F1 7 0 R >> >>",
+                drawing,
+            ),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (number, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", number + 1).bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for offset in offsets {
+            pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .bytes(),
+        );
+
+        let file = PdfFile::open(pdf).unwrap();
+        let figure = file.first_figure().expect("a figure");
+
+        assert_eq!(figure.page_index, 1);
+        assert_eq!(figure.source, FigureSource::Caption);
+        let rect = figure.rect;
+        assert!(rect.x0 <= 300.0 && rect.x1 >= 460.0, "{rect:?}");
+        assert!((rect.y1 - (560.0 + PADDING)).abs() < 1.0, "{rect:?}");
     }
 }
