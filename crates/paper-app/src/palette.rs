@@ -8,18 +8,20 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::actions::{Cancel, Confirm};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{Engine, ItemQuery, ItemRow, Scope};
+use paper_engine::{CollectionNode, Engine, ItemQuery, ItemRow, Scope, Tag};
 
 use crate::theme::metrics;
 use crate::{
-    AddByDoi, CheckForUpdates, CloseTab, FitWidth, NextTab, OpenSelected, OpenSettings,
-    PreviousTab, Quit, ZoomIn, ZoomOut,
+    AddByDoi, CheckForUpdates, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper, FitWidth,
+    NextTab, OpenSelected, OpenSettings, PreviousTab, Quit, RevealPdf, ToggleFavorite, ToggleRead,
+    ZoomIn, ZoomOut,
 };
 
 /// A query that starts with this lists only commands.
@@ -33,6 +35,9 @@ pub enum PaletteEvent {
     /// Open the paper, or show it in the library when it has no PDF.
     OpenPaper(Box<ItemRow>),
     ShowScope(Scope),
+    /// Put the paper the commands act on in a collection or under a tag,
+    /// or take it out.
+    Change(Membership),
     /// Run the action where the focus was before the palette opened, so a
     /// command reaches the view the user was in.
     Run(Rc<dyn Action>),
@@ -43,12 +48,32 @@ pub enum PaletteEvent {
 pub struct PaletteContext {
     pub reading: bool,
     pub has_tabs: bool,
+    /// The paper the paper commands act on: the selected card, or the paper
+    /// of the reader tab in front.
+    pub paper: Option<ItemRow>,
+}
+
+/// A change to the collections or tags of one paper.
+#[derive(Clone)]
+pub enum Membership {
+    Collection {
+        id: String,
+        add: bool,
+    },
+    Tag {
+        name: String,
+        add: bool,
+    },
+    /// Ask for a name, make the collection, and put the paper in it.
+    NewCollection,
+    /// Ask for a name and tag the paper with it.
+    NewTag,
 }
 
 /// What a command row shows before its label.
 #[derive(Clone)]
 enum Glyph {
-    Icon(IconName),
+    Icon(Box<Icon>),
     /// A tag's color dot, as in the sidebar. A tag with no color gets the
     /// theme's muted color.
     Dot(Option<Hsla>),
@@ -58,6 +83,7 @@ enum Glyph {
 enum Run {
     Action(Rc<dyn Action>),
     Scope(Scope),
+    Change(Membership),
 }
 
 struct PaletteCommand {
@@ -178,6 +204,7 @@ impl CommandPalette {
                     .map(|(index, _)| match &self.commands[*index].run {
                         Run::Action(action) => PaletteEvent::Run(action.clone()),
                         Run::Scope(scope) => PaletteEvent::ShowScope(scope.clone()),
+                        Run::Change(change) => PaletteEvent::Change(change.clone()),
                     })
             }
             None => None,
@@ -252,7 +279,7 @@ impl CommandPalette {
         );
         let action = match &command.run {
             Run::Action(action) => Some(action.clone()),
-            Run::Scope(_) => None,
+            Run::Scope(_) | Run::Change(_) => None,
         };
         CommandItem::new()
             .label(label.clone())
@@ -265,10 +292,9 @@ impl CommandPalette {
                     .items_center()
                     .gap(metrics::PALETTE_ICON_GAP)
                     .child(match &glyph {
-                        Glyph::Icon(icon) => Icon::new(icon.clone())
-                            .size_4()
-                            .text_color(muted)
-                            .into_any_element(),
+                        Glyph::Icon(icon) => {
+                            icon.clone().size_4().text_color(muted).into_any_element()
+                        }
                         Glyph::Dot(color) => div()
                             .size_4()
                             .flex()
@@ -389,15 +415,16 @@ impl Render for CommandPalette {
     }
 }
 
+fn action(label: &str, icon: impl Into<Icon>, action: impl Action) -> PaletteCommand {
+    PaletteCommand {
+        label: label.to_string().into(),
+        glyph: Glyph::Icon(Box::new(icon.into())),
+        run: Run::Action(Rc::new(action)),
+    }
+}
+
 /// Every command the window can run now.
 fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
-    fn action(label: &str, icon: IconName, action: impl Action) -> PaletteCommand {
-        PaletteCommand {
-            label: label.to_string().into(),
-            glyph: Glyph::Icon(icon),
-            run: Run::Action(Rc::new(action)),
-        }
-    }
     fn go_to(label: String, glyph: Glyph, scope: Scope) -> PaletteCommand {
         PaletteCommand {
             label: label.into(),
@@ -427,20 +454,25 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
         ("Recently Added", IconName::Calendar, Scope::RecentlyAdded),
         ("No PDF", IconName::File, Scope::NoPdf),
     ];
-    commands.extend(
-        fixed
-            .into_iter()
-            .map(|(name, icon, scope)| go_to(format!("Go to {name}"), Glyph::Icon(icon), scope)),
-    );
+    commands.extend(fixed.into_iter().map(|(name, icon, scope)| {
+        go_to(
+            format!("Go to {name}"),
+            Glyph::Icon(Box::new(icon.into())),
+            scope,
+        )
+    }));
     let collections = engine.collection_tree().unwrap_or_default();
+    let tags = engine.tags().unwrap_or_default();
+    if let Some(paper) = &context.paper {
+        commands.extend(paper_commands(paper, &collections, &tags));
+    }
     commands.extend(collections.into_iter().map(|node| {
         go_to(
             format!("Go to Collection: {}", node.name),
-            Glyph::Icon(IconName::Folder),
+            Glyph::Icon(Box::new(IconName::Folder.into())),
             Scope::Collection { id: node.id },
         )
     }));
-    let tags = engine.tags().unwrap_or_default();
     commands.extend(tags.into_iter().map(|tag| {
         let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
         go_to(
@@ -454,6 +486,99 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
         action("Check for Updates", IconName::ArrowUp, CheckForUpdates),
         action("Quit Paper", IconName::WindowClose, Quit),
     ]);
+    commands
+}
+
+/// What the paper menu offers, as commands on the paper the palette was
+/// opened for.
+fn paper_commands(
+    paper: &ItemRow,
+    collections: &[CollectionNode],
+    tags: &[Tag],
+) -> Vec<PaletteCommand> {
+    fn change(label: String, glyph: Glyph, change: Membership) -> PaletteCommand {
+        PaletteCommand {
+            label: label.into(),
+            glyph,
+            run: Run::Change(change),
+        }
+    }
+    let mut commands = vec![action(
+        "Edit Paper Details\u{2026}",
+        Lucide::PencilLine,
+        EditPaper,
+    )];
+    commands.push(if paper.favorite {
+        action("Remove from Favorites", IconName::StarOff, ToggleFavorite)
+    } else {
+        action("Add to Favorites", IconName::Star, ToggleFavorite)
+    });
+    if paper.has_pdf {
+        commands.push(if crate::item_menu::is_read(paper) {
+            action("Mark as Unread", Lucide::CircleDot, ToggleRead)
+        } else {
+            action("Mark as Read", Lucide::CircleCheck, ToggleRead)
+        });
+    }
+    commands.push(action("Copy BibTeX", IconName::Copy, CopyBibtex));
+    if paper.doi.is_some() {
+        commands.push(action("Copy DOI", Lucide::Link, CopyDoi));
+    }
+    if paper.has_pdf {
+        commands.push(action(
+            crate::item_menu::REVEAL_PDF_COMMAND,
+            Lucide::FolderSearch,
+            RevealPdf,
+        ));
+    }
+    for node in collections {
+        let add = !paper.collection_ids.contains(&node.id);
+        let label = if add {
+            format!("Add to Collection: {}", node.name)
+        } else {
+            format!("Remove from Collection: {}", node.name)
+        };
+        commands.push(change(
+            label,
+            Glyph::Icon(Box::new(IconName::Folder.into())),
+            Membership::Collection {
+                id: node.id.clone(),
+                add,
+            },
+        ));
+    }
+    commands.push(change(
+        "Add to New Collection\u{2026}".into(),
+        Glyph::Icon(Box::new(Lucide::FolderPlus.into())),
+        Membership::NewCollection,
+    ));
+    for tag in tags {
+        let add = !paper.tag_ids.contains(&tag.id);
+        let label = if add {
+            format!("Add Tag: {}", tag.name)
+        } else {
+            format!("Remove Tag: {}", tag.name)
+        };
+        let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
+        commands.push(change(
+            label,
+            Glyph::Dot(color),
+            Membership::Tag {
+                name: tag.name.clone(),
+                add,
+            },
+        ));
+    }
+    commands.push(change(
+        "Add New Tag\u{2026}".into(),
+        Glyph::Icon(Box::new(Lucide::Tag.into())),
+        Membership::NewTag,
+    ));
+    commands.push(action(
+        "Delete Paper\u{2026}",
+        crate::icons::trash(),
+        DeletePaper,
+    ));
     commands
 }
 

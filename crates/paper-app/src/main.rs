@@ -26,9 +26,11 @@ mod cards;
 mod events;
 mod icons;
 mod inspector;
+mod item_menu;
 mod markup;
 mod notes;
 mod palette;
+mod paper_dialogs;
 mod previews;
 mod reader;
 mod references;
@@ -73,7 +75,19 @@ actions!(
         /// Adds a paper by its DOI, doi.org link, or arXiv ID.
         AddByDoi,
         /// Shows the PDF's note rendered, or back in its editor.
-        ToggleNotePreview
+        ToggleNotePreview,
+        // What the paper menu and the palette do to the selected paper, or
+        // to the paper of the reader tab in front.
+        /// Edits the paper's title, authors, year, venue, and DOI.
+        EditPaper,
+        /// Asks, then deletes the paper from the library.
+        DeletePaper,
+        ToggleFavorite,
+        ToggleRead,
+        CopyBibtex,
+        CopyDoi,
+        /// Shows the paper's PDF in Finder or the system's file manager.
+        RevealPdf
     ]
 );
 
@@ -292,6 +306,9 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Add Paper by DOI…", AddByDoi),
             MenuItem::action("Open", OpenSelected),
             MenuItem::separator(),
+            MenuItem::action("Edit Paper Details…", EditPaper),
+            MenuItem::action("Delete Paper…", DeletePaper),
+            MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
         ]),
         Menu::new("Edit").items([
@@ -353,6 +370,18 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("shift-p"), ShowCommands, None),
         KeyBinding::new(primary!("l"), AddByDoi, None),
         KeyBinding::new(primary!("alt-p"), ToggleNotePreview, None),
+        // Outside text fields, where these keys edit text. ⌘I is Finder's
+        // Get Info, and ⌘⌫ its Move to Trash.
+        KeyBinding::new(primary!("i"), EditPaper, Some("!Input")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-backspace"
+            } else {
+                "delete"
+            },
+            DeletePaper,
+            Some("!Input"),
+        ),
     ];
     bindings.extend(reader::key_bindings());
     bindings

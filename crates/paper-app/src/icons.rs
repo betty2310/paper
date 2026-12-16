@@ -46,6 +46,10 @@ gpui_kit::assets::icon_assets!(
         ListFilter,
         LayoutGrid,
         List,
+        // The paper menu and its palette commands.
+        Link,
+        FolderPlus,
+        FolderSearch,
     ]
 );
 

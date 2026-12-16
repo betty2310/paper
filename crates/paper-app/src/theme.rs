@@ -121,6 +121,17 @@ pub mod metrics {
     pub const PALETTE_ICON_GAP: Pixels = px(10.);
     /// A tag's color dot, in place of a command's icon.
     pub const PALETTE_TAG_DOT: Pixels = px(8.);
+    /// The Edit Paper Details form: labels at the start of each row, right
+    /// aligned, centered on the first line of a field.
+    pub const EDIT_PAPER_WIDTH: Pixels = px(520.);
+    pub const FORM_LABEL_WIDTH: Pixels = px(56.);
+    /// How far a textarea's first line sits below a medium input's center.
+    pub const TEXTAREA_LINE_OFFSET: Pixels = px(3.);
+    pub const YEAR_FIELD_WIDTH: Pixels = px(88.);
+    /// The question before a paper is deleted, and the name of a new
+    /// collection or tag.
+    pub const CONFIRM_WIDTH: Pixels = px(400.);
+    pub const NAME_DIALOG_WIDTH: Pixels = px(360.);
     /// Between a DOI or citation and its card.
     pub const CARD_OFFSET: Pixels = px(6.);
     /// Reader zoom limits and step.

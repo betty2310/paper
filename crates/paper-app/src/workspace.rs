@@ -18,7 +18,7 @@ use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -31,15 +31,16 @@ use crate::add_doi::{AddDoi, AddDoiEvent};
 use crate::cards::{self, layout};
 use crate::events::{ChannelObserver, EngineEvent};
 use crate::notes::NoteEditor;
-use crate::palette::{COMMAND_PREFIX, CommandPalette, PaletteContext, PaletteEvent};
+use crate::palette::{COMMAND_PREFIX, CommandPalette, Membership, PaletteContext, PaletteEvent};
 use crate::previews::Previews;
 use crate::reader::{FindNext, FindPrevious, GoBack, GoForward, GoToPage, Reader};
 use crate::theme::{Chrome, metrics};
 use crate::update::{self, CheckResult};
 use crate::works::OpenItem;
 use crate::{
-    AddByDoi, CloseTab, Find, FitWidth, NextTab, OpenSelected, PreviousTab, ShowCommands,
-    ToggleCommandPalette, ToggleLeftPanel, ToggleNotePreview, ToggleRightPanel, ZoomIn, ZoomOut,
+    AddByDoi, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper, Find, FitWidth, NextTab,
+    OpenSelected, PreviousTab, RevealPdf, ShowCommands, ToggleCommandPalette, ToggleFavorite,
+    ToggleLeftPanel, ToggleNotePreview, ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
 };
 
 /// What a reader tab's sidebar shows.
@@ -407,7 +408,7 @@ impl Workspace {
 
     /// Opens a library item from a card: its PDF in a tab, or the paper
     /// selected in the library. A search or a list that hides it is cleared.
-    fn show_item(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn show_item(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.items.iter().any(|item| item.id == id) {
             self.query = ItemQuery::default();
             self.show_new_items(cx);
@@ -627,6 +628,7 @@ impl Workspace {
         let context = PaletteContext {
             reading: self.front.is_some(),
             has_tabs: !self.readers.is_empty(),
+            paper: self.target(cx),
         };
         let engine = self.engine.clone();
         let palette = cx.new(|cx| CommandPalette::new(engine, context, query, window, cx));
@@ -656,6 +658,11 @@ impl Workspace {
             PaletteEvent::OpenPaper(item) if item.has_pdf => self.open_item(item, cx),
             PaletteEvent::OpenPaper(item) => self.reveal(&item.id, cx),
             PaletteEvent::ShowScope(scope) => self.set_scope(scope.clone(), cx),
+            PaletteEvent::Change(change) => {
+                if let Some(paper) = self.target(cx) {
+                    self.change_membership(&paper.id, change, window, cx);
+                }
+            }
             PaletteEvent::Run(action) => {
                 // After the focus is back, so the action reaches that view.
                 let action = action.boxed_clone();
@@ -803,19 +810,34 @@ impl Workspace {
                     .update(cx, |previews, cx| previews.picture(id, cx))
             });
             let labels = self.labels(item);
+            let menu = self.paper_menu(&item.id, cx);
             line = line.child(
-                cards::card(item, &labels, picture, width, row.height, selected, cx)
-                    .id(card_index)
-                    .role(Role::ListItem)
-                    .aria_label(item.title.clone())
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        this.selected = Some(card_index);
-                        if event.click_count() == 2 {
-                            this.open(card_index, cx);
-                        }
-                        cx.notify();
-                    }))
-                    .test_support(),
+                div()
+                    .id(("paper-menu", card_index))
+                    .flex_none()
+                    .child(
+                        cards::card(item, &labels, picture, width, row.height, selected, cx)
+                            .id(card_index)
+                            .role(Role::ListItem)
+                            .aria_label(item.title.clone())
+                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                this.selected = Some(card_index);
+                                if event.click_count() == 2 {
+                                    this.open(card_index, cx);
+                                }
+                                cx.notify();
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.selected = Some(card_index);
+                                    cx.notify();
+                                }),
+                            )
+                            .test_support(),
+                    )
+                    .context_menu(menu)
+                    .occlude(true),
             );
         }
         line.into_any_element()
@@ -852,18 +874,33 @@ impl Workspace {
         let Some(item) = self.items.get(index) else {
             return div().into_any_element();
         };
-        cards::list_row(item, &self.labels(item), self.selected == Some(index), cx)
-            .id(index)
-            .role(Role::ListItem)
-            .aria_label(item.title.clone())
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                this.selected = Some(index);
-                if event.click_count() == 2 {
-                    this.open(index, cx);
-                }
-                cx.notify();
-            }))
-            .test_support()
+        let menu = self.paper_menu(&item.id, cx);
+        div()
+            .id(("paper-menu", index))
+            .w_full()
+            .child(
+                cards::list_row(item, &self.labels(item), self.selected == Some(index), cx)
+                    .id(index)
+                    .role(Role::ListItem)
+                    .aria_label(item.title.clone())
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        this.selected = Some(index);
+                        if event.click_count() == 2 {
+                            this.open(index, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            this.selected = Some(index);
+                            cx.notify();
+                        }),
+                    )
+                    .test_support(),
+            )
+            .context_menu(menu)
+            .occlude(true)
             .into_any_element()
     }
 
@@ -1839,6 +1876,197 @@ impl Workspace {
             Err(error) => eprintln!("paper-app: cannot make the BibTeX: {error}"),
         }
     }
+
+    /// The paper the paper commands and shortcuts act on: the paper of the
+    /// reader tab in front, else the selected card.
+    fn target(&self, cx: &App) -> Option<ItemRow> {
+        if let Some(item) = self.inspected(cx) {
+            return Some(item.clone());
+        }
+        // A search or a scope can hide the reader's paper from the list.
+        let id = self.front_reader()?.read(cx).item_id.clone();
+        self.engine
+            .list_items(&ItemQuery::default())
+            .ok()?
+            .into_iter()
+            .find(|item| item.id == id)
+    }
+
+    fn with_target(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Self, ItemRow, &mut Window, &mut Context<Self>),
+    ) {
+        if let Some(item) = self.target(cx) {
+            f(self, item, window, cx);
+        }
+    }
+
+    /// The paper menu of a card or a list row. It reads the paper when it
+    /// opens, so a card costs only its id each frame.
+    fn paper_menu(
+        &self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let (workspace, id) = (cx.entity().downgrade(), id.to_string());
+        move |menu, window, cx| {
+            let facts = workspace.upgrade().and_then(|workspace| {
+                let this = workspace.read(cx);
+                let item = this.items.iter().find(|item| item.id == id)?.clone();
+                Some(crate::item_menu::Facts {
+                    item,
+                    collections: this.collections.clone(),
+                    tags: this.tags.clone(),
+                })
+            });
+            match facts {
+                Some(facts) => crate::item_menu::build(menu, facts, &workspace, window, cx),
+                None => menu,
+            }
+        }
+    }
+
+    pub fn edit_paper(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        crate::paper_dialogs::edit(self.engine.clone(), id, window, cx);
+    }
+
+    /// Asks, then deletes the paper.
+    pub fn ask_delete(&mut self, item: &ItemRow, window: &mut Window, cx: &mut Context<Self>) {
+        let (this, id) = (cx.entity().downgrade(), item.id.clone());
+        crate::paper_dialogs::confirm_delete(&item.title, window, cx, move |_, cx| {
+            _ = this.update(cx, |this, cx| this.delete(&id, cx));
+        });
+    }
+
+    fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        // The next paper takes the selection, or the one before the last.
+        // The reload that follows the delete keeps it by its id.
+        if let Some(index) = self.items.iter().position(|item| item.id == id)
+            && self.selected == Some(index)
+        {
+            self.selected = if index + 1 < self.items.len() {
+                Some(index + 1)
+            } else {
+                index.checked_sub(1)
+            };
+        }
+        while let Some(tab) = self
+            .readers
+            .iter()
+            .position(|reader| reader.read(cx).item_id == id)
+        {
+            self.close_tab(tab, cx);
+        }
+        if let Err(error) = self.engine.delete_items(&[id.to_string()]) {
+            eprintln!("paper-app: cannot delete the paper: {error}");
+        }
+    }
+
+    pub fn set_read(&mut self, id: &str, read: bool) {
+        if let Err(error) = self.engine.set_read(&[id.to_string()], read) {
+            eprintln!("paper-app: cannot mark the paper as read: {error}");
+        }
+    }
+
+    /// Shows the paper's PDF in the system's file manager. The file stays
+    /// as it is.
+    pub fn reveal_pdf(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(pdf_id) = self
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .and_then(|item| item.pdf_id.clone())
+            .or_else(|| self.target(cx).filter(|item| item.id == id)?.pdf_id)
+        else {
+            return;
+        };
+        match self.engine.attachment_file(&pdf_id) {
+            Ok(file) => cx.reveal_path(std::path::Path::new(&file.path)),
+            Err(error) => eprintln!("paper-app: cannot find the PDF: {error}"),
+        }
+    }
+
+    /// Puts the paper in a collection or under a tag, or takes it out. A
+    /// new collection or tag first asks for its name.
+    pub fn change_membership(
+        &mut self,
+        id: &str,
+        change: &Membership,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = [id.to_string()];
+        let result = match change {
+            Membership::Collection {
+                id: collection,
+                add: true,
+            } => self.engine.add_to_collection(collection, &ids),
+            Membership::Collection {
+                id: collection,
+                add: false,
+            } => self.engine.remove_from_collection(collection, &ids),
+            Membership::Tag { name, add } => self.set_tagged(id, name, *add),
+            Membership::NewCollection | Membership::NewTag => {
+                let new_tag = matches!(change, Membership::NewTag);
+                let (title, placeholder) = if new_tag {
+                    ("New Tag", "Tag Name")
+                } else {
+                    ("New Collection", "Collection Name")
+                };
+                let (this, id) = (cx.entity().downgrade(), id.to_string());
+                crate::paper_dialogs::ask_name(
+                    title,
+                    placeholder,
+                    window,
+                    cx,
+                    move |name, _, cx| {
+                        _ = this.update(cx, |this, _| {
+                            let result = if new_tag {
+                                this.set_tagged(&id, &name, true)
+                            } else {
+                                this.engine
+                                    .create_collection(&name, None)
+                                    .and_then(|collection| {
+                                        this.engine.add_to_collection(
+                                            &collection,
+                                            std::slice::from_ref(&id),
+                                        )
+                                    })
+                            };
+                            if let Err(error) = result {
+                                eprintln!("paper-app: cannot add {name}: {error}");
+                            }
+                        });
+                    },
+                );
+                Ok(())
+            }
+        };
+        if let Err(error) = result {
+            eprintln!("paper-app: cannot change the paper's collections or tags: {error}");
+        }
+    }
+
+    /// Adds the tag to the paper's tags or takes it away; the engine sets
+    /// all of a paper's tags at once.
+    fn set_tagged(&self, id: &str, name: &str, add: bool) -> Result<(), paper_engine::PaperError> {
+        let mut names: Vec<String> = self
+            .engine
+            .item_detail(id)?
+            .tags
+            .into_iter()
+            .map(|tag| tag.name)
+            .collect();
+        let had = names.iter().any(|tag| tag.eq_ignore_ascii_case(name));
+        match (add, had) {
+            (true, false) => names.push(name.to_string()),
+            (false, true) => names.retain(|tag| !tag.eq_ignore_ascii_case(name)),
+            _ => return Ok(()),
+        }
+        self.engine.set_tags(id, &names)
+    }
 }
 
 impl Render for Workspace {
@@ -1944,6 +2172,44 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_commands))
             .on_action(cx.listener(Self::add_by_doi))
             .on_action(cx.listener(Self::toggle_note_preview))
+            // The paper commands, on the selected paper or the reader's.
+            .on_action(cx.listener(|this, _: &EditPaper, window, cx| {
+                this.with_target(window, cx, |this, item, window, cx| {
+                    this.edit_paper(&item.id, window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &DeletePaper, window, cx| {
+                this.with_target(window, cx, |this, item, window, cx| {
+                    this.ask_delete(&item, window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFavorite, window, cx| {
+                this.with_target(window, cx, |this, item, _, cx| {
+                    this.set_favorite(&item.id, !item.favorite, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRead, window, cx| {
+                this.with_target(window, cx, |this, item, _, _| {
+                    this.set_read(&item.id, !crate::item_menu::is_read(&item))
+                })
+            }))
+            .on_action(cx.listener(|this, _: &CopyBibtex, window, cx| {
+                this.with_target(window, cx, |this, item, _, cx| {
+                    this.copy_bibtex(&item.id, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &CopyDoi, window, cx| {
+                this.with_target(window, cx, |_, item, _, cx| {
+                    if let Some(doi) = item.doi {
+                        cx.write_to_clipboard(ClipboardItem::new_string(doi));
+                    }
+                })
+            }))
+            .on_action(cx.listener(|this, _: &RevealPdf, window, cx| {
+                this.with_target(window, cx, |this, item, _, cx| {
+                    this.reveal_pdf(&item.id, cx)
+                })
+            }))
             // The reader's keys when the focus is outside the reader.
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.with_front_reader(cx, |reader, cx| reader.go_back(cx))
