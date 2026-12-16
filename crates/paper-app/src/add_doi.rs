@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::Identifier;
@@ -103,7 +103,7 @@ impl AddDoi {
 }
 
 impl Render for AddDoi {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let text_empty = self.input.read(cx).value().trim().is_empty();
         let card = self.shown.clone().map(|typed| {
             let this = cx.entity().downgrade();
@@ -126,6 +126,13 @@ impl Render for AddDoi {
             };
             works::card(card, false, on, cx)
         });
+        let field = crate::palette::field(
+            Input::new(&self.input)
+                .cleanable(true)
+                .aria_label("DOI, doi.org link, or arXiv ID"),
+            IconName::Plus,
+            cx,
+        );
         let theme = cx.theme();
         let (muted, border, popover) = (theme.muted_foreground, theme.border, theme.popover);
         // The hint while there is no card: what to type, or why the text is
@@ -148,7 +155,7 @@ impl Render for AddDoi {
             .flex()
             .flex_col()
             .items_center()
-            .pt(metrics::PALETTE_TOP)
+            .pt(metrics::popup_top(window.viewport_size().height))
             // Escape closes the popup at once, also with text in the field.
             .capture_action(cx.listener(|_, _: &Escape, _, cx| {
                 cx.stop_propagation();
@@ -166,13 +173,11 @@ impl Render for AddDoi {
             .child(
                 div()
                     .id("add-doi-panel")
-                    .w(metrics::ADD_DOI_WIDTH)
+                    .w(metrics::POPUP_WIDTH)
                     .max_w(relative(0.9))
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
-                    .p(px(12.))
-                    .rounded(metrics::PALETTE_RADIUS)
+                    .rounded(metrics::POPUP_RADIUS)
                     .bg(popover)
                     .border_1()
                     .border_color(border)
@@ -180,27 +185,16 @@ impl Render for AddDoi {
                     .role(Role::Dialog)
                     .aria_label("Add Paper by DOI")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(field)
                     .child(
-                        Input::new(&self.input)
-                            .large()
-                            .cleanable(true)
-                            .aria_label("DOI, doi.org link, or arXiv ID")
-                            .prefix(Icon::new(IconName::Plus).size_4().text_color(muted)),
-                    )
-                    .when_some(hint, |panel, hint| {
-                        panel.child(
-                            div()
-                                .px(px(2.))
-                                .text_size(px(12.))
-                                .text_color(muted)
-                                .child(hint),
-                        )
-                    })
-                    .when_some(card, |panel, card| {
-                        panel
-                            .child(div().h(px(1.)).bg(border))
-                            .child(card.px(px(2.)))
-                    }),
+                        div()
+                            .px(metrics::POPUP_INSET)
+                            .py(metrics::POPUP_BODY_PADDING)
+                            .when_some(hint, |body, hint| {
+                                body.text_size(px(13.)).text_color(muted).child(hint)
+                            })
+                            .children(card),
+                    ),
             )
     }
 }

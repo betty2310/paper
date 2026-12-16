@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 /// Sizes of the layout.
 pub mod metrics {
-    use gpui_kit::{Pixels, px};
+    use gpui_kit::{Pixels, Rems, px, rems};
 
     pub const WINDOW_WIDTH: Pixels = px(1180.);
     pub const WINDOW_HEIGHT: Pixels = px(760.);
@@ -121,15 +121,31 @@ pub mod metrics {
     pub const NOTE_RADIUS: Pixels = px(8.);
     /// Rendered headings by level, smaller than a page's for the sidebar.
     pub const NOTE_HEADING_SIZES: [f32; 3] = [17., 15., 13.];
-    /// The command palette: a panel near the top of the window, as in Zed.
-    pub const PALETTE_WIDTH: Pixels = px(600.);
-    pub const PALETTE_TOP: Pixels = px(64.);
-    pub const PALETTE_LIST_HEIGHT: Pixels = px(380.);
-    pub const PALETTE_RADIUS: Pixels = px(12.);
-    /// The Add Paper by DOI popup: as wide as a card in the reader, with
-    /// room for the field's padding.
-    pub const ADD_DOI_WIDTH: Pixels = px(440.);
-    /// Between a palette row's icon and its text.
+    /// The command palette and the Add Paper by DOI popup: one panel with a
+    /// large field at its top, as in Spotlight and Raycast. Both share the
+    /// width, the field, and the place in the window, so switching between
+    /// them keeps the field still.
+    pub const POPUP_WIDTH: Pixels = px(680.);
+    pub const POPUP_RADIUS: Pixels = px(12.);
+    pub const POPUP_FIELD_HEIGHT: Pixels = px(52.);
+    pub const POPUP_FIELD_TEXT: Pixels = px(18.);
+    /// The least space between a popup and the window's top or bottom.
+    pub const POPUP_MARGIN: Pixels = px(24.);
+    /// Where the text of the field and of the body starts: the palette
+    /// list's padding (a quarter rem) and its rows' (half a rem), so the
+    /// field, the rows, and the DOI popup's card start at one edge.
+    pub const POPUP_INSET: Rems = rems(0.75);
+    /// Above and below the DOI popup's hint or card.
+    pub const POPUP_BODY_PADDING: Pixels = px(12.);
+    pub const PALETTE_LIST_HEIGHT: Pixels = px(400.);
+    /// The text of a palette row, and the authors line under a paper.
+    pub const PALETTE_ROW_TEXT: Pixels = px(15.);
+    pub const PALETTE_ROW_DETAIL: Pixels = px(12.);
+    /// Added above and below a row's content, over the list's own padding.
+    pub const PALETTE_ROW_PADDING: Pixels = px(3.);
+    /// The icons of the field and of the rows, and the gap to their text,
+    /// so the text of the field and of the rows starts at one edge.
+    pub const PALETTE_ICON: Pixels = px(18.);
     pub const PALETTE_ICON_GAP: Pixels = px(10.);
     /// A tag's color dot, in place of a command's icon.
     pub const PALETTE_TAG_DOT: Pixels = px(8.);
@@ -150,6 +166,24 @@ pub mod metrics {
     pub const MIN_ZOOM: f32 = 0.5;
     pub const MAX_ZOOM: f32 = 4.;
     pub const ZOOM_STEP: f32 = 1.25;
+
+    /// Where a popup's top edge sits in a window this tall: a third of the
+    /// way down, as in Spotlight. A shorter window moves it up so the whole
+    /// list still fits, but not above a fifth of the way down; below that
+    /// the list gets shorter.
+    pub fn popup_top(window_height: Pixels) -> Pixels {
+        let tallest = POPUP_FIELD_HEIGHT + PALETTE_LIST_HEIGHT + POPUP_MARGIN;
+        (window_height - tallest)
+            .min(window_height / 3.)
+            .max(window_height / 5.)
+    }
+
+    /// The palette's list height in a window this tall: shorter when the
+    /// window has no room for all of it under the field.
+    pub fn palette_list_height(window_height: Pixels) -> Pixels {
+        let room = window_height - popup_top(window_height) - POPUP_FIELD_HEIGHT - POPUP_MARGIN;
+        PALETTE_LIST_HEIGHT.min(room)
+    }
 
     /// The width of the content in a window this wide. The open panels and
     /// the borders beside the content take the rest.

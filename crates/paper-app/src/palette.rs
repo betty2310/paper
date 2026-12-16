@@ -11,6 +11,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::actions::{Cancel, Confirm};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -103,6 +104,8 @@ enum Section {
 pub struct CommandPalette {
     engine: Arc<Engine>,
     state: Entity<CommandState>,
+    /// The palette's own field, larger than the one `Command` draws.
+    input: Entity<InputState>,
     commands: Vec<PaletteCommand>,
     papers: Vec<ItemRow>,
     /// The commands that match the query, best first: the index into
@@ -111,6 +114,7 @@ pub struct CommandPalette {
     /// The words of the paper query, for the title highlights.
     words: Vec<String>,
     sections: Vec<Section>,
+    _input_events: Subscription,
 }
 
 impl EventEmitter<PaletteEvent> for CommandPalette {}
@@ -124,19 +128,39 @@ impl CommandPalette {
         cx: &mut Context<Self>,
     ) -> Self {
         let state = cx.new(|cx| CommandState::new(window, cx));
-        state.update(cx, |state, cx| {
-            state.set_query(query.to_string(), window, cx);
-            state.focus(window, cx);
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search papers, or type > for commands")
         });
+        input.update(cx, |input, cx| {
+            input.set_value(query.to_string(), window, cx);
+            input.focus(window, cx);
+        });
+        let input_events = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if let InputEvent::Change = event {
+                    let query = input.read(cx).value();
+                    this.search(&query);
+                    // `Command` has no field of its own here; its query only
+                    // moves the highlight back to the first row.
+                    this.state
+                        .update(cx, |state, cx| state.set_query(query, window, cx));
+                    cx.notify();
+                }
+            },
+        );
         let commands = commands(&engine, &context);
         let mut palette = Self {
             engine,
             state,
+            input,
             commands,
             papers: Vec::new(),
             matches: Vec::new(),
             words: Vec::new(),
             sections: Vec::new(),
+            _input_events: input_events,
         };
         palette.search(query);
         palette
@@ -238,13 +262,12 @@ impl CommandPalette {
         CommandItem::new().label(label).child(move |_, cx| {
             let theme = cx.theme();
             let muted = theme.muted_foreground;
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(metrics::PALETTE_ICON_GAP)
-                .child(Icon::new(icon.clone()).size_4().text_color(muted))
+            row()
+                .child(
+                    Icon::new(icon.clone())
+                        .size(metrics::PALETTE_ICON)
+                        .text_color(muted),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -254,14 +277,14 @@ impl CommandPalette {
                         .child(
                             div()
                                 .font_family(crate::theme::title_font(cx))
-                                .text_size(px(14.))
+                                .text_size(metrics::PALETTE_ROW_TEXT)
                                 .truncate()
                                 .child(highlighted(title.clone(), &highlights, cx)),
                         )
                         .when(!subtitle.is_empty(), |column| {
                             column.child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(metrics::PALETTE_ROW_DETAIL)
                                     .text_color(muted)
                                     .truncate()
                                     .child(subtitle.clone()),
@@ -285,18 +308,16 @@ impl CommandPalette {
             .label(label.clone())
             .child(move |window, cx| {
                 let muted = cx.theme().muted_foreground;
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(metrics::PALETTE_ICON_GAP)
+                row()
+                    .text_size(metrics::PALETTE_ROW_TEXT)
                     .child(match &glyph {
-                        Glyph::Icon(icon) => {
-                            icon.clone().size_4().text_color(muted).into_any_element()
-                        }
+                        Glyph::Icon(icon) => icon
+                            .clone()
+                            .size(metrics::PALETTE_ICON)
+                            .text_color(muted)
+                            .into_any_element(),
                         Glyph::Dot(color) => div()
-                            .size_4()
+                            .size(metrics::PALETTE_ICON)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -324,23 +345,21 @@ impl CommandPalette {
 }
 
 impl Render for CommandPalette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.entity().downgrade();
+        let window_height = window.viewport_size().height;
+        let input = self.input.clone();
         let mut command = Command::new(&self.state)
+            .searchable(false)
             .filterable(false)
-            .placeholder("Search papers, or type > for commands")
-            .aria_label("Command palette")
-            .max_h(metrics::PALETTE_LIST_HEIGHT)
-            .large()
-            .on_query({
-                let palette = palette.clone();
-                move |query, _, cx| {
-                    let _ = palette.update(cx, |palette, cx| {
-                        palette.search(query);
-                        cx.notify();
-                    });
-                }
+            .header(move |_, _, cx| {
+                field(
+                    Input::new(&input).aria_label("Command palette"),
+                    IconName::Search,
+                    cx,
+                )
             })
+            .max_h(metrics::palette_list_height(window_height))
             .on_confirm(move |path, _, cx| {
                 let _ = palette.update(cx, |palette, cx| palette.confirm(path, cx));
             })
@@ -384,7 +403,7 @@ impl Render for CommandPalette {
             .flex()
             .flex_col()
             .items_center()
-            .pt(metrics::PALETTE_TOP)
+            .pt(metrics::popup_top(window_height))
             // Escape closes the palette at once, also with text in the field.
             .capture_action(cx.listener(|_, _: &Cancel, _, cx| {
                 cx.stop_propagation();
@@ -403,16 +422,53 @@ impl Render for CommandPalette {
             )
             .child(
                 div()
-                    .w(metrics::PALETTE_WIDTH)
+                    .w(metrics::POPUP_WIDTH)
                     .max_w(relative(0.9))
-                    .rounded(metrics::PALETTE_RADIUS)
+                    .rounded(metrics::POPUP_RADIUS)
                     .shadow_xl()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // `Command` draws itself on the theme's raised surface,
                     // `popover`, with the theme's border.
-                    .child(command.rounded(metrics::PALETTE_RADIUS)),
+                    .child(command.rounded(metrics::POPUP_RADIUS)),
             )
     }
+}
+
+/// The large field at the top of the palette and of the Add Paper by DOI
+/// popup: borderless, on the panel's own surface, with a rule under it.
+pub fn field(input: Input, icon: impl Into<Icon>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let icon: Icon = icon.into();
+    div()
+        .flex_none()
+        .px(metrics::POPUP_INSET)
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            input
+                .large()
+                .appearance(false)
+                .p_0()
+                .h(metrics::POPUP_FIELD_HEIGHT)
+                .text_size(metrics::POPUP_FIELD_TEXT)
+                .gap(metrics::PALETTE_ICON_GAP)
+                .prefix(
+                    icon.size(metrics::PALETTE_ICON)
+                        .text_color(theme.muted_foreground),
+                ),
+        )
+}
+
+/// A palette row's content: its icon and text, a little taller than
+/// `Command`'s own rows so the larger text has room.
+fn row() -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(metrics::PALETTE_ICON_GAP)
+        .py(metrics::PALETTE_ROW_PADDING)
 }
 
 fn action(label: &str, icon: impl Into<Icon>, action: impl Action) -> PaletteCommand {
