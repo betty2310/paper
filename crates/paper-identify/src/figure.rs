@@ -13,8 +13,10 @@ use regex::Regex;
 
 use crate::PdfFile;
 
-/// Pages searched for the first figure.
-pub const FIGURE_PAGES: usize = 4;
+/// Pages searched for the first figure. Short papers such as Adam and
+/// Batch Normalization put Figure 1 on page 6. The search stops at the
+/// first caption, so only a paper without one reads all of these pages.
+pub const FIGURE_PAGES: usize = 8;
 /// The largest vertical gap, in points, between two parts of one figure.
 const PART_GAP: f32 = 20.0;
 /// Room left around the figure in the crop, in points.
