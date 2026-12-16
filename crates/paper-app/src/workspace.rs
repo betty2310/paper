@@ -802,8 +802,9 @@ impl Workspace {
                 self.previews
                     .update(cx, |previews, cx| previews.picture(id, cx))
             });
+            let labels = self.labels(item);
             line = line.child(
-                cards::card(item, picture, width, row.height, selected, cx)
+                cards::card(item, &labels, picture, width, row.height, selected, cx)
                     .id(card_index)
                     .role(Role::ListItem)
                     .aria_label(item.title.clone())
@@ -820,11 +821,38 @@ impl Workspace {
         line.into_any_element()
     }
 
+    /// The names of the item's collections and tags, in the sidebar's order.
+    /// The collection or tag the library shows is left out, since every
+    /// paper in it would repeat it.
+    fn labels(&self, item: &ItemRow) -> cards::Labels {
+        let shown = |id: &str| match &self.query.scope {
+            Scope::Collection { id: scope } | Scope::Tag { id: scope } => scope == id,
+            _ => false,
+        };
+        cards::Labels {
+            collections: self
+                .collections
+                .iter()
+                .filter(|node| item.collection_ids.contains(&node.id) && !shown(&node.id))
+                .map(|node| node.name.clone().into())
+                .collect(),
+            tags: self
+                .tags
+                .iter()
+                .filter(|tag| item.tag_ids.contains(&tag.id) && !shown(&tag.id))
+                .map(|tag| {
+                    let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
+                    (tag.name.clone().into(), color)
+                })
+                .collect(),
+        }
+    }
+
     fn render_list_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(index) else {
             return div().into_any_element();
         };
-        cards::list_row(item, self.selected == Some(index), cx)
+        cards::list_row(item, &self.labels(item), self.selected == Some(index), cx)
             .id(index)
             .role(Role::ListItem)
             .aria_label(item.title.clone())

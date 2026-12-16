@@ -14,6 +14,15 @@ use paper_engine::{ItemRow, LookupStatus};
 use crate::previews::{Previews, UNKNOWN_SHAPE};
 use crate::theme::metrics;
 
+/// The widest the labels after a title in the list view grow, so a paper
+/// with many tags leaves the title room.
+const LIST_LABELS_MAX_WIDTH: Pixels = px(240.);
+/// How much faster than the title the labels shrink in the list view.
+const LIST_LABELS_SHRINK: f32 = 100.;
+/// The list row's leading padding, which holds the unread dot.
+const LIST_DOT_GUTTER: Pixels = px(16.);
+const UNREAD_DOT: Pixels = px(6.);
+
 /// The card's shape (width to height) for the layout: its picture's shape,
 /// or 1:1 for the letter tile of a paper without a PDF.
 pub fn shape(item: &ItemRow, previews: &Previews) -> f32 {
@@ -23,9 +32,25 @@ pub fn shape(item: &ItemRow, previews: &Previews) -> f32 {
     }
 }
 
-/// One card: the figure well, then the title, the metadata, and the tag line.
+/// The names of a paper's collections and tags, which the workspace looks
+/// up from the item's ids.
+#[derive(Default)]
+pub struct Labels {
+    pub collections: Vec<SharedString>,
+    /// Each tag's name and its own color, if it has one.
+    pub tags: Vec<(SharedString, Option<Hsla>)>,
+}
+
+impl Labels {
+    fn is_empty(&self) -> bool {
+        self.collections.is_empty() && self.tags.is_empty()
+    }
+}
+
+/// One card: the figure well, then the title, the metadata, and the labels.
 pub fn card(
     item: &ItemRow,
+    labels: &Labels,
     picture: Option<Arc<RenderImage>>,
     width: f32,
     height: f32,
@@ -105,24 +130,30 @@ pub fn card(
         )
         .child(
             div()
+                .relative()
                 .px(px(2.))
                 .h(px(34.))
-                .overflow_hidden()
-                .font_family(crate::theme::title_font(cx))
-                .text_size(px(13.))
-                .line_height(px(17.))
-                .line_clamp(2)
-                .text_ellipsis()
-                .text_color(if identified {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
+                // The unread dot hangs in the gap beside the card, so the
+                // text keeps its edge and the dot is not read as a tag's.
+                .when(unread(item), |title| {
+                    title.child(unread_dot(cx).absolute().left(px(-8.)).top(px(6.)))
                 })
-                .child(if item.favorite {
-                    format!("★ {}", item.title)
-                } else {
-                    item.title.clone()
-                }),
+                .child(
+                    div()
+                        .size_full()
+                        .overflow_hidden()
+                        .font_family(crate::theme::title_font(cx))
+                        .text_size(px(13.))
+                        .line_height(px(17.))
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .text_color(if identified {
+                            theme.foreground
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(title(item, cx)),
+                ),
         )
         .child(
             div()
@@ -134,11 +165,98 @@ pub fn card(
                 .truncate()
                 .child(meta),
         )
+        .when_some(labels_line(labels, cx), |card, line| {
+            card.child(
+                line.px(px(2.))
+                    .h(px(15.))
+                    .text_size(px(11.))
+                    .line_height(px(15.)),
+            )
+        })
 }
 
-/// One line of the list view: the title, then the authors, the journal, and
-/// the year in columns.
-pub fn list_row(item: &ItemRow, selected: bool, cx: &App) -> Div {
+/// The title, after an accent star when the paper is a favorite.
+fn title(item: &ItemRow, cx: &App) -> StyledText {
+    if !item.favorite {
+        return StyledText::new(item.title.clone());
+    }
+    let star = HighlightStyle {
+        color: Some(cx.theme().primary),
+        ..HighlightStyle::default()
+    };
+    StyledText::new(format!("★ {}", item.title)).with_highlights([(0.."★".len(), star)])
+}
+
+/// A paper with a PDF that was never opened. The sidebar's Unread list also
+/// holds papers without a PDF, but those cannot be read, so they get no dot.
+fn unread(item: &ItemRow) -> bool {
+    item.has_pdf && item.last_page.is_none()
+}
+
+/// The accent dot of an unread paper, as in Mail.
+fn unread_dot(cx: &App) -> Div {
+    div()
+        .flex_none()
+        .size(UNREAD_DOT)
+        .rounded_full()
+        .bg(cx.theme().primary)
+}
+
+/// The paper's collections after a folder icon, then each tag after a dot in
+/// its color, in one muted line that ends with an ellipsis when it is too
+/// long. `None` when the paper has neither.
+fn labels_line(labels: &Labels, cx: &App) -> Option<Div> {
+    if labels.is_empty() {
+        return None;
+    }
+    let muted = cx.theme().muted_foreground;
+    let mut text = labels.collections.join(", ");
+    let mut dots = Vec::new();
+    for (name, color) in &labels.tags {
+        if !text.is_empty() {
+            text.push_str("   ");
+        }
+        let start = text.len();
+        text.push('●');
+        dots.push((
+            start..text.len(),
+            HighlightStyle {
+                color: Some(color.unwrap_or(muted)),
+                ..HighlightStyle::default()
+            },
+        ));
+        text.push(' ');
+        text.push_str(name);
+    }
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .min_w_0()
+            .text_color(muted)
+            .when(!labels.collections.is_empty(), |line| {
+                line.child(
+                    Icon::new(Lucide::Folder)
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(muted),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(StyledText::new(text).with_highlights(dots)),
+            ),
+    )
+}
+
+/// One line of the list view: the title and its labels, then the authors,
+/// the journal, and the year in columns. An unread paper's dot sits in the
+/// row's leading padding, so the columns do not move.
+pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let identified = item.lookup_status == LookupStatus::Done;
     let muted = theme.muted_foreground;
@@ -159,15 +277,25 @@ pub fn list_row(item: &ItemRow, selected: bool, cx: &App) -> Div {
     // `uniform_list` lays each row out on its own, so only a full width
     // lines the columns up from row to row.
     div()
+        .relative()
         .w_full()
         .h(metrics::LIST_ROW_HEIGHT)
-        .px(px(10.))
+        .pl(LIST_DOT_GUTTER)
+        .pr(px(10.))
         .flex()
         .items_center()
         .gap(px(12.))
         .rounded(px(6.))
         .when(selected, |row| row.bg(theme.list_active))
         .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
+        .when(unread(item), |row| {
+            row.child(
+                unread_dot(cx)
+                    .absolute()
+                    .left((LIST_DOT_GUTTER - UNREAD_DOT) / 2.)
+                    .top((metrics::LIST_ROW_HEIGHT - UNREAD_DOT) / 2.),
+            )
+        })
         .child(
             Icon::new(if item.has_pdf {
                 Lucide::FileText
@@ -178,17 +306,31 @@ pub fn list_row(item: &ItemRow, selected: bool, cx: &App) -> Div {
             .text_color(muted),
         )
         .child(
+            // The labels give up their width before the title does, so a
+            // narrow window still shows the title and the labels get what
+            // is left.
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .font_family(crate::theme::title_font(cx))
-                .text_size(px(13.))
-                .text_color(if identified { theme.foreground } else { muted })
-                .child(if item.favorite {
-                    format!("★ {}", item.title)
-                } else {
-                    item.title.clone()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(crate::theme::title_font(cx))
+                        .text_size(px(13.))
+                        .text_color(if identified { theme.foreground } else { muted })
+                        .child(title(item, cx)),
+                )
+                .when_some(labels_line(labels, cx), |cell, line| {
+                    let mut line = line
+                        .max_w(LIST_LABELS_MAX_WIDTH)
+                        .overflow_hidden()
+                        .text_size(px(12.));
+                    line.style().flex_shrink = Some(LIST_LABELS_SHRINK);
+                    cell.child(line)
                 }),
         )
         .child(column(metrics::LIST_AUTHORS_WIDTH, authors))
