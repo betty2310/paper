@@ -37,6 +37,7 @@ gpui_kit::assets::icon_assets!(
         StickyNote,
         PencilLine,
         Quote,
+        GalleryVertical,
         FileText,
         PanelLeft,
         PanelRight,

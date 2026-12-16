@@ -24,6 +24,7 @@
 
 mod history;
 mod search;
+mod thumbnails;
 mod toolbar;
 
 use std::cell::RefCell;
@@ -47,6 +48,7 @@ use paper_pdf::{DocumentId, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, 
 
 use self::history::{History, Place};
 use self::search::Search;
+use self::thumbnails::Thumbnails;
 use self::toolbar::Fields;
 use crate::markup::{self, BarTarget, LastColor};
 use crate::theme::metrics;
@@ -254,6 +256,8 @@ pub struct Reader {
     pages: HashMap<usize, PageImage>,
     rendering: HashSet<usize>,
     visible: Range<usize>,
+    /// The sidebar's Pages view.
+    thumbnails: Thumbnails,
     /// The characters of each page drawn so far, for selection.
     texts: HashMap<usize, Arc<Vec<TextChar>>>,
     reading_text: HashSet<usize>,
@@ -431,6 +435,7 @@ impl Reader {
             pages: HashMap::new(),
             rendering: HashSet::new(),
             visible: 0..0,
+            thumbnails: Thumbnails::default(),
             texts: HashMap::new(),
             reading_text: HashSet::new(),
             annotations: Vec::new(),

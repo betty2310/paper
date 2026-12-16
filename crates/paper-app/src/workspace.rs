@@ -4,9 +4,9 @@
 //!
 //! The Library tab is always open and shows the paper cards; the sidebar
 //! lists the library's scopes and the inspector the selected paper. A reader
-//! tab shows a PDF; its sidebar switches between the PDF's contents, its
-//! highlights, the paper's notes, and its references, and it has no
-//! inspector. Both side panels can be hidden.
+//! tab shows a PDF; its sidebar switches between the PDF's pages, its
+//! contents, its highlights, the paper's notes, and its references, and it
+//! has no inspector. Both side panels can be hidden.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,6 +45,7 @@ use crate::{
 /// What a reader tab's sidebar shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReaderPanel {
+    Pages,
     Contents,
     Highlights,
     Notes,
@@ -52,7 +53,8 @@ enum ReaderPanel {
 }
 
 impl ReaderPanel {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
+        Self::Pages,
         Self::Contents,
         Self::Highlights,
         Self::Notes,
@@ -61,6 +63,7 @@ impl ReaderPanel {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Pages => "Pages",
             Self::Contents => "Contents",
             Self::Highlights => "Highlights",
             Self::Notes => "Notes",
@@ -70,6 +73,7 @@ impl ReaderPanel {
 
     fn icon(self) -> Lucide {
         match self {
+            Self::Pages => Lucide::GalleryVertical,
             Self::Contents => Lucide::TableOfContents,
             Self::Highlights => Lucide::Highlighter,
             Self::Notes => Lucide::StickyNote,
@@ -82,7 +86,7 @@ impl ReaderPanel {
     fn scrolls(self) -> bool {
         match self {
             Self::Contents | Self::Highlights | Self::References => true,
-            Self::Notes => false,
+            Self::Pages | Self::Notes => false,
         }
     }
 }
@@ -149,6 +153,9 @@ pub struct Workspace {
     notes: Vec<Entity<NoteEditor>>,
     /// Whether the Notes view shows the note rendered, for every PDF.
     note_preview: bool,
+    /// The reader whose Pages strip the sidebar showed in the last frame. A
+    /// strip that leaves the screen gives back its bitmaps.
+    strip: Option<WeakEntity<Reader>>,
     focus: FocusHandle,
     /// The inspector's paper, read once per paper and engine change instead
     /// of on each frame.
@@ -254,6 +261,7 @@ impl Workspace {
             reader_panel: ReaderPanel::Contents,
             notes: Vec::new(),
             note_preview: false,
+            strip: None,
             focus,
             detail: None,
             abstract_expanded: false,
@@ -1201,8 +1209,8 @@ impl Workspace {
     }
 
     /// The left panel. On the Library tab it lists the library's scopes,
-    /// collections, and tags; on a reader tab it shows that PDF's contents,
-    /// highlights, notes, or references.
+    /// collections, and tags; on a reader tab it shows that PDF's pages,
+    /// contents, highlights, notes, or references.
     fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.front_reader().cloned() {
             Some(reader) => self.reader_sidebar(&reader, window, cx),
@@ -1400,6 +1408,7 @@ impl Workspace {
             }));
         let panel = self.reader_panel;
         let body = match panel {
+            ReaderPanel::Pages => reader.update(cx, |reader, cx| reader.thumbnail_strip(cx)),
             ReaderPanel::Contents => Self::contents(reader, cx),
             ReaderPanel::Highlights => Self::highlights(reader, cx),
             ReaderPanel::Notes => self.notes(reader, window, cx),
@@ -1438,6 +1447,22 @@ impl Workspace {
             .child(label)
             .child(body)
             .into_any_element()
+    }
+
+    /// Gives back the thumbnails of a Pages strip that left the screen: on
+    /// another panel, another tab, or with the sidebar hidden.
+    fn release_hidden_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let strip = self
+            .front_reader()
+            .filter(|_| self.left_open && self.reader_panel == ReaderPanel::Pages)
+            .map(Entity::downgrade);
+        if strip == self.strip {
+            return;
+        }
+        if let Some(hidden) = self.strip.take().and_then(|strip| strip.upgrade()) {
+            hidden.update(cx, |reader, cx| reader.release_thumbnails(window, cx));
+        }
+        self.strip = strip;
     }
 
     /// The PDF's table of contents. The section that holds the page at the
@@ -1806,6 +1831,7 @@ impl Render for Workspace {
         }
         self.publish_chrome(cx);
         self.release_hidden_note(window, cx);
+        self.release_hidden_strip(window, cx);
         let center = metrics::center_width(window.viewport_size().width, cx)
             - 2. * f32::from(metrics::LIBRARY_PADDING);
         self.layout_rows(center.max(100.), cx);
