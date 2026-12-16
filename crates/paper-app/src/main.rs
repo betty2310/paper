@@ -27,6 +27,7 @@ mod events;
 mod icons;
 mod inspector;
 mod markup;
+mod notes;
 mod palette;
 mod previews;
 mod reader;
@@ -70,7 +71,9 @@ actions!(
         /// The palette with only its commands.
         ShowCommands,
         /// Adds a paper by its DOI, doi.org link, or arXiv ID.
-        AddByDoi
+        AddByDoi,
+        /// Shows the PDF's note rendered, or back in its editor.
+        ToggleNotePreview
     ]
 );
 
@@ -309,6 +312,7 @@ fn init_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Toggle Sidebar", ToggleLeftPanel),
             MenuItem::action("Toggle Inspector", ToggleRightPanel),
+            MenuItem::action("Toggle Note Preview", ToggleNotePreview),
         ]),
         Menu::new("Go").items([
             MenuItem::action("Back", reader::GoBack),
@@ -348,6 +352,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("k"), ToggleCommandPalette, None),
         KeyBinding::new(primary!("shift-p"), ShowCommands, None),
         KeyBinding::new(primary!("l"), AddByDoi, None),
+        KeyBinding::new(primary!("alt-p"), ToggleNotePreview, None),
     ];
     bindings.extend(reader::key_bindings());
     bindings

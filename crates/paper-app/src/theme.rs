@@ -98,6 +98,17 @@ pub mod metrics {
     pub const TOOLBAR_HEIGHT: Pixels = px(40.);
     pub const PAGE_FIELD_WIDTH: Pixels = px(48.);
     pub const SEARCH_FIELD_WIDTH: Pixels = px(240.);
+    /// The note in a PDF's sidebar: the same text size and line height to
+    /// edit and rendered, so switching keeps the text in place.
+    pub const NOTE_TEXT_SIZE: Pixels = px(13.);
+    pub const NOTE_LINE_HEIGHT: Pixels = px(20.);
+    /// gpui-component's large text field pads its text this much; the
+    /// rendered note matches it.
+    pub const NOTE_PADDING_X: Pixels = px(12.);
+    pub const NOTE_PADDING_Y: Pixels = px(10.);
+    pub const NOTE_RADIUS: Pixels = px(8.);
+    /// Rendered headings by level, smaller than a page's for the sidebar.
+    pub const NOTE_HEADING_SIZES: [f32; 3] = [17., 15., 13.];
     /// The command palette: a panel near the top of the window, as in Zed.
     pub const PALETTE_WIDTH: Pixels = px(600.);
     pub const PALETTE_TOP: Pixels = px(64.);

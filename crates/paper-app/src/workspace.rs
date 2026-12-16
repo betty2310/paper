@@ -30,6 +30,7 @@ use paper_pdf::Pdf;
 use crate::add_doi::{AddDoi, AddDoiEvent};
 use crate::cards::{self, layout};
 use crate::events::{ChannelObserver, EngineEvent};
+use crate::notes::NoteEditor;
 use crate::palette::{COMMAND_PREFIX, CommandPalette, PaletteContext, PaletteEvent};
 use crate::previews::Previews;
 use crate::reader::{FindNext, FindPrevious, GoBack, GoForward, GoToPage, Reader};
@@ -38,7 +39,7 @@ use crate::update::{self, CheckResult};
 use crate::works::OpenItem;
 use crate::{
     AddByDoi, CloseTab, Find, FitWidth, NextTab, OpenSelected, PreviousTab, ShowCommands,
-    ToggleCommandPalette, ToggleLeftPanel, ToggleRightPanel, ZoomIn, ZoomOut,
+    ToggleCommandPalette, ToggleLeftPanel, ToggleNotePreview, ToggleRightPanel, ZoomIn, ZoomOut,
 };
 
 /// What a reader tab's sidebar shows.
@@ -73,6 +74,15 @@ impl ReaderPanel {
             Self::Highlights => Lucide::Highlighter,
             Self::Notes => Lucide::StickyNote,
             Self::References => Lucide::Quote,
+        }
+    }
+
+    /// Whether the view scrolls in the sidebar. One that does not fills the
+    /// height under the label and scrolls itself.
+    fn scrolls(self) -> bool {
+        match self {
+            Self::Contents | Self::Highlights | Self::References => true,
+            Self::Notes => false,
         }
     }
 }
@@ -134,9 +144,11 @@ pub struct Workspace {
     /// Whether the Library tab shows the inspector. A reader tab has none.
     right_open: bool,
     reader_panel: ReaderPanel,
-    /// The Notes panel's paper and its note, read once per paper and engine
-    /// change.
-    note: Option<(String, Option<String>)>,
+    /// The notes of the open papers, made when the Notes view first shows
+    /// one and dropped with its tab.
+    notes: Vec<Entity<NoteEditor>>,
+    /// Whether the Notes view shows the note rendered, for every PDF.
+    note_preview: bool,
     focus: FocusHandle,
     /// The inspector's paper, read once per paper and engine change instead
     /// of on each frame.
@@ -175,6 +187,9 @@ impl Workspace {
                         this.reload(&events);
                         if events.contains(&EngineEvent::Items) {
                             this.count_scopes();
+                            for note in &this.notes {
+                                note.update(cx, |note, _| note.library_changed());
+                            }
                         }
                         cx.notify();
                     })
@@ -237,7 +252,8 @@ impl Workspace {
             left_open: true,
             right_open: true,
             reader_panel: ReaderPanel::Contents,
-            note: None,
+            notes: Vec::new(),
+            note_preview: false,
             focus,
             detail: None,
             abstract_expanded: false,
@@ -248,6 +264,7 @@ impl Workspace {
             // here too.
             _save_on_quit: cx.on_app_quit(|this: &mut Self, cx| {
                 this.save_reading_position(cx);
+                this.save_notes(cx);
                 async {}
             }),
             #[cfg(feature = "bench")]
@@ -282,7 +299,6 @@ impl Workspace {
     fn reload(&mut self, events: &[EngineEvent]) {
         if events.contains(&EngineEvent::Items) || events.contains(&EngineEvent::Tags) {
             self.detail = None;
-            self.note = None;
         }
         if events.contains(&EngineEvent::Items) {
             // A change can reorder the list (a new favorite moves to the
@@ -405,6 +421,8 @@ impl Workspace {
             return;
         }
         self.save_reading_position(cx);
+        // The library and other programs then read the note as it shows.
+        self.save_notes(cx);
         self.front = tab;
         self.publish_tabs(cx);
         cx.notify();
@@ -418,7 +436,17 @@ impl Workspace {
         if was_front {
             self.save_reading_position(cx);
         }
-        self.readers.remove(tab);
+        let closed = self.readers.remove(tab);
+        let item_id = closed.read(cx).item_id.clone();
+        if let Some(index) = self
+            .notes
+            .iter()
+            .position(|note| note.read(cx).item_id() == item_id)
+        {
+            self.notes
+                .remove(index)
+                .update(cx, |note, cx| note.save(cx));
+        }
         self.front = match self.front {
             Some(front) if front == tab => tab.checked_sub(1).or(if self.readers.is_empty() {
                 None
@@ -434,6 +462,13 @@ impl Workspace {
 
     fn front_reader(&self) -> Option<&Entity<Reader>> {
         self.front.and_then(|tab| self.readers.get(tab))
+    }
+
+    /// Saves the notes with edits that wait for typing to pause.
+    fn save_notes(&self, cx: &mut App) {
+        for note in &self.notes {
+            note.update(cx, |note, cx| note.save(cx));
+        }
     }
 
     fn save_reading_position(&self, cx: &App) {
@@ -1171,7 +1206,14 @@ impl Workspace {
     fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.front_reader().cloned() {
             Some(reader) => self.reader_sidebar(&reader, window, cx),
-            None => self.library_sidebar(cx),
+            None => div()
+                .id("sidebar")
+                .flex_1()
+                .min_h_0()
+                .pb(metrics::GAP)
+                .overflow_y_scroll()
+                .child(self.library_sidebar(cx))
+                .into_any_element(),
         };
         div()
             .w(metrics::SIDEBAR_WIDTH)
@@ -1182,15 +1224,7 @@ impl Workspace {
             .bg(crate::theme::sidebar_background(cx))
             .text_color(cx.theme().sidebar_foreground)
             .child(self.sidebar_header())
-            .child(
-                div()
-                    .id("sidebar")
-                    .flex_1()
-                    .min_h_0()
-                    .pb(metrics::GAP)
-                    .overflow_y_scroll()
-                    .child(body),
-            )
+            .child(body)
     }
 
     fn library_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1364,15 +1398,44 @@ impl Workspace {
                     )
                     .test_support()
             }));
-        let body = match self.reader_panel {
+        let panel = self.reader_panel;
+        let body = match panel {
             ReaderPanel::Contents => Self::contents(reader, cx),
             ReaderPanel::Highlights => Self::highlights(reader, cx),
-            ReaderPanel::Notes => self.notes(reader, cx),
+            ReaderPanel::Notes => self.notes(reader, window, cx),
             ReaderPanel::References => crate::references::panel(reader, window, cx),
         };
+        let label = group_label(panel.label(), muted)
+            .flex()
+            .items_center()
+            .justify_between()
+            .when(panel == ReaderPanel::Notes, |label| {
+                label.child(self.note_preview_button(cx))
+            });
+        let body = if panel.scrolls() {
+            div()
+                .id("reader-panel")
+                .flex_1()
+                .min_h_0()
+                .pb(metrics::GAP)
+                .overflow_y_scroll()
+                .child(body)
+        } else {
+            div()
+                .id("reader-panel")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(body)
+        };
         div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
             .child(modes)
-            .child(group_label(self.reader_panel.label(), muted))
+            .child(label)
             .child(body)
             .into_any_element()
     }
@@ -1476,22 +1539,101 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The paper's note, read once per paper and engine change.
-    fn notes(&mut self, reader: &Entity<Reader>, cx: &mut Context<Self>) -> AnyElement {
+    /// The paper's note, to edit or rendered.
+    fn notes(
+        &mut self,
+        reader: &Entity<Reader>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let item_id = reader.read(cx).item_id.clone();
-        if self.note.as_ref().is_none_or(|(id, _)| *id != item_id) {
-            let note = self.engine.note(&item_id).ok().flatten();
-            self.note = Some((item_id, note));
+        let note = match self
+            .notes
+            .iter()
+            .find(|note| note.read(cx).item_id() == item_id)
+        {
+            Some(note) => note.clone(),
+            None => {
+                let engine = self.engine.clone();
+                let note = cx.new(|cx| NoteEditor::new(engine, item_id, window, cx));
+                cx.observe(&note, |_, _, cx| cx.notify()).detach();
+                self.notes.push(note.clone());
+                note
+            }
+        };
+        let preview = self.note_preview;
+        note.update(cx, |note, cx| note.view(preview, window, cx))
+    }
+
+    /// Gives the keyboard back to the window when it is in a note editor
+    /// that no longer shows, after a tab switch or a change of view. Keys
+    /// reach the window's shortcuts only through the element in focus, so
+    /// a hidden editor would keep them all.
+    fn release_hidden_note(&self, window: &mut Window, cx: &mut App) {
+        let shown = self
+            .front_reader()
+            .filter(|_| {
+                self.left_open && self.reader_panel == ReaderPanel::Notes && !self.note_preview
+            })
+            .map(|reader| reader.read(cx).item_id.as_str());
+        let hidden_focus = self.notes.iter().any(|note| {
+            let note = note.read(cx);
+            Some(note.item_id()) != shown && note.focus_handle(cx).is_focused(window)
+        });
+        if hidden_focus {
+            window.focus(&self.focus, cx);
         }
-        match self.note.as_ref().and_then(|(_, note)| note.clone()) {
-            Some(note) if !note.trim().is_empty() => div()
-                .px(px(16.))
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .child(note)
-                .into_any_element(),
-            _ => empty_note("This paper has no notes.", cx),
+    }
+
+    /// The button beside the Notes label that switches between the editor
+    /// and the rendered note.
+    fn note_preview_button(&self, cx: &mut Context<Self>) -> Button {
+        let (icon, tooltip) = if self.note_preview {
+            (Lucide::PencilLine, "Edit Note")
+        } else {
+            (Lucide::Eye, "Preview Note")
+        };
+        Button::new("note-preview")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(icon))
+            .tooltip_with_action(tooltip, &ToggleNotePreview, None)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_note_preview(&ToggleNotePreview, window, cx)
+            }))
+    }
+
+    /// Shows the front PDF's note rendered, or back in the editor with the
+    /// keyboard in it.
+    fn toggle_note_preview(
+        &mut self,
+        _: &ToggleNotePreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item_id) = self
+            .front_reader()
+            .map(|reader| reader.read(cx).item_id.clone())
+        else {
+            return;
+        };
+        if self.left_open && self.reader_panel == ReaderPanel::Notes {
+            self.note_preview = !self.note_preview;
+        } else {
+            // From elsewhere the shortcut first brings the note into view.
+            self.left_open = true;
+            self.reader_panel = ReaderPanel::Notes;
         }
+        if !self.note_preview
+            && let Some(note) = self
+                .notes
+                .iter()
+                .find(|note| note.read(cx).item_id() == item_id)
+        {
+            let focus = note.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
     }
 
     /// The right panel beside the Library tab: the selected paper's details.
@@ -1663,6 +1805,7 @@ impl Render for Workspace {
             }
         }
         self.publish_chrome(cx);
+        self.release_hidden_note(window, cx);
         let center = metrics::center_width(window.viewport_size().width, cx)
             - 2. * f32::from(metrics::LIBRARY_PADDING);
         self.layout_rows(center.max(100.), cx);
@@ -1746,6 +1889,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_command_palette))
             .on_action(cx.listener(Self::show_commands))
             .on_action(cx.listener(Self::add_by_doi))
+            .on_action(cx.listener(Self::toggle_note_preview))
             // The reader's keys when the focus is outside the reader.
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.with_front_reader(cx, |reader, cx| reader.go_back(cx))

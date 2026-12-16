@@ -35,6 +35,7 @@ gpui_kit::assets::icon_assets!(
         TableOfContents,
         Highlighter,
         StickyNote,
+        PencilLine,
         Quote,
         FileText,
         PanelLeft,

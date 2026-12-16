@@ -43,7 +43,7 @@ Remaining work for the Rust app:
 - Performance checks
   - The frame check at 120 Hz while the library and the reader scroll, with `--bench`.
   - Memory use on small libraries with real PDFs, against the 400 MB target in `docs/PRD.md`.
-- Features from milestones 1 to 4 that the Rust app does not have yet, such as underline, strikeout, sticky notes, in-document search, links, the annotations panel, notes, export of a PDF with annotations, copy APA, and export .bib.
+- Features from milestones 1 to 4 that the Rust app does not have yet, such as underline, strikeout, sticky notes, in-document search, links, the annotations panel, export of a PDF with annotations, copy APA, and export .bib.
 
 ## After 1.0
 
