@@ -19,8 +19,20 @@ pub mod metrics {
 
     pub const WINDOW_WIDTH: Pixels = px(1180.);
     pub const WINDOW_HEIGHT: Pixels = px(760.);
+    /// The side panels' widths until the user drags an edge, and the range
+    /// a drag keeps them in. The sidebar's least width still fits its top
+    /// row's buttons beside the traffic lights.
     pub const SIDEBAR_WIDTH: Pixels = px(220.);
+    pub const SIDEBAR_MIN_WIDTH: Pixels = px(190.);
+    pub const SIDEBAR_MAX_WIDTH: Pixels = px(400.);
     pub const INSPECTOR_WIDTH: Pixels = px(340.);
+    pub const INSPECTOR_MIN_WIDTH: Pixels = px(280.);
+    pub const INSPECTOR_MAX_WIDTH: Pixels = px(520.);
+    /// A drag on a panel's edge stops before the content gets narrower.
+    pub const CONTENT_MIN_WIDTH: Pixels = px(320.);
+    /// The area over a panel's edge that starts a resize, wider than the
+    /// one-pixel border so it is easy to hit.
+    pub const PANEL_EDGE_HIT_WIDTH: Pixels = px(6.);
     /// The top row of each column: the traffic lights over the sidebar, the
     /// tabs over the content, and the panel button over the inspector.
     pub const TITLE_BAR_HEIGHT: Pixels = px(44.);

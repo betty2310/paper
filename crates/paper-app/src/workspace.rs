@@ -100,6 +100,32 @@ enum LibraryView {
     List,
 }
 
+/// A side panel's edge, which a drag moves to resize the panel. It is also
+/// the drag's value, and its view under the pointer, which shows nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelEdge {
+    Sidebar,
+    Inspector,
+}
+
+impl Render for PanelEdge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// From where a panel ends to the middle of its one-pixel border.
+const EDGE_CENTER: Pixels = px(0.5);
+
+/// A panel's width from the settings, or `default` when none is saved. A
+/// width out of the panel's range, such as one the old app saved, moves
+/// into it.
+fn saved_width(saved: Option<f64>, default: Pixels, min: Pixels, max: Pixels) -> Pixels {
+    saved.map_or(default, |width| {
+        px((width as f32).clamp(f32::from(min), f32::from(max)))
+    })
+}
+
 /// The Library rows of the sidebar, with their label and icon.
 const LIBRARY_SCOPES: [(&str, Lucide, Scope); 4] = [
     ("All Papers", Lucide::LibraryBig, Scope::All),
@@ -147,6 +173,12 @@ pub struct Workspace {
     left_open: bool,
     /// Whether the Library tab shows the inspector. A reader tab has none.
     right_open: bool,
+    /// The side panels' widths. A drag on a panel's edge changes them, and
+    /// the end of the drag saves them (`save_panel_widths`).
+    sidebar_width: Pixels,
+    inspector_width: Pixels,
+    /// The widths in the settings file now.
+    saved_panel_widths: (Pixels, Pixels),
     reader_panel: ReaderPanel,
     /// The notes of the open papers, made when the Notes view first shows
     /// one and dropped with its tab.
@@ -237,6 +269,19 @@ impl Workspace {
             },
         )
         .detach();
+        let saved = engine.settings();
+        let sidebar_width = saved_width(
+            saved.sidebar_width,
+            metrics::SIDEBAR_WIDTH,
+            metrics::SIDEBAR_MIN_WIDTH,
+            metrics::SIDEBAR_MAX_WIDTH,
+        );
+        let inspector_width = saved_width(
+            saved.detail_width,
+            metrics::INSPECTOR_WIDTH,
+            metrics::INSPECTOR_MIN_WIDTH,
+            metrics::INSPECTOR_MAX_WIDTH,
+        );
         let mut workspace = Self {
             engine,
             pdf,
@@ -258,6 +303,9 @@ impl Workspace {
             front: None,
             left_open: true,
             right_open: true,
+            sidebar_width,
+            inspector_width,
+            saved_panel_widths: (sidebar_width, inspector_width),
             reader_panel: ReaderPanel::Contents,
             notes: Vec::new(),
             note_preview: false,
@@ -568,23 +616,114 @@ impl Workspace {
     /// Tells the reader how wide the content is, through the `Chrome`
     /// global, when a panel opened or closed.
     fn publish_chrome(&self, cx: &mut App) {
-        // An open panel and the one-pixel border between it and the content.
-        let left = if self.left_open {
-            metrics::SIDEBAR_WIDTH + px(1.)
-        } else {
-            px(0.)
-        };
-        let right = if self.right_visible() {
-            metrics::INSPECTOR_WIDTH + px(1.)
-        } else {
-            px(0.)
-        };
         let chrome = Chrome {
-            width: left + right,
+            width: self.panel_room(PanelEdge::Sidebar) + self.panel_room(PanelEdge::Inspector),
         };
         if cx.try_global::<Chrome>() != Some(&chrome) {
             cx.set_global(chrome);
         }
+    }
+
+    /// The width a side panel takes beside the content now: the panel and
+    /// the one-pixel border between them, or nothing when it is hidden.
+    fn panel_room(&self, edge: PanelEdge) -> Pixels {
+        match edge {
+            PanelEdge::Sidebar if self.left_open => self.sidebar_width + px(1.),
+            PanelEdge::Inspector if self.right_visible() => self.inspector_width + px(1.),
+            _ => px(0.),
+        }
+    }
+
+    /// Moves a panel's edge to the pointer. The panel stays in its range of
+    /// widths, and leaves the content at least `CONTENT_MIN_WIDTH`.
+    fn drag_panel_edge(
+        &mut self,
+        edge: PanelEdge,
+        pointer_x: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let window_width = window.viewport_size().width;
+        // The pointer is on the border; the panel ends where the border starts.
+        let (wanted, other, min, max) = match edge {
+            PanelEdge::Sidebar => (
+                pointer_x - EDGE_CENTER,
+                PanelEdge::Inspector,
+                metrics::SIDEBAR_MIN_WIDTH,
+                metrics::SIDEBAR_MAX_WIDTH,
+            ),
+            PanelEdge::Inspector => (
+                window_width - pointer_x - EDGE_CENTER,
+                PanelEdge::Sidebar,
+                metrics::INSPECTOR_MIN_WIDTH,
+                metrics::INSPECTOR_MAX_WIDTH,
+            ),
+        };
+        let room = window_width - self.panel_room(other) - px(1.) - metrics::CONTENT_MIN_WIDTH;
+        // The least width wins: in a narrow window the panel keeps it and
+        // the content gets less.
+        let width = px(f32::from(wanted)
+            .min(f32::from(max))
+            .min(f32::from(room))
+            .max(f32::from(min))
+            .round());
+        let slot = match edge {
+            PanelEdge::Sidebar => &mut self.sidebar_width,
+            PanelEdge::Inspector => &mut self.inspector_width,
+        };
+        if *slot != width {
+            *slot = width;
+            cx.notify();
+        }
+    }
+
+    /// Saves the panels' widths once a drag on an edge ends, so the window
+    /// opens with them next time. GPUI ends a drag and draws the window
+    /// again on any mouse up, also outside the window, so the first frame
+    /// after the drag saves.
+    fn save_panel_widths(&mut self, cx: &App) {
+        let widths = (self.sidebar_width, self.inspector_width);
+        if widths == self.saved_panel_widths || cx.has_active_drag() {
+            return;
+        }
+        self.saved_panel_widths = widths;
+        let mut settings = self.engine.settings();
+        settings.sidebar_width = Some(f32::from(widths.0).into());
+        settings.detail_width = Some(f32::from(widths.1).into());
+        if let Err(error) = self.engine.update_settings(settings) {
+            eprintln!("paper-app: cannot save the panel widths: {error}");
+        }
+    }
+
+    /// The area over a panel's border that a drag resizes the panel from.
+    /// It starts under the top row, which moves the window.
+    fn panel_edge(&self, edge: PanelEdge, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, width) = match edge {
+            PanelEdge::Sidebar => ("sidebar-edge", self.sidebar_width),
+            PanelEdge::Inspector => ("inspector-edge", self.inspector_width),
+        };
+        // Centered on the border, which starts where the panel ends.
+        let inset = width + EDGE_CENTER - metrics::PANEL_EDGE_HIT_WIDTH / 2.;
+        div()
+            .id(id)
+            .absolute()
+            .top(metrics::TITLE_BAR_HEIGHT)
+            .bottom_0()
+            .w(metrics::PANEL_EDGE_HIT_WIDTH)
+            .map(|area| match edge {
+                PanelEdge::Sidebar => area.left(inset),
+                PanelEdge::Inspector => area.right(inset),
+            })
+            // Over the panel and the content, so neither takes the press.
+            .occlude()
+            .cursor_col_resize()
+            .on_drag(edge, |edge, _, _, cx| cx.new(|_| *edge))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<PanelEdge>, window, cx| {
+                    this.drag_panel_edge(*event.drag(cx), event.event.position.x, window, cx)
+                }),
+            )
+            .test_support()
     }
 
     /// Opens the command palette, or closes it when it is open.
@@ -1224,7 +1363,7 @@ impl Workspace {
                 .into_any_element(),
         };
         div()
-            .w(metrics::SIDEBAR_WIDTH)
+            .w(self.sidebar_width)
             .flex_none()
             .h_full()
             .flex()
@@ -1665,7 +1804,7 @@ impl Workspace {
     fn inspector_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = cx.theme().sidebar;
         div()
-            .w(metrics::INSPECTOR_WIDTH)
+            .w(self.inspector_width)
             .flex_none()
             .h_full()
             .flex()
@@ -1830,6 +1969,7 @@ impl Render for Workspace {
             }
         }
         self.publish_chrome(cx);
+        self.save_panel_widths(cx);
         self.release_hidden_note(window, cx);
         self.release_hidden_strip(window, cx);
         let center = metrics::center_width(window.viewport_size().width, cx)
@@ -1955,6 +2095,12 @@ impl Render for Workspace {
                     .child(div().flex_1().min_h_0().bg(content).child(center)),
             )
             .when(right_visible, |root| root.child(self.inspector_panel(cx)))
+            .when(self.left_open, |root| {
+                root.child(self.panel_edge(PanelEdge::Sidebar, cx))
+            })
+            .when(right_visible, |root| {
+                root.child(self.panel_edge(PanelEdge::Inspector, cx))
+            })
             .when_some(palette, |root, palette| root.child(palette))
             .when_some(add_doi, |root, popup| root.child(popup))
     }
