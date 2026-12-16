@@ -1,7 +1,9 @@
 # Builds Paper (the Rust GPUI app) on a version tag (v0.13.0) and publishes
 # it as a GitHub release: the macOS dmg, the Sparkle zip and appcast.xml, the
-# Windows zip, and the Linux tar.gz. Swift Paper 0.12.0 and older read
-# releases/latest/download/appcast.xml and install the new app over itself.
+# Windows zip, the Linux tar.gz, SHA256SUMS.txt, and latest.json. Swift Paper
+# 0.12.0 and older read releases/latest/download/appcast.xml, and the Rust app
+# reads releases/latest/download/latest.json; both install the new app over
+# themselves.
 #
 # Repository settings:
 #   variable SPARKLE_PUBLIC_KEY   EdDSA public key (`generate_keys -p`)
@@ -50,6 +52,37 @@ jobs:
           pattern: package-*
           path: dist
           merge-multiple: true
+      # The Rust app (0.15.0 and later) reads latest.json of the newest
+      # release to tell the user about a new version and to install it
+      # (crates/paper-app/src/update.rs). The keys of "assets" must match the
+      # names that the app looks for, and the app installs a package only
+      # when its sha256 matches. macOS takes the Sparkle zip, the same signed
+      # Paper.app that Sparkle installs. Each version of Paper reads this
+      # file, so keep these keys and add new ones only.
+      - name: Write the checksums and latest.json
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          (cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          base="https://github.com/$GITHUB_REPOSITORY/releases"
+          asset() {
+            local sha
+            sha=$(awk -v file="$1" '$2 == file { print $1 }' dist/SHA256SUMS.txt)
+            if [[ -z "$sha" ]]; then
+              echo "::error::The release has no $1." >&2
+              return 1
+            fi
+            jq -n --arg url "$base/download/v$version/$1" --arg sha256 "$sha" \
+              '{url: $url, sha256: $sha256}'
+          }
+          mac=$(asset "Paper-$version.zip")
+          windows=$(asset "paper-$version-windows-x86_64.zip")
+          linux=$(asset "paper-$version-linux-x86_64.tar.gz")
+          jq -n --arg version "$version" --arg notes_url "$base/tag/v$version" \
+            --argjson mac "$mac" --argjson windows "$windows" --argjson linux "$linux" \
+            '{version: $version, notes_url: $notes_url,
+              assets: {"macos-arm64": $mac, "windows-x86_64": $windows, "linux-x86_64": $linux}}' \
+            > dist/latest.json
+          cat dist/latest.json
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

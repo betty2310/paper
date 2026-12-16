@@ -83,7 +83,7 @@ if [[ -n "${SPARKLE_PRIVATE_KEY:-}" ]]; then
       <title>Paper $version</title>
       <link>https://github.com/betty2310/paper/releases/tag/v$version</link>
       <description><![CDATA[<p>Paper is now a native Rust app. It opens your library and settings as before.</p>
-<p>This version has no update checker yet: download later versions from the GitHub releases page.</p>]]></description>
+<p>From now on Paper checks for new versions by itself and installs them.</p>]]></description>
       <pubDate>$pub_date</pubDate>
       <sparkle:version>$version</sparkle:version>
       <sparkle:shortVersionString>$version</sparkle:shortVersionString>

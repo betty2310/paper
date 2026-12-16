@@ -82,7 +82,7 @@ From the item list or the viewer, the user can copy a BibTeX entry or a formatte
 | Annotations | Highlight, underline, strikethrough, sticky note, rectangle. Colors, comment text, created and modified times. Export to PDF copy. |
 | Notes | One Markdown note per item, autosaved. |
 | Citation | Copy BibTeX, copy APA (rich and plain text), copy citation keys, export a selection or a collection to .bib. Stable, unique, editable citation keys. |
-| Platforms | macOS on Apple silicon, Windows, and Linux, from one app. Intel Macs are not supported after release 0.14.0. The app needs macOS 11 or later, Windows x86_64, or Linux x86_64 with glibc 2.35 or later. The macOS app is signed with a self-signed certificate and is not notarized or sandboxed yet. The app has no update checker yet. The engine builds and passes its tests on all three. |
+| Platforms | macOS on Apple silicon, Windows, and Linux, from one app. Intel Macs are not supported after release 0.14.0. The app needs macOS 11 or later, Windows x86_64, or Linux x86_64 with glibc 2.35 or later. The macOS app is signed with a self-signed certificate and is not notarized or sandboxed yet. The app checks GitHub releases for a new version once a day and installs it. The engine builds and passes its tests on all three. |
 | Offline | Everything except adding by DOI works offline. Adding a DOI offline queues the lookup. |
 
 ## Performance targets
@@ -124,5 +124,5 @@ The Swift app built on these decisions shipped up to release 0.12.0.
 ## Open questions
 
 1. Dark Mode. Release 0.13.0 follows the system's Light or Dark appearance, and on macOS also the system accent color. `docs/UI.md` still schedules the dark theme after 1.0, so the visual spec has no dark values yet.
-2. Distribution. The app is downloaded by hand from GitHub releases. An update checker, and a Developer ID signature with notarization on macOS, are still open. If the Mac App Store is wanted too, the sandbox entitlements and the update path have to be settled first.
+2. Distribution. The first install is downloaded by hand from GitHub releases, and from release 0.15.0 the app updates itself from them. A Developer ID signature with notarization on macOS is still open. If the Mac App Store is wanted too, the sandbox entitlements and the update path have to be settled first.
 3. Performance. The targets above have not all been measured on the Rust app. The frame check at 120 Hz and the memory use on small libraries with real PDFs are still open, and `--bench` in a build with the `bench` feature measures both.

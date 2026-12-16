@@ -16,7 +16,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _, TitleBar};
+use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
@@ -30,6 +30,7 @@ use crate::palette::{COMMAND_PREFIX, CommandPalette, PaletteContext, PaletteEven
 use crate::previews::Previews;
 use crate::reader::{FindNext, FindPrevious, GoBack, GoForward, GoToPage, Reader};
 use crate::theme::{Chrome, metrics};
+use crate::update::{self, CheckResult};
 use crate::works::OpenItem;
 use crate::{
     CloseTab, Find, FitWidth, NextTab, OpenSelected, PreviousTab, ShowCommands,
@@ -157,6 +158,19 @@ impl Workspace {
         cx.subscribe(&works, |this, _, event: &OpenItem, cx| {
             this.show_item(&event.0, cx)
         })
+        .detach();
+        let updater = update::updater(cx);
+        cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &updater,
+            window,
+            |_, _, result: &CheckResult, window, cx| {
+                // A check from Settings shows its result there.
+                if window.is_window_active() {
+                    window.push_notification(result.notification(), cx);
+                }
+            },
+        )
         .detach();
         let mut workspace = Self {
             engine,
@@ -854,6 +868,10 @@ impl Workspace {
                         .children(reader_tabs)
                         .child(strip().flex_1().min_w(px(24.))),
                 )
+                // A new version, its install, or the restart.
+                .when_some(update::tab_bar_item(cx), |row, item| {
+                    row.child(strip().flex_none().px(metrics::GAP).child(item))
+                })
                 .when(self.front.is_none() && !self.right_open, |row| {
                     row.child(
                         strip()

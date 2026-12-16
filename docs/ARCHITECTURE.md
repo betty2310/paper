@@ -33,7 +33,7 @@ paper/
 └── .github/workflows/         gpui-app.yml, release.yml, gpui-smoke.yml
 ```
 
-Dependency direction is strictly (`paper-app`, `paper-mcp`) → `paper-engine` → (`paper-core`, `paper-ids`, `paper-fetch`, `paper-identify`, `paper-cite`), and `paper-core` depends on nothing else in the workspace. `paper-app` also depends on `paper-pdf`, which depends on no other workspace crate. `paper-identify` depends only on `paper-ids` and the pure Rust `pdf_oxide`, never touches the network, and runs the same on every platform; it is how the engine reads a PDF it is given, separate from the app's reader. `paper-fetch` returns plain data types defined in `paper-core`. The app never opens the database, calls the network, or reads API responses itself. It has no update checker and sends no crash reports.
+Dependency direction is strictly (`paper-app`, `paper-mcp`) → `paper-engine` → (`paper-core`, `paper-ids`, `paper-fetch`, `paper-identify`, `paper-cite`), and `paper-core` depends on nothing else in the workspace. `paper-app` also depends on `paper-pdf`, which depends on no other workspace crate. `paper-identify` depends only on `paper-ids` and the pure Rust `pdf_oxide`, never touches the network, and runs the same on every platform; it is how the engine reads a PDF it is given, separate from the app's reader. `paper-fetch` returns plain data types defined in `paper-core`. The app never opens the database, calls the network, or reads API responses itself, with one exception: its updater (`paper-app/src/update.rs`) reads `latest.json` from GitHub releases and downloads the new package. It sends no crash reports.
 
 ```diagram
 ┌──────────────────────────────────────────────────────┐   ┌──────────────────┐

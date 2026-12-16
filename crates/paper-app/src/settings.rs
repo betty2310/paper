@@ -1,5 +1,5 @@
 //! The Settings window: General (what the metadata
-//! services see, and the topic list) and Appearance (the color themes and
+//! services see, the topic list, and the updates) and Appearance (the color themes and
 //! the two fonts). Every
 //! change saves at once, as macOS settings do. One Settings window at most;
 //! ⌘, brings it to the front.
@@ -11,8 +11,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, TitleBar, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, TitleBar,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -21,6 +23,7 @@ use paper_engine::{Engine, Topic};
 use crate::CloseTab;
 use crate::icons;
 use crate::theme::{self, Fonts, ThemeChoice, metrics};
+use crate::update;
 
 type FontSelect = SelectState<SearchableVec<String>>;
 
@@ -50,6 +53,7 @@ const MODES: [(&str, Option<&str>); 3] = [
 const THEME_HELP: &str =
     "System follows Light and Dark Mode in System Settings. Each mode shows its own theme.";
 const FONTS_HELP: &str = "The title font sets paper titles in the list, the tabs, and the inspector. The interface font sets everything else.";
+const UPDATES_HELP: &str = "Once a day Paper asks GitHub for a new version. When one is out, a button above the library installs it.";
 const TOPICS_HELP: &str = "Jev gives each new paper up to three of these topics as tags. A description that says what a topic does not cover, such as “Not radar jamming”, keeps look-alike papers out.";
 
 /// The open Settings window.
@@ -199,6 +203,7 @@ impl SettingsView {
                 |this, _, _: &SelectEvent<SearchableVec<String>>, cx| this.save_theme(cx),
             ));
         }
+        subscriptions.push(cx.observe(&update::updater(cx), |_, _, cx| cx.notify()));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -387,6 +392,7 @@ impl SettingsView {
                 )],
                 cx,
             ),
+            updates(cx),
         ]
     }
 
@@ -567,6 +573,51 @@ impl Render for SettingsView {
     }
 }
 
+/// The version, a check by hand, and the daily check. The caption says
+/// what the last check found while there is news.
+fn updates(cx: &App) -> AnyElement {
+    let updater = update::updater(cx);
+    let state = updater.read(cx);
+    let (check, toggle) = (updater.clone(), updater.clone());
+    let muted = cx.theme().muted_foreground;
+    section(
+        vec![
+            row(
+                "Version",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(metrics::GAP)
+                    .child(
+                        div()
+                            .text_color(muted)
+                            .child(update::current_version().to_string()),
+                    )
+                    .child(
+                        Button::new("check-updates")
+                            .label("Check Now")
+                            .small()
+                            .disabled(!state.can_check())
+                            .on_click(move |_, _, cx| {
+                                check.update(cx, |updater, cx| updater.check(cx));
+                            }),
+                    ),
+            ),
+            row(
+                "Check for updates automatically",
+                Switch::new("automatic-updates")
+                    .small()
+                    .checked(state.check_automatically())
+                    .on_change(move |on, _, cx| {
+                        toggle.update(cx, |updater, cx| updater.set_check_automatically(*on, cx));
+                    }),
+            ),
+            caption(state.status_line().unwrap_or(UPDATES_HELP.into()), cx),
+        ],
+        cx,
+    )
+}
+
 fn text_field(
     value: &str,
     placeholder: &str,
@@ -668,14 +719,14 @@ fn field(state: &Entity<InputState>, masked: bool) -> impl IntoElement {
         .child(if masked { input.mask_toggle() } else { input })
 }
 
-fn caption(text: &'static str, cx: &App) -> AnyElement {
+fn caption(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
         .px(px(10.))
         .py(px(8.))
         .text_size(metrics::CAPTION_SIZE)
         .line_height(px(14.))
         .text_color(cx.theme().muted_foreground)
-        .child(text)
+        .child(text.into())
         .into_any_element()
 }
 

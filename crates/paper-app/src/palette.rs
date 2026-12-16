@@ -18,7 +18,8 @@ use paper_engine::{Engine, ItemQuery, ItemRow, Scope};
 
 use crate::theme::metrics;
 use crate::{
-    CloseTab, FitWidth, NextTab, OpenSelected, OpenSettings, PreviousTab, Quit, ZoomIn, ZoomOut,
+    CheckForUpdates, CloseTab, FitWidth, NextTab, OpenSelected, OpenSettings, PreviousTab, Quit,
+    ZoomIn, ZoomOut,
 };
 
 /// A query that starts with this lists only commands.
@@ -449,6 +450,7 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
     }));
     commands.extend([
         action("Open Settings", IconName::Settings, OpenSettings),
+        action("Check for Updates", IconName::ArrowUp, CheckForUpdates),
         action("Quit Paper", IconName::WindowClose, Quit),
     ]);
     commands

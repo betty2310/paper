@@ -111,8 +111,19 @@ Paper ships as the Rust GPUI app (`crates/paper-app`) from version 0.13.0. Set t
 - `Paper-<version>.zip` and `appcast.xml`, for Sparkle.
 - `paper-<version>-windows-x86_64.zip`.
 - `paper-<version>-linux-x86_64.tar.gz`.
+- `SHA256SUMS.txt` and `latest.json`, for the Rust app's update.
 
-The Swift app (0.12.0 and older) checks `releases/latest/download/appcast.xml` once a day, and Paper › Check for Updates… checks at once. Sparkle installs the new app over the Swift app only when the zip's EdDSA signature matches the public key in the running app, and when the new app still has that key. So `package.sh` writes `SUPublicEDKey` into the Rust app. The appcast item requires Apple Silicon (`sparkle:hardwareRequirements`), so on an Intel Mac the Swift app does not offer the update. The Rust app has the Swift app's bundle ID, so it keeps its library, settings, and privacy grants. It has no update checker yet, so later versions are downloaded by hand.
+The Swift app (0.12.0 and older) checks `releases/latest/download/appcast.xml` once a day, and Paper › Check for Updates… checks at once. Sparkle installs the new app over the Swift app only when the zip's EdDSA signature matches the public key in the running app, and when the new app still has that key. So `package.sh` writes `SUPublicEDKey` into the Rust app. The appcast item requires Apple Silicon (`sparkle:hardwareRequirements`), so on an Intel Mac the Swift app does not offer the update. The Rust app has the Swift app's bundle ID, so it keeps its library, settings, and privacy grants.
+
+The Rust app (0.15.0 and later) updates itself, as Eldir does. Five seconds after it starts, and then once a day, it reads `releases/latest/download/latest.json`, which the release job writes with the version, the release page, and the link and SHA-256 of each package. When the version is newer, a button at the end of the tab bar names it. **Install Update** downloads the package of the system, checks the SHA-256, and puts the new version in place of the running one ([`crates/paper-app/src/update/install.rs`](crates/paper-app/src/update/install.rs)). The button then changes to **Restart to Update**, which quits and opens the new version once the old one has ended. Paper › Check for Updates… checks at once, and Settings › General turns the daily check off.
+
+| System | What the update changes | It cannot update when |
+|---|---|---|
+| macOS (Apple Silicon) | It takes the Sparkle zip, the same signed `Paper.app` that Sparkle installs, unpacks it with `ditto` next to the running app, checks the signature with `codesign --verify --deep --strict`, and swaps the two bundles. `paper-mcp` and PDFium are in the bundle. The download gets no quarantine flag, so the new version opens with no warning. | The app runs from the disk image, or from a folder that macOS moved it to because it was never moved out of Downloads ("App Translocation"). macOS App Management can also refuse; the error says where to allow it. |
+| Windows | It unpacks the zip, renames the running `paper.exe` away and puts the new one in its place (`self-replace`), and does the same for the loaded `pdfium.dll`. The old DLL goes at the next update. A file from the download has no Mark of the Web, so SmartScreen does not ask again. | The folder of `paper.exe` does not let the user write, such as `C:\Program Files`. |
+| Linux | It unpacks the tar.gz and puts each file at the same place under the folder above `bin/`, such as `~/.local`: `bin/paper`, `lib/paper/libpdfium.so`, the menu entry, the icon, and the licenses. | That folder does not let the user write, such as `/usr/local`. |
+
+An Intel Mac has no package in `latest.json`, so it gets the release page. When an update fails, the button shows the reason and offers the release page. The SHA-256 only shows that the download is complete and the same as the one that the release job built. Each version reads `latest.json`, so keep its keys and add new ones only. To test an install without a release, serve a `latest.json` and a package with a higher version, and start the app with `PAPER_UPDATE_URL` set to the link of that `latest.json`.
 
 The Rust app sends no crash reports.
 
@@ -139,7 +150,7 @@ security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.
 
 Keep the Sparkle key and `signing/` safe. If you lose the Sparkle key, installed copies cannot verify new updates.
 
-The first install needs one manual step because the app is not notarized. Drag Paper from the dmg into `/Applications`, then run `xattr -dr com.apple.quarantine /Applications/Paper.app` (or right-click › Open). An update through Sparkle needs no extra step.
+The first install needs one manual step because the app is not notarized. Drag Paper from the dmg into `/Applications`, then run `xattr -dr com.apple.quarantine /Applications/Paper.app` (or right-click › Open). An update through Sparkle or the in-app update needs no extra step.
 
 ## Documents
 

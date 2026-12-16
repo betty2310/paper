@@ -32,6 +32,7 @@ mod reader;
 mod references;
 mod settings;
 mod theme;
+mod update;
 mod works;
 mod workspace;
 
@@ -61,6 +62,8 @@ actions!(
         CopySelection,
         HighlightSelection,
         OpenSettings,
+        /// Checks for a new version at once.
+        CheckForUpdates,
         /// Finds papers and runs commands.
         ToggleCommandPalette,
         /// The palette with only its commands.
@@ -157,12 +160,17 @@ fn main() {
         }
     };
     let pdf = start_pdfium();
+    // A capture or a measurement must not use the network by itself.
+    let may_poll = launch.capture.is_none();
+    #[cfg(feature = "bench")]
+    let may_poll = may_poll && launch.bench.is_none();
 
     gpui_kit::application()
         .with_assets(icons::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             works::init(engine.clone(), cx);
+            update::init(engine.clone(), may_poll, cx);
             init_menus(cx);
             let saved = engine.settings();
             cx.set_global(theme::ThemeChoice::new(
@@ -271,6 +279,7 @@ fn init_menus(cx: &mut App) {
     cx.set_menus([
         Menu::new("Paper").items([
             MenuItem::action("Settings…", OpenSettings),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::action("Quit Paper", Quit),
         ]),

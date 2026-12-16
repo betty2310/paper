@@ -39,7 +39,6 @@ Release 0.13.0 ships `paper-app` for macOS (a universal dmg), Windows (a zip), a
 Remaining work for the Rust app:
 
 - Distribution
-  - An update checker, because later versions are downloaded by hand.
   - A Developer ID signature and notarization for the macOS app.
 - Performance checks
   - The frame check at 120 Hz while the library and the reader scroll, with `--bench`.

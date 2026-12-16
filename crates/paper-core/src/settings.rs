@@ -61,6 +61,11 @@ pub struct Settings {
     /// app's defaults.
     pub light_theme: Option<String>,
     pub dark_theme: Option<String>,
+    /// The user turned off the app's daily check for a new version.
+    pub update_checks_off: bool,
+    /// The version the user chose to skip. The daily check does not offer
+    /// it again; a check by hand does.
+    pub skipped_update: Option<String>,
 }
 
 /// What is written to disk: the settings plus the lists the engine

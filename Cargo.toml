@@ -38,6 +38,14 @@ tracing = "0.1"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 tempfile = "3"
 sha2 = "0.10"
+# The in-app update (crates/paper-app/src/update.rs). semver, zip, and
+# flate2 are already in the build. self-replace is the part of the
+# self_update crate that swaps a running exe, as in Eldir.
+semver = "1"
+self-replace = "1.5"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+tar = "0.4"
+flate2 = "1"
 pollster = "0.4"
 regex = "1"
 base64 = "0.22"

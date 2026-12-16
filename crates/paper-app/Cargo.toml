@@ -20,10 +20,28 @@ directories.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Reads the color themes in `src/themes.json`.
 serde_json.workspace = true
+# The update check and install (`src/update.rs`).
+ureq.workspace = true
+semver.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 
 # Only for `--bench` (the `bench` feature).
 hdrhistogram = { version = "7", default-features = false, optional = true }
 sysinfo = { version = "0.31", default-features = false, features = ["system"], optional = true }
+
+# The update unpacks the package of its system as the release workflow packs
+# it: a .zip on Windows and a .tar.gz on Linux. macOS unpacks its zip with
+# ditto and needs neither.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+self-replace.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tar.workspace = true
+flate2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+zip.workspace = true
 
 # Puts the app icon into the Windows exe (build.rs). GPUI already uses it.
 [target.'cfg(windows)'.build-dependencies]
