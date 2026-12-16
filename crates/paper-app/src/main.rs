@@ -221,6 +221,7 @@ fn main() {
                 cx,
                 move |window, cx| {
                     theme::follow_system(window, cx);
+                    window.defer(cx, theme::show_window_blur);
                     cx.new(|cx| workspace::Workspace::new(engine, pdf, launch, window, cx))
                 },
             )
