@@ -956,6 +956,18 @@ impl Engine {
         Ok(())
     }
 
+    /// Marks papers as read or unread, as the Unread list counts them: read
+    /// once their PDF was opened. Unread forgets where the reader left the
+    /// PDF. A paper without a PDF stays unread.
+    pub fn set_read(&self, item_ids: &[String], read: bool) -> Result<()> {
+        self.ensure_open()?;
+        let changed = self.library.set_read(item_ids, read)?;
+        if !changed.is_empty() {
+            self.notify(|observer| observer.items_changed(changed));
+        }
+        Ok(())
+    }
+
     pub fn set_tag_color(&self, tag_id: &str, color: Option<&str>) -> Result<()> {
         self.ensure_open()?;
         self.library.set_tag_color(tag_id, color)?;

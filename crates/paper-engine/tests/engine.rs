@@ -1046,6 +1046,36 @@ fn attached_files_are_copied_and_reading_positions_are_kept() {
     assert_eq!(h.engine.list_items(&unread).unwrap().len(), 0);
     let file = h.engine.attachment_file(&attached.id).unwrap();
     assert_eq!((file.last_page, file.last_zoom), (Some(3), Some(1.5)));
+
+    // Mark as Read keeps the page the reader saved.
+    let ids = std::slice::from_ref(&row.id);
+    h.engine.set_read(ids, true).unwrap();
+    assert!(h.events.take().is_empty(), "it was read already");
+    let page = || h.engine.attachment_file(&attached.id).unwrap().last_page;
+    assert_eq!(page(), Some(3));
+    h.engine.set_read(ids, false).unwrap();
+    assert_eq!(h.events.take(), [Event::Items(vec![row.id.clone()])]);
+    assert_eq!(h.engine.list_items(&unread).unwrap().len(), 1);
+    assert_eq!(page(), None, "unread forgets the page");
+    h.engine.set_read(ids, true).unwrap();
+    assert_eq!(h.events.take(), [Event::Items(vec![row.id.clone()])]);
+    assert_eq!(h.engine.list_items(&unread).unwrap().len(), 0);
+    assert_eq!(page(), Some(0), "read starts at the first page");
+
+    // A paper without a PDF has nothing to open, so it stays unread.
+    let manuscript = h
+        .engine
+        .create_item(&ItemFields {
+            title: "Manuscript".into(),
+            ..ItemFields::default()
+        })
+        .unwrap();
+    h.events.take();
+    h.engine
+        .set_read(std::slice::from_ref(&manuscript.id), true)
+        .unwrap();
+    assert!(h.events.take().is_empty());
+    assert_eq!(h.engine.list_items(&unread).unwrap().len(), 1);
 }
 
 #[test]

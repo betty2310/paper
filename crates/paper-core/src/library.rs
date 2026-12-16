@@ -972,6 +972,34 @@ impl Library {
         Ok(changed)
     }
 
+    /// Marks the PDFs of live items as opened or never opened, the test of
+    /// the Unread list. Read keeps a page the reader saved and sets the first
+    /// page where there is none; unread forgets the page. Returns the ids
+    /// that changed.
+    pub fn set_read(&self, ids: &[String], read: bool) -> Result<Vec<String>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let now = time::now();
+        let sql = if read {
+            "UPDATE attachments SET last_page = 0, modified_at = ?2
+             WHERE item_id = ?1 AND deleted_at IS NULL AND last_page IS NULL
+               AND mime = 'application/pdf'
+               AND EXISTS (SELECT 1 FROM items WHERE id = ?1 AND deleted_at IS NULL)"
+        } else {
+            "UPDATE attachments SET last_page = NULL, modified_at = ?2
+             WHERE item_id = ?1 AND deleted_at IS NULL AND last_page IS NOT NULL
+               AND EXISTS (SELECT 1 FROM items WHERE id = ?1 AND deleted_at IS NULL)"
+        };
+        let mut changed = Vec::new();
+        for id in ids {
+            if tx.execute(sql, params![id, now])? > 0 {
+                changed.push(id.clone());
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     /// Sets or clears a tag's `#RRGGBB` color.
     pub fn set_tag_color(&self, tag_id: &str, color: Option<&str>) -> Result<()> {
         let conn = self.conn.lock().unwrap();
