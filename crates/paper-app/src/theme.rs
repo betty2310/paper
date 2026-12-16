@@ -2,8 +2,8 @@
 //! `themes.json`; Settings picks one for Light Mode and one for Dark Mode,
 //! and whether to follow the system. Each part of the window has its own
 //! color of the theme: `sidebar` for the side panels, and `background` for
-//! the content and the toolbar over it. On macOS the sidebar is a little
-//! translucent over the window's blur (`sidebar_background`).
+//! the content and the toolbar over it. On macOS the sidebar is translucent
+//! over the window's blur (`sidebar_background`).
 //! gpui-component's parts read `cx.theme()`; Paper's own views read
 //! [`metrics`] for sizes and `cx.theme()` for colors, and never write a
 //! literal color or size.
@@ -214,12 +214,31 @@ pub const LIBRARY_WINDOW_BACKGROUND: WindowBackgroundAppearance =
 pub const LIBRARY_WINDOW_BACKGROUND: WindowBackgroundAppearance =
     WindowBackgroundAppearance::Opaque;
 
+/// Lets the window's blur show through the library window where it has one.
+/// gpui-component's root paints the theme's background under every view of
+/// the window, so nothing behind the window shows. The library's columns
+/// paint their own colors, so its root paints nothing. Call it once the
+/// window is open: before that the window has no root.
+pub fn show_window_blur(window: &mut Window, cx: &mut App) {
+    if LIBRARY_WINDOW_BACKGROUND != WindowBackgroundAppearance::Blurred {
+        return;
+    }
+    gpui_kit::base::Root::update(window, cx, |root, _, _| {
+        root.style().background = Some(transparent_black().into());
+    });
+}
+
+/// How much of the theme's sidebar color covers the window's blur. Nearly
+/// all of it, as in a native macOS sidebar: the wallpaper only tints the
+/// sidebar, and the text reads the same over any wallpaper.
+const SIDEBAR_OPACITY: f32 = 0.9;
+
 /// The sidebar's color: the theme's, a little translucent where the window
-/// blurs the desktop, so the wallpaper shows through softly.
+/// blurs the desktop, so the wallpaper tints it softly.
 pub fn sidebar_background(cx: &App) -> Hsla {
     let sidebar = cx.global::<Theme>().colors.sidebar;
     if LIBRARY_WINDOW_BACKGROUND == WindowBackgroundAppearance::Blurred {
-        sidebar.opacity(0.78)
+        sidebar.opacity(SIDEBAR_OPACITY)
     } else {
         sidebar
     }

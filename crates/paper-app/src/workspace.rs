@@ -2265,10 +2265,10 @@ fn sidebar_row(
     depth: i64,
     cx: &App,
 ) -> Stateful<Div> {
+    let raised = crate::theme::raised(cx);
     let theme = cx.theme();
-    let (muted, accent_bg, accent_fg, hover) = (
+    let (muted, accent_fg, hover) = (
         theme.muted_foreground,
-        theme.sidebar_accent,
         theme.sidebar_accent_foreground,
         theme.list_hover,
     );
@@ -2286,13 +2286,12 @@ fn sidebar_row(
         .gap(px(8.))
         .rounded(px(6.))
         .text_size(px(13.))
-        // Translucent, so the sidebar's blur shows through the pill too.
+        // The selected row is raised above the sidebar, as the tab in front
+        // is above the tab bar.
         .when(selected, |row| {
-            row.bg(accent_bg.opacity(0.75)).text_color(accent_fg)
+            row.bg(raised).shadow_xs().text_color(accent_fg)
         })
-        .when(!selected, |row| {
-            row.hover(|row| row.bg(hover.opacity(0.75)))
-        })
+        .when(!selected, |row| row.hover(|row| row.bg(hover)))
         .when_some(icon, |row, icon| {
             row.child(
                 Icon::new(icon)
