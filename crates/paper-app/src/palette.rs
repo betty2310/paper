@@ -18,8 +18,8 @@ use paper_engine::{Engine, ItemQuery, ItemRow, Scope};
 
 use crate::theme::metrics;
 use crate::{
-    CheckForUpdates, CloseTab, FitWidth, NextTab, OpenSelected, OpenSettings, PreviousTab, Quit,
-    ZoomIn, ZoomOut,
+    AddByDoi, CheckForUpdates, CloseTab, FitWidth, NextTab, OpenSelected, OpenSettings,
+    PreviousTab, Quit, ZoomIn, ZoomOut,
 };
 
 /// A query that starts with this lists only commands.
@@ -420,6 +420,7 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
             action("Show Previous Tab", IconName::ArrowLeft, PreviousTab),
         ]);
     }
+    commands.push(action("Add Paper by DOI…", IconName::Plus, AddByDoi));
     let fixed = [
         ("All Papers", IconName::BookOpen, Scope::All),
         ("Unread", IconName::Eye, Scope::Unread),

@@ -19,6 +19,7 @@
 // A release build on Windows opens no console window next to the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod add_doi;
 #[cfg(feature = "bench")]
 mod bench;
 mod cards;
@@ -67,7 +68,9 @@ actions!(
         /// Finds papers and runs commands.
         ToggleCommandPalette,
         /// The palette with only its commands.
-        ShowCommands
+        ShowCommands,
+        /// Adds a paper by its DOI, doi.org link, or arXiv ID.
+        AddByDoi
     ]
 );
 
@@ -284,6 +287,7 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Quit Paper", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("Add Paper by DOI…", AddByDoi),
             MenuItem::action("Open", OpenSelected),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
@@ -344,6 +348,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("shift-h"), HighlightSelection, None),
         KeyBinding::new(primary!("k"), ToggleCommandPalette, None),
         KeyBinding::new(primary!("shift-p"), ShowCommands, None),
+        KeyBinding::new(primary!("l"), AddByDoi, None),
     ];
     bindings.extend(reader::key_bindings());
     bindings

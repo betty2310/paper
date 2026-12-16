@@ -150,7 +150,7 @@ pub struct CardTrail {
 
 impl CardTrail {
     /// Applies a card's own Show, Back, or Related.
-    fn apply(&mut self, action: &CardAction) {
+    pub fn apply(&mut self, action: &CardAction) {
         match action {
             CardAction::Show(identifier) => {
                 self.works.push(identifier.clone());
@@ -1208,6 +1208,7 @@ impl Reader {
             related_open: popover.trail.related,
             searching: reference.is_some_and(|r| self.searching.contains(&(r.index as usize))),
             can_reveal: citation && !on_trail,
+            labels: true,
         };
         let this = cx.entity().downgrade();
         let handler: CardHandler = Rc::new(move |action, _, cx| {

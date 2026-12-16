@@ -24,6 +24,7 @@ use paper_engine::{
 };
 use paper_pdf::Pdf;
 
+use crate::add_doi::{AddDoi, AddDoiEvent};
 use crate::cards::{self, layout};
 use crate::events::{ChannelObserver, EngineEvent};
 use crate::palette::{COMMAND_PREFIX, CommandPalette, PaletteContext, PaletteEvent};
@@ -33,7 +34,7 @@ use crate::theme::{Chrome, metrics};
 use crate::update::{self, CheckResult};
 use crate::works::OpenItem;
 use crate::{
-    CloseTab, Find, FitWidth, NextTab, OpenSelected, PreviousTab, ShowCommands,
+    AddByDoi, CloseTab, Find, FitWidth, NextTab, OpenSelected, PreviousTab, ShowCommands,
     ToggleCommandPalette, ToggleLeftPanel, ToggleRightPanel, ZoomIn, ZoomOut,
 };
 
@@ -107,6 +108,8 @@ pub struct Workspace {
     abstract_expanded: bool,
     /// The open command palette, and what had focus before it opened.
     palette: Option<(Entity<CommandPalette>, Option<FocusHandle>, Subscription)>,
+    /// The open Add Paper by DOI popup, and what had focus before it opened.
+    add_doi: Option<(Entity<AddDoi>, Option<FocusHandle>, Subscription)>,
     /// Scroll the library to the selected card on the next frame.
     reveal_selected: bool,
     _save_on_quit: Subscription,
@@ -155,7 +158,8 @@ impl Workspace {
         cx.observe(&previews, |_, _, cx| cx.notify()).detach();
         let works = crate::works::works(cx);
         cx.observe(&works, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&works, |this, _, event: &OpenItem, cx| {
+        cx.subscribe_in(&works, window, |this, _, event: &OpenItem, window, cx| {
+            this.close_add_doi(window, cx);
             this.show_item(&event.0, cx)
         })
         .detach();
@@ -195,6 +199,7 @@ impl Workspace {
             detail: None,
             abstract_expanded: false,
             palette: None,
+            add_doi: None,
             reveal_selected: false,
             // Quitting closes no tab, so the front reader's page is saved
             // here too.
@@ -514,6 +519,7 @@ impl Workspace {
             self.close_palette(window, cx);
             return;
         }
+        self.close_add_doi(window, cx);
         let return_focus = window.focused(cx);
         let context = PaletteContext {
             reading: self.front.is_some(),
@@ -554,6 +560,61 @@ impl Workspace {
             }
             PaletteEvent::Dismissed => {}
         }
+    }
+
+    /// Opens the Add Paper by DOI popup, or closes it when it is open.
+    fn add_by_doi(&mut self, _: &AddByDoi, window: &mut Window, cx: &mut Context<Self>) {
+        if self.add_doi.is_some() {
+            self.close_add_doi(window, cx);
+            return;
+        }
+        if self.palette.is_some() {
+            return;
+        }
+        let return_focus = window.focused(cx);
+        let popup = cx.new(|cx| AddDoi::new(window, cx));
+        let events = cx.subscribe_in(&popup, window, Self::on_add_doi_event);
+        self.add_doi = Some((popup, return_focus, events));
+        cx.notify();
+    }
+
+    /// Closes the popup and gives the focus back to the view it came from.
+    fn close_add_doi(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, return_focus, _)) = self.add_doi.take() {
+            let focus = return_focus.unwrap_or_else(|| self.focus.clone());
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Return in the popup adds the work through the same path as a card's
+    /// Add to Library. Once the lookup ends, the library selects the paper,
+    /// unless the user went on to read a PDF.
+    fn on_add_doi_event(
+        &mut self,
+        _: &Entity<AddDoi>,
+        event: &AddDoiEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_add_doi(window, cx);
+        let AddDoiEvent::Add(identifier) = event else {
+            return;
+        };
+        let works = crate::works::works(cx);
+        let added = works.update(cx, |works, cx| works.add(identifier.clone(), cx));
+        cx.spawn(async move |this, cx| {
+            let Some(id) = added.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.front.is_none() {
+                    this.reveal(&id, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Selects the paper in the library and scrolls to its card. A paper the
@@ -683,7 +744,8 @@ impl Workspace {
     }
 
     /// The sidebar's top row: room for the traffic lights, the button that
-    /// hides the sidebar, and at its end the command palette's button.
+    /// hides the sidebar, and at its end the buttons that add a paper by
+    /// DOI and open the command palette.
     fn sidebar_header(&self) -> impl IntoElement {
         Self::top_row(false).child(
             div()
@@ -700,6 +762,13 @@ impl Workspace {
                     ToggleLeftPanel,
                 ))
                 .child(div().flex_1())
+                .child(Self::panel_button(
+                    "add-by-doi",
+                    Lucide::Plus,
+                    "Add Paper by DOI",
+                    AddByDoi,
+                ))
+                .child(div().w(px(2.)))
                 .child(Self::panel_button(
                     "command-palette",
                     Lucide::Search,
@@ -1349,6 +1418,7 @@ impl Render for Workspace {
             self.list_state.scroll_to_reveal_item(row);
         }
         let palette = self.palette.as_ref().map(|(palette, _, _)| palette.clone());
+        let add_doi = self.add_doi.as_ref().map(|(popup, _, _)| popup.clone());
         let theme = cx.theme();
         let foreground = theme.foreground;
         let content = theme.background;
@@ -1394,6 +1464,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::toggle_command_palette))
             .on_action(cx.listener(Self::show_commands))
+            .on_action(cx.listener(Self::add_by_doi))
             // The reader's keys when the focus is outside the reader.
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.with_front_reader(cx, |reader, cx| reader.go_back(cx))
@@ -1433,6 +1504,7 @@ impl Render for Workspace {
             )
             .when(right_visible, |root| root.child(self.inspector_panel(cx)))
             .when_some(palette, |root, palette| root.child(palette))
+            .when_some(add_doi, |root, popup| root.child(popup))
     }
 }
 

@@ -158,6 +158,7 @@ pub fn panel(reader: &Entity<Reader>, _window: &mut Window, cx: &mut App) -> Any
             related_open: trail.related,
             searching: searching[index],
             can_reveal: !on_trail,
+            labels: false,
         };
         let card_reader = reader.clone();
         let handler: CardHandler = Rc::new(move |action, _, cx| {

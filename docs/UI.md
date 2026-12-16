@@ -124,7 +124,7 @@ Every interactive element has hover (background 3% darker), pressed (6% darker),
 
 | Action | macOS | Windows and Linux |
 |---|---|---|
-| Add DOI or focus search | ⌘L | Ctrl+L |
+| Add paper by DOI | ⌘L | Ctrl+L |
 | Command palette | ⌘K | Ctrl+K |
 | Open selected paper | Enter | Enter |
 | Close tab | ⌘W | Ctrl+W |

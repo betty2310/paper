@@ -181,11 +181,12 @@ impl Works {
     }
 
     /// Adds the work by its DOI or arXiv ID. The library shows it at once;
-    /// the lookup goes on in the engine.
-    pub fn add(&mut self, identifier: Identifier, cx: &mut Context<Self>) {
+    /// the lookup goes on in the engine. The task gives the library item
+    /// once the lookup ends, also when the work was in the library already.
+    pub fn add(&mut self, identifier: Identifier, cx: &mut Context<Self>) -> Task<Option<String>> {
         let doi = identifier.doi();
         if !self.adding.insert(doi.clone()) {
-            return;
+            return Task::ready(None);
         }
         cx.notify();
         let engine = self.engine.clone();
@@ -210,14 +211,15 @@ impl Works {
                         None
                     }
                 };
-                if let Some(item) = item {
-                    works.added.insert(doi, item);
+                if let Some(item) = &item {
+                    works.added.insert(doi, item.clone());
                 }
                 cx.notify();
+                item
             })
-            .ok();
+            .ok()
+            .flatten()
         })
-        .detach();
     }
 }
 
@@ -249,6 +251,9 @@ pub struct Card<'a> {
     /// A Crossref search for the entry is running.
     pub searching: bool,
     pub can_reveal: bool,
+    /// Whether the action buttons show their text. A card in the narrow
+    /// References panel shows their icons only.
+    pub labels: bool,
 }
 
 /// The identifier a reference entry gives, if any.
@@ -499,9 +504,10 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
     }
 
     // The actions: open on the web, add or open in Paper, related works,
-    // and copy the link. The narrow panel shows their icons only.
+    // and copy the link.
+    let labels = card.labels;
     let label = |button: Button, text: &'static str| {
-        if chrome { button.label(text) } else { button }
+        if labels { button.label(text) } else { button }
     };
     let mut actions = div()
         .flex()
@@ -547,12 +553,12 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
                     "Add to Library"
                 },
             )
-            .loading(adding && !chrome)
+            .loading(adding && !labels)
             .disabled(adding)
             .tooltip("Add to Library")
             .on_click(move |_, _, cx| {
                 let identifier = identifier.clone();
-                works.update(cx, |works, cx| works.add(identifier, cx))
+                works.update(cx, |works, cx| works.add(identifier, cx).detach())
             }),
         );
     }
@@ -718,7 +724,7 @@ pub fn related_list(related: Related, on: Option<CardHandler>, cx: &mut App) -> 
                             .tooltip("Add to Library")
                             .on_click(move |_, _, cx| {
                                 let identifier = identifier.clone();
-                                works.update(cx, |works, cx| works.add(identifier, cx))
+                                works.update(cx, |works, cx| works.add(identifier, cx).detach())
                             }),
                     )
                 }

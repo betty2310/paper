@@ -88,6 +88,9 @@ pub mod metrics {
     pub const PALETTE_TOP: Pixels = px(64.);
     pub const PALETTE_LIST_HEIGHT: Pixels = px(380.);
     pub const PALETTE_RADIUS: Pixels = px(12.);
+    /// The Add Paper by DOI popup: as wide as a card in the reader, with
+    /// room for the field's padding.
+    pub const ADD_DOI_WIDTH: Pixels = px(440.);
     /// Between a palette row's icon and its text.
     pub const PALETTE_ICON_GAP: Pixels = px(10.);
     /// A tag's color dot, in place of a command's icon.
