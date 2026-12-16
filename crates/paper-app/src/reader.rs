@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1643,6 +1643,26 @@ impl Reader {
             .into_any_element()
     }
 
+    /// Where each page's row starts in the scrolling content, and at the
+    /// end the content's height: the gap above each page, the page, and
+    /// the gap under the last page, as `render_page` lays them out.
+    fn page_tops(&self, device: f32) -> Rc<[Pixels]> {
+        let State::Open { sizes, .. } = &self.state else {
+            return Rc::new([Pixels::ZERO]);
+        };
+        let (scale, gap) = (self.scale(), metrics::PAGE_GAP);
+        let mut top = Pixels::ZERO;
+        let mut tops = vec![top];
+        for size in sizes {
+            top += gap + px(page_box(*size, scale, device).1);
+            tops.push(top);
+        }
+        if let Some(end) = tops.last_mut().filter(|_| !sizes.is_empty()) {
+            *end += gap;
+        }
+        tops.into()
+    }
+
     /// The width of the scrolling content: the reader's width, or the widest
     /// page and its margins when the zoom makes that wider.
     fn content_width(&self) -> f32 {
@@ -1734,11 +1754,70 @@ impl Render for Reader {
                                 .w(px(self.content_width())),
                             ),
                         )
-                        .child(Scrollbar::vertical(&self.list)),
+                        .child(Scrollbar::vertical(&PageScroll {
+                            list: self.list.clone(),
+                            tops: self.page_tops(window.scale_factor()),
+                        })),
                 )
                 .into_any_element(),
         };
         div().size_full().bg(background).child(content)
+    }
+}
+
+/// The reader's scrollbar. GPUI's list counts a page it has not laid out
+/// yet as 0 px tall, so its own scrollbar knows only the pages drawn so far,
+/// and its thumb is too long and too low. The reader knows every page's
+/// height from its size and the zoom, so the thumb comes from those.
+#[derive(Clone)]
+struct PageScroll {
+    list: ListState,
+    /// From `Reader::page_tops`.
+    tops: Rc<[Pixels]>,
+}
+
+impl PageScroll {
+    fn height(&self) -> Pixels {
+        self.tops.last().copied().unwrap_or_default()
+    }
+}
+
+impl ScrollbarHandle for PageScroll {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.list.viewport_bounds()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        let top = self.list.logical_scroll_top();
+        let start = self.tops.get(top.item_ix).copied().unwrap_or_default();
+        point(Pixels::ZERO, -(start + top.offset_in_item))
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        let pages = self.tops.len().saturating_sub(1);
+        if pages == 0 {
+            return;
+        }
+        let end = (self.height() - self.viewport_bounds().size.height).max(Pixels::ZERO);
+        let y = (-offset.y).clamp(Pixels::ZERO, end);
+        // The last page whose row starts at or above `y`.
+        let page = (self.tops.partition_point(|top| *top <= y) - 1).min(pages - 1);
+        self.list.scroll_to(ListOffset {
+            item_ix: page,
+            offset_in_item: y - self.tops[page],
+        });
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        size(self.viewport_bounds().size.width, self.height())
+    }
+
+    fn start_drag(&self) {
+        self.list.scrollbar_drag_started();
+    }
+
+    fn end_drag(&self) {
+        self.list.scrollbar_drag_ended();
     }
 }
 
@@ -1824,7 +1903,34 @@ fn to_image(bitmap: paper_pdf::Bitmap) -> Arc<RenderImage> {
 mod tests {
     use paper_pdf::PageSize;
 
-    use super::{MAX_PIXELS, bitmap_size, page_box};
+    use gpui_kit::component::scroll::ScrollbarHandle as _;
+    use gpui_kit::{ListAlignment, ListState, point, px};
+
+    use super::{MAX_PIXELS, PageScroll, bitmap_size, page_box};
+
+    /// The thumb's offset and the page under it map both ways, also over
+    /// pages of different heights that the list has not laid out.
+    #[test]
+    fn the_scrollbar_finds_the_page_under_its_offset() {
+        let scroll = PageScroll {
+            list: ListState::new(3, ListAlignment::Top, px(800.)),
+            // Rows of 100, 200, and 50 px.
+            tops: [px(0.), px(100.), px(300.), px(350.)].into(),
+        };
+        for (y, page, in_page) in [(0., 0, 0.), (99., 0, 99.), (100., 1, 0.), (250., 1, 150.)] {
+            scroll.set_offset(point(px(0.), px(-y)));
+            let top = scroll.list.logical_scroll_top();
+            assert_eq!(
+                (top.item_ix, top.offset_in_item),
+                (page, px(in_page)),
+                "at {y}"
+            );
+            assert_eq!(scroll.offset().y, px(-y));
+        }
+        // Past the end, the last page's row.
+        scroll.set_offset(point(px(0.), px(-500.)));
+        assert_eq!(scroll.list.logical_scroll_top().item_ix, 2);
+    }
 
     #[test]
     fn pages_map_onto_whole_device_pixels() {
