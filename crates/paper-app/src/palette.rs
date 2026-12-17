@@ -16,14 +16,15 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{CollectionNode, Engine, ItemQuery, ItemRow, Scope, Tag};
+use paper_engine::{CollectionNode, Engine, ItemQuery, ItemRow, LookupStatus, Scope, Tag};
 
 use crate::sidebar_menu::SidebarCommand;
 use crate::theme::metrics;
 use crate::{
-    AddByDoi, CheckForUpdates, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper, FitWidth,
-    NewCollection, NextTab, OpenSelected, OpenSettings, PreviousTab, Quit, RevealPdf,
-    TagWithTopics, ToggleFavorite, ToggleRead, ZoomIn, ZoomOut,
+    AddByDoi, AddDoiToPaper, AttachPdf, CheckForUpdates, CloseTab, CopyBibtex, CopyDoi,
+    DeletePaper, EditPaper, FindPdf, FitWidth, ImportPdfs, NewCollection, NewPaper, NextTab,
+    OpenSelected, OpenSettings, PreviousTab, Quit, RetryLookup, RevealPdf, TagWithTopics,
+    ToggleFavorite, ToggleRead, ZoomIn, ZoomOut,
 };
 
 /// A query that starts with this lists only commands.
@@ -510,7 +511,11 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
             action("Show Previous Tab", IconName::ArrowLeft, PreviousTab),
         ]);
     }
-    commands.push(action("Add Paper by DOI…", IconName::Plus, AddByDoi));
+    commands.extend([
+        action("Add Paper by DOI…", IconName::Plus, AddByDoi),
+        action("Import PDFs…", Lucide::Import, ImportPdfs),
+        action("New Paper Without DOI…", Lucide::FilePlus, NewPaper),
+    ]);
     commands.push(action("New Collection", Lucide::FolderPlus, NewCollection));
     let fixed = [
         ("All Papers", IconName::BookOpen, Scope::All),
@@ -573,6 +578,17 @@ fn paper_commands(
         Lucide::PencilLine,
         EditPaper,
     )];
+    if paper.doi.is_none() {
+        commands.push(action("Add DOI\u{2026}", Lucide::ScanSearch, AddDoiToPaper));
+    } else if paper.lookup_status == LookupStatus::Failed {
+        commands.push(action("Retry Lookup", Lucide::RotateCw, RetryLookup));
+    }
+    if !paper.has_pdf {
+        if paper.doi.is_some() {
+            commands.push(action("Find PDF", Lucide::FileSearch, FindPdf));
+        }
+        commands.push(action("Attach PDF\u{2026}", Lucide::Paperclip, AttachPdf));
+    }
     commands.push(if paper.favorite {
         action("Remove from Favorites", IconName::StarOff, ToggleFavorite)
     } else {

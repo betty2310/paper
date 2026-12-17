@@ -408,6 +408,29 @@ fn a_doi_that_resolves_to_a_paper_already_in_the_library_leaves_no_junk_row() {
 }
 
 #[test]
+fn a_lookup_says_it_started_before_it_asks_the_network() {
+    let h = harness();
+    h.http.hold();
+    thread::scope(|scope| {
+        let adding = scope.spawn(|| block_on(h.engine.add_by_identifier("10.1038/nature14539")));
+        h.http.wait_for_held_request();
+        let id = h
+            .engine
+            .list_items(&ItemQuery::default())
+            .unwrap()
+            .remove(0)
+            .id;
+        let events = h.events.take();
+        h.http.release();
+        adding.join().unwrap().unwrap();
+        assert!(
+            events.contains(&Event::Lookup(id, LookupStatus::Pending)),
+            "the app can show the lookup while its request is out"
+        );
+    });
+}
+
+#[test]
 fn deleting_an_item_while_its_lookup_runs_keeps_the_result_for_undo() {
     let h = harness();
     h.http.hold();

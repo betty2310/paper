@@ -79,7 +79,14 @@ pub fn card(
         .when_some(picture, |well, picture| {
             well.child(img(picture).size_full().object_fit(ObjectFit::Contain))
         })
-        .when(!item.has_pdf, |well| well.child(letter_tile(item, cx)))
+        .when(!item.has_pdf, |well| {
+            // A PDF dropped on a paper without one is attached to it.
+            let (tint, accent) = (theme.primary.opacity(0.12), theme.primary);
+            well.child(letter_tile(item, cx))
+                .drag_over::<ExternalPaths>(move |well, _, _, _| {
+                    well.bg(tint).border_1().border_color(accent)
+                })
+        })
         .when_some(read_share(item), |well, share| {
             well.child(
                 div()
@@ -103,7 +110,7 @@ pub fn card(
         .collect::<Vec<_>>()
         .join(" · ")
     } else {
-        "Not identified. Add its DOI.".to_string()
+        status_line(item, false).to_string()
     };
     div()
         .w(px(width))
@@ -173,6 +180,19 @@ pub fn card(
                     .line_height(px(15.)),
             )
         })
+}
+
+/// What a paper that has no details yet says in place of its authors, in
+/// a sentence on a card or `short` in the list's authors column.
+fn status_line(item: &ItemRow, short: bool) -> &'static str {
+    match (item.lookup_status, item.doi.is_some(), short) {
+        (LookupStatus::Pending, _, false) => "Looking up details\u{2026}",
+        (LookupStatus::Pending, _, true) => "Looking up\u{2026}",
+        (_, true, false) => "Lookup failed. Retry it.",
+        (_, true, true) => "Lookup failed",
+        (_, false, false) => "Not identified. Add its DOI.",
+        (_, false, true) => "Not identified",
+    }
 }
 
 /// The title, after an accent star when the paper is a favorite.
@@ -272,7 +292,7 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
     let (authors, journal) = if identified {
         (Some(item.authors.clone()), item.journal.clone())
     } else {
-        (Some("Not identified".to_string()), None)
+        (Some(status_line(item, true).to_string()), None)
     };
     // `uniform_list` lays each row out on its own, so only a full width
     // lines the columns up from row to row.

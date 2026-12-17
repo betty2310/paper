@@ -32,6 +32,7 @@ mod notes;
 mod palette;
 mod paper_dialogs;
 mod previews;
+mod progress;
 mod reader;
 mod references;
 mod settings;
@@ -75,6 +76,10 @@ actions!(
         ShowCommands,
         /// Adds a paper by its DOI, doi.org link, or arXiv ID.
         AddByDoi,
+        /// Asks for PDFs and adds a paper for each.
+        ImportPdfs,
+        /// Adds a paper typed in by hand, such as a manuscript with no DOI.
+        NewPaper,
         /// Shows the PDF's note rendered, or back in its editor.
         ToggleNotePreview,
         // What the paper menu and the palette do to the selected paper, or
@@ -89,6 +94,14 @@ actions!(
         CopyDoi,
         /// Shows the paper's PDF in Finder or the system's file manager.
         RevealPdf,
+        /// Searches the open access sources for the paper's PDF again.
+        FindPdf,
+        /// Asks for a PDF and attaches it to the paper.
+        AttachPdf,
+        /// Looks the paper up again by its DOI or arXiv ID.
+        RetryLookup,
+        /// Asks for the paper's DOI, then looks the paper up by it.
+        AddDoiToPaper,
         /// Asks Jev which of the library's topics the paper is about, and
         /// tags it with them.
         TagWithTopics,
@@ -311,10 +324,16 @@ fn init_menus(cx: &mut App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("Add Paper by DOI…", AddByDoi),
+            MenuItem::action("New Paper Without DOI…", NewPaper),
+            MenuItem::action("Import PDFs…", ImportPdfs),
             MenuItem::action("New Collection", NewCollection),
             MenuItem::action("Open", OpenSelected),
             MenuItem::separator(),
             MenuItem::action("Edit Paper Details…", EditPaper),
+            MenuItem::action("Add DOI…", AddDoiToPaper),
+            MenuItem::action("Retry Lookup", RetryLookup),
+            MenuItem::action("Find PDF", FindPdf),
+            MenuItem::action("Attach PDF…", AttachPdf),
             MenuItem::action("Tag with Topics", TagWithTopics),
             MenuItem::action("Delete Paper…", DeletePaper),
             MenuItem::separator(),
@@ -378,6 +397,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("k"), ToggleCommandPalette, None),
         KeyBinding::new(primary!("shift-p"), ShowCommands, None),
         KeyBinding::new(primary!("l"), AddByDoi, None),
+        KeyBinding::new(primary!("shift-i"), ImportPdfs, None),
+        KeyBinding::new(primary!("alt-n"), NewPaper, None),
         KeyBinding::new(primary!("shift-n"), NewCollection, None),
         KeyBinding::new(primary!("alt-p"), ToggleNotePreview, None),
         // Outside text fields, where these keys edit text. ⌘I is Finder's

@@ -12,7 +12,7 @@ use paper_engine::{CollectionNode, ItemRow, LookupStatus, Tag};
 
 use crate::palette::Membership;
 use crate::workspace::Workspace;
-use crate::{DeletePaper, EditPaper, OpenSelected};
+use crate::{AddDoiToPaper, AttachPdf, DeletePaper, EditPaper, FindPdf, OpenSelected, RetryLookup};
 
 /// The item that shows the PDF in the system's file manager.
 pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
@@ -43,6 +43,8 @@ pub struct Facts {
     pub item: ItemRow,
     pub collections: Vec<CollectionNode>,
     pub tags: Vec<Tag>,
+    /// Whether Paper is looking for the paper's PDF now.
+    pub searching: bool,
 }
 
 /// The menu of one paper.
@@ -57,6 +59,7 @@ pub fn build(
         item,
         collections,
         tags,
+        searching,
     } = facts;
     let id: SharedString = item.id.clone().into();
     let mut menu = menu;
@@ -83,35 +86,83 @@ pub fn build(
                     })),
             )
             .separator();
+    } else {
+        // The open access sources are searched by DOI.
+        if item.doi.is_some() {
+            menu = menu.item(
+                PopupMenuItem::new("Find PDF")
+                    .icon(Lucide::FileSearch)
+                    .action(Box::new(FindPdf))
+                    .disabled(searching || item.lookup_status == LookupStatus::Pending)
+                    .on_click(run(workspace, {
+                        let id = id.clone();
+                        move |this, _, cx| this.find_pdf(&id, cx)
+                    })),
+            );
+        }
+        menu = menu
+            .item(
+                PopupMenuItem::new("Attach PDF\u{2026}")
+                    .icon(Lucide::Paperclip)
+                    .action(Box::new(AttachPdf))
+                    .on_click(run(workspace, {
+                        let id = id.clone();
+                        move |this, window, cx| this.attach_pdf(&id, window, cx)
+                    })),
+            )
+            .separator();
     }
 
     let read = is_read(&item);
-    menu = menu
-        .item(
-            PopupMenuItem::new("Edit Details\u{2026}")
-                .icon(Lucide::PencilLine)
-                .action(Box::new(EditPaper))
+    menu = menu.item(
+        PopupMenuItem::new("Edit Details\u{2026}")
+            .icon(Lucide::PencilLine)
+            .action(Box::new(EditPaper))
+            .on_click(run(workspace, {
+                let id = id.clone();
+                move |this, window, cx| this.edit_paper(&id, window, cx)
+            })),
+    );
+    // A paper Paper could not identify needs its DOI; one whose lookup
+    // failed can try again.
+    if item.doi.is_none() {
+        menu = menu.item(
+            PopupMenuItem::new("Add DOI\u{2026}")
+                .icon(Lucide::ScanSearch)
+                .action(Box::new(AddDoiToPaper))
+                .disabled(item.lookup_status == LookupStatus::Pending)
                 .on_click(run(workspace, {
                     let id = id.clone();
-                    move |this, window, cx| this.edit_paper(&id, window, cx)
+                    move |this, window, cx| this.ask_doi(&id, window, cx)
                 })),
-        )
-        .item(
-            PopupMenuItem::new(if item.favorite {
-                "Remove from Favorites"
-            } else {
-                "Add to Favorites"
-            })
-            .icon(if item.favorite {
-                IconName::StarOff
-            } else {
-                IconName::Star
-            })
-            .on_click(run(workspace, {
-                let (id, favorite) = (id.clone(), item.favorite);
-                move |this, _, cx| this.set_favorite(&id, !favorite, cx)
-            })),
         );
+    } else if item.lookup_status == LookupStatus::Failed {
+        menu = menu.item(
+            PopupMenuItem::new("Retry Lookup")
+                .icon(Lucide::RotateCw)
+                .action(Box::new(RetryLookup))
+                .on_click(run(workspace, {
+                    let id = id.clone();
+                    move |this, _, cx| this.retry_lookup(&id, cx)
+                })),
+        );
+    }
+    menu = menu.item(
+        PopupMenuItem::new(if item.favorite {
+            "Remove from Favorites"
+        } else {
+            "Add to Favorites"
+        })
+        .icon(if item.favorite {
+            IconName::StarOff
+        } else {
+            IconName::Star
+        })
+        .on_click(run(workspace, {
+            let (id, favorite) = (id.clone(), item.favorite);
+            move |this, _, cx| this.set_favorite(&id, !favorite, cx)
+        })),
+    );
     if item.has_pdf {
         menu = menu.item(
             PopupMenuItem::new(if read {

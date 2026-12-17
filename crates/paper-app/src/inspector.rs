@@ -1,36 +1,45 @@
 //! The right pane: everything about one paper. The kind, title, authors,
-//! venue, and links come first, then the actions, the abstract, the tags,
-//! the related works, the tags, the collections, and the details. Each
-//! section opens with a hairline and a small uppercase label.
+//! venue, and links come first, then how its lookup stands when it has no
+//! details yet, the actions, the PDF when it has none, the abstract, the
+//! related works, the tags, the collections, and the details. Each section
+//! opens with a hairline and a small uppercase label.
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{CollectionNode, Identifier, ItemDetail, ItemKind, LookupStatus};
 
+use crate::progress::PdfSearch;
 use crate::theme::metrics;
 use crate::workspace::Workspace;
 
 /// Lines of the abstract shown before "Show More".
 const ABSTRACT_LINES: usize = 6;
+/// How far the PDF section's drop highlight reaches past its text.
+const DROP_INSET: Pixels = px(6.);
 
 pub fn inspector(
     detail: &ItemDetail,
     favorite: bool,
     abstract_expanded: bool,
     collections: &[CollectionNode],
+    search: Option<&PdfSearch>,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (foreground, muted, border, link, accent) = (
+    let (foreground, muted, border, link, accent, warning, card) = (
         theme.foreground,
         theme.muted_foreground,
         theme.border,
         theme.link,
         theme.primary,
+        theme.warning,
+        theme.background,
     );
     let dark = theme.is_dark();
     let fields = &detail.fields;
@@ -83,6 +92,11 @@ pub fn inspector(
     .join(" · ");
     let id = detail.id.clone();
     let pending = detail.lookup_status == LookupStatus::Pending;
+    let has_identifier = fields.doi.is_some() || fields.arxiv_id.is_some();
+    let has_pdf = detail
+        .attachments
+        .iter()
+        .any(|attachment| attachment.mime == "application/pdf");
 
     let mut panel =
         div()
@@ -133,14 +147,78 @@ pub fn inspector(
                         ))
                     }),
             )
-            .when(detail.lookup_status == LookupStatus::Failed, |panel| {
-                panel.child(div().text_size(px(12.)).text_color(muted).child(
-                    if fields.doi.is_some() || fields.arxiv_id.is_some() {
-                        "The metadata lookup failed."
-                    } else {
-                        "Paper could not identify this PDF. Add its DOI to look it up."
-                    },
+            .when(pending, |panel| {
+                panel.child(working(
+                    ProgressCircle::new("lookup-progress").loading(true),
+                    "Looking up details\u{2026}".into(),
+                    muted,
                 ))
+            })
+            .when(detail.lookup_status == LookupStatus::Failed, |panel| {
+                // A PDF nothing identified has no DOI to look up again.
+                let (text, button) = if has_identifier {
+                    (
+                        "The lookup of this paper\u{2019}s details failed.",
+                        "Retry Lookup",
+                    )
+                } else {
+                    (
+                        "Paper could not identify this PDF. Add its DOI to look it up.",
+                        "Add DOI\u{2026}",
+                    )
+                };
+                let id = id.clone();
+                panel.child(
+                    div()
+                        .p(px(12.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(10.))
+                        .rounded(metrics::CARD_RADIUS)
+                        .bg(card)
+                        .border_1()
+                        .border_color(border.opacity(0.6))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .gap(metrics::GAP)
+                                .child(
+                                    div().flex_none().h(px(17.)).flex().items_center().child(
+                                        Icon::new(IconName::TriangleAlert)
+                                            .small()
+                                            .text_color(warning),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(12.))
+                                        .line_height(px(17.))
+                                        .text_color(muted)
+                                        .child(text),
+                                ),
+                        )
+                        .child(
+                            Button::new("lookup-action")
+                                .label(button)
+                                .icon(if has_identifier {
+                                    Lucide::RotateCw
+                                } else {
+                                    Lucide::ScanSearch
+                                })
+                                .small()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if has_identifier {
+                                        this.retry_lookup(&id, cx)
+                                    } else {
+                                        this.ask_doi(&id, window, cx)
+                                    }
+                                })),
+                        ),
+                )
             })
             .child(
                 div()
@@ -177,6 +255,10 @@ pub fn inspector(
                             }))
                     }),
             );
+
+    if !has_pdf && !pending {
+        panel = panel.child(pdf_section(section("PDF"), &id, has_identifier, search, cx));
+    }
 
     if let Some(text) = fields
         .abstract_text
@@ -296,6 +378,122 @@ pub fn inspector(
         },
     )));
     panel.into_any_element()
+}
+
+/// A spinner or a progress ring, then what the work does now.
+fn working(ring: ProgressCircle, text: SharedString, muted: Hsla) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(metrics::GAP)
+        .child(ring.small())
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(muted)
+                .child(text),
+        )
+}
+
+/// A paper without a PDF: where the search for one is, a button to search
+/// again, and one to attach a PDF from the computer. A PDF dropped on the
+/// section is attached too.
+fn pdf_section(
+    section: Div,
+    id: &str,
+    has_identifier: bool,
+    search: Option<&PdfSearch>,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let theme = cx.theme();
+    let (muted, drop) = (theme.muted_foreground, theme.primary.opacity(0.08));
+    let running = matches!(search, Some(PdfSearch::Running(_)));
+    let status = match search {
+        Some(PdfSearch::Running(step)) => {
+            let (message, detail, share) = PdfSearch::describe(step.as_ref());
+            let text = match detail {
+                Some(detail) => format!("{message} \u{b7} {detail}"),
+                None => format!("{message}\u{2026}"),
+            };
+            working(
+                ProgressCircle::new("pdf-progress")
+                    .loading(share.is_none())
+                    .value(share.unwrap_or(0.) * 100.),
+                text.into(),
+                muted,
+            )
+        }
+        Some(PdfSearch::NotFound) => div()
+            .text_size(px(12.))
+            .text_color(muted)
+            .child("No open access PDF was found."),
+        Some(PdfSearch::Failed) => div()
+            .text_size(px(12.))
+            .text_color(muted)
+            .child("The PDF could not be downloaded."),
+        // Open access sources are searched by DOI or arXiv ID.
+        None if has_identifier => div()
+            .text_size(px(12.))
+            .text_color(muted)
+            .child("No PDF yet. Paper can look for an open access copy."),
+        None => div()
+            .text_size(px(12.))
+            .text_color(muted)
+            .child("No PDF yet. Attach one, or drop it here."),
+    };
+    let find_label = match search {
+        Some(PdfSearch::NotFound) => "Search Again",
+        Some(PdfSearch::Failed) => "Try Again",
+        _ => "Find PDF",
+    };
+    let (find_id, attach_id, drop_id) = (id.to_string(), id.to_string(), id.to_string());
+    // The drop target reaches past the text by its padding, which its
+    // margins take back, so the highlight frames the text without moving it.
+    section.child(
+        div()
+            .mx(-DROP_INSET)
+            .my(-DROP_INSET)
+            .p(DROP_INSET)
+            .flex()
+            .flex_col()
+            .gap(metrics::GAP)
+            .rounded(metrics::CARD_RADIUS)
+            .drag_over::<ExternalPaths>(move |target, _, _, _| target.bg(drop))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                this.attach_dropped(&drop_id, paths, window, cx)
+            }))
+            .child(status)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(metrics::GAP)
+                .when(has_identifier, |row| {
+                    row.child(
+                        Button::new("find-pdf")
+                            .label(find_label)
+                            .icon(Lucide::FileSearch)
+                            .small()
+                            .disabled(running)
+                            .tooltip("Look for an open access PDF in arXiv, OpenAlex, Unpaywall, and Europe PMC")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.find_pdf(&find_id, cx)
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("attach-pdf")
+                        .label("Attach PDF\u{2026}")
+                        .icon(Lucide::Paperclip)
+                        .small()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.attach_pdf(&attach_id, window, cx)
+                        })),
+                ),
+            ),
+    )
 }
 
 fn kind_label(kind: Option<ItemKind>) -> &'static str {

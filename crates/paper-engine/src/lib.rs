@@ -340,7 +340,7 @@ impl Engine {
         let resolver = Arc::clone(&self.resolver);
         let contact = Contact::new(self.settings.settings().contact_email);
         match self
-            .run(move || job.run(resolver.lookup(&identifier, &contact), placeholder))
+            .run(move || job.run(|| resolver.lookup(&identifier, &contact), placeholder))
             .await
         {
             Ok(Ok(row)) => {
@@ -1347,15 +1347,16 @@ struct LookupJob {
 }
 
 impl LookupJob {
+    /// Says the lookup started, then runs `lookup` and writes its result.
     fn run(
         &self,
-        result: std::result::Result<paper_fetch::Lookup, FetchError>,
+        lookup: impl FnOnce() -> std::result::Result<paper_fetch::Lookup, FetchError>,
         placeholder: bool,
     ) -> Result<ItemRow> {
         notify(&self.observer, |observer| {
             observer.lookup_progress(self.item_id.clone(), LookupStatus::Pending)
         });
-        let outcome = match result {
+        let outcome = match lookup() {
             Ok(lookup) => self
                 .library
                 .replace_metadata(&self.item_id, &lookup.fields, LookupStatus::Done)

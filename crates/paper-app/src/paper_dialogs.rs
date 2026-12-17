@@ -1,23 +1,36 @@
-//! The dialogs of the paper menu: the form that edits a paper's details,
-//! the question before a paper, a collection, or a tag is deleted, and the
-//! name of a new collection or tag.
+//! The dialogs of the paper menu: the form that edits a paper's details or
+//! adds one typed in by hand, the DOI to look a paper up by, the question
+//! before a paper, a collection, or a tag is deleted, and the name of a new
+//! collection or tag.
 
 use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{Creator, CreatorRole, Engine, ItemDetail, MetadataPatch, PaperError};
+use paper_engine::{
+    Creator, CreatorRole, Engine, Identifier, ItemDetail, ItemFields, LookupStatus, MetadataPatch,
+    PaperError,
+};
 
 use crate::theme::metrics;
 
 /// Opens the form that edits the paper's title, authors, year, venue, and
-/// DOI. Save, or Return in a field, writes the changed fields only.
-pub fn edit(engine: Arc<Engine>, id: &str, window: &mut Window, cx: &mut App) {
+/// DOI. Save, or Return in a field, writes the changed fields only. A DOI
+/// given to a paper Paper could not identify calls `look_up_again`.
+pub fn edit(
+    engine: Arc<Engine>,
+    id: &str,
+    window: &mut Window,
+    cx: &mut App,
+    look_up_again: impl Fn(&mut Window, &mut App) + 'static,
+) {
     let detail = match engine.item_detail(id) {
         Ok(detail) => detail,
         Err(error) => {
@@ -25,7 +38,54 @@ pub fn edit(engine: Arc<Engine>, id: &str, window: &mut Window, cx: &mut App) {
             return;
         }
     };
-    let editor = cx.new(|cx| PaperEditor::new(engine, detail, window, cx));
+    let editor = cx.new(|cx| PaperEditor::new(engine, Some(detail), window, cx));
+    let saved = move |saved: Saved, window: &mut Window, cx: &mut App| {
+        if let Saved::Edited { doi_added: true } = saved {
+            look_up_again(window, cx);
+        }
+    };
+    open_form(
+        editor,
+        "Edit Paper Details",
+        "Save",
+        None,
+        saved,
+        window,
+        cx,
+    );
+}
+
+/// Opens the form for a paper typed in by hand, such as the user's own
+/// manuscript, which has no DOI yet. Add Paper passes the new paper's id
+/// and the PDF the user picked, if any, to `on_added`.
+pub fn new_paper(
+    engine: Arc<Engine>,
+    window: &mut Window,
+    cx: &mut App,
+    on_added: impl Fn(String, Option<PathBuf>, &mut Window, &mut App) + 'static,
+) {
+    let editor = cx.new(|cx| PaperEditor::new(engine, None, window, cx));
+    let saved = move |saved: Saved, window: &mut Window, cx: &mut App| {
+        if let Saved::Created { id, pdf } = saved {
+            on_added(id, pdf, window, cx);
+        }
+    };
+    let note = Some("Only the title is required.");
+    open_form(editor, "New Paper", "Add Paper", note, saved, window, cx);
+}
+
+/// The editor in a dialog. Save, or Return in a field, saves and closes it;
+/// a field the engine refuses keeps it open with the reason.
+fn open_form(
+    editor: Entity<PaperEditor>,
+    title: &'static str,
+    ok: &'static str,
+    note: Option<&'static str>,
+    saved: impl Fn(Saved, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let saved = Rc::new(saved);
     let first_frame = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first_frame.replace(false) {
@@ -33,18 +93,170 @@ pub fn edit(engine: Arc<Engine>, id: &str, window: &mut Window, cx: &mut App) {
                 editor.title.update(cx, |title, cx| title.focus(window, cx))
             });
         }
-        let (save, ok) = (editor.clone(), editor.clone());
+        let save = {
+            let (editor, saved) = (editor.clone(), saved.clone());
+            move |window: &mut Window, cx: &mut App| {
+                let Some(result) = editor.update(cx, |editor, cx| editor.save(cx)) else {
+                    return false;
+                };
+                saved(result, window, cx);
+                true
+            }
+        };
+        let button = save.clone();
         dialog
-            .title("Edit Paper Details")
+            .title(title)
             .w(metrics::EDIT_PAPER_WIDTH)
             .child(editor.clone())
-            .on_ok(move |_, _, cx| ok.update(cx, |editor, cx| editor.save(cx)))
-            .footer(footer("Save", ButtonVariant::Primary, move |window, cx| {
-                if save.update(cx, |editor, cx| editor.save(cx)) {
-                    window.close_dialog(cx);
-                }
-            }))
+            .on_ok(move |_, window, cx| save(window, cx))
+            .footer(footer(
+                ok,
+                ButtonVariant::Primary,
+                note,
+                cx,
+                move |window, cx| {
+                    if button(window, cx) {
+                        window.close_dialog(cx);
+                    }
+                },
+            ))
     });
+}
+
+/// Asks for the DOI or arXiv ID of a paper, writes it into the paper, and
+/// calls `on_saved` to look the paper up by it. Return, or Look Up, saves;
+/// text that is not an identifier, or the DOI of another paper, keeps the
+/// dialog open with the reason.
+pub fn ask_doi(
+    engine: Arc<Engine>,
+    id: String,
+    window: &mut Window,
+    cx: &mut App,
+    on_saved: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let doi = engine
+        .item_detail(&id)
+        .ok()
+        .and_then(|detail| detail.fields.doi);
+    let title = if doi.is_some() {
+        "Change DOI"
+    } else {
+        "Add DOI"
+    };
+    let form = cx.new(|cx| DoiForm::new(engine, id, doi, window, cx));
+    let on_saved = Rc::new(on_saved);
+    let first_frame = Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if first_frame.replace(false) {
+            form.update(cx, |form, cx| {
+                form.input.update(cx, |input, cx| input.focus(window, cx))
+            });
+        }
+        let save = {
+            let (form, on_saved) = (form.clone(), on_saved.clone());
+            move |window: &mut Window, cx: &mut App| {
+                if !form.update(cx, |form, cx| form.save(cx)) {
+                    return false;
+                }
+                on_saved(window, cx);
+                true
+            }
+        };
+        let button = save.clone();
+        dialog
+            .title(title)
+            .w(metrics::NAME_DIALOG_WIDTH)
+            .child(form.clone())
+            .on_ok(move |_, window, cx| save(window, cx))
+            .footer(footer(
+                "Look Up",
+                ButtonVariant::Primary,
+                None,
+                cx,
+                move |window, cx| {
+                    if button(window, cx) {
+                        window.close_dialog(cx);
+                    }
+                },
+            ))
+    });
+}
+
+/// The field of the Add DOI dialog, and why the last try failed.
+struct DoiForm {
+    engine: Arc<Engine>,
+    id: String,
+    input: Entity<InputState>,
+    error: Option<SharedString>,
+}
+
+impl DoiForm {
+    fn new(
+        engine: Arc<Engine>,
+        id: String,
+        doi: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("DOI, doi.org link, or arXiv ID")
+                .default_value(doi.unwrap_or_default())
+        });
+        Self {
+            engine,
+            id,
+            input,
+            error: None,
+        }
+    }
+
+    /// Writes the identifier into the paper and returns whether the dialog
+    /// may close.
+    fn save(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.input.read(cx).value().to_string();
+        let result = match Identifier::parse(&text) {
+            None => Err("Type a DOI, a doi.org link, or an arXiv ID.".to_string()),
+            Some(identifier) => {
+                let patch = MetadataPatch {
+                    doi: Some(identifier.doi()),
+                    arxiv_id: identifier.arxiv_id(),
+                    ..MetadataPatch::default()
+                };
+                self.engine
+                    .update_metadata(&self.id, &patch)
+                    .map_err(|error| message(&error))
+            }
+        };
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                false
+            }
+        }
+    }
+}
+
+impl Render for DoiForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (text, color) = match &self.error {
+            Some(error) => (error.clone(), theme.danger),
+            None => (
+                "Paper looks the paper up by it and replaces its details with what it finds."
+                    .into(),
+                theme.muted_foreground,
+            ),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics::GAP)
+            .child(Input::new(&self.input))
+            .child(div().text_size(px(12.)).text_color(color).child(text))
+    }
 }
 
 /// Asks before a paper, a collection, or a tag named `name` goes away. The
@@ -109,26 +321,38 @@ pub fn ask_name(
             .w(metrics::NAME_DIALOG_WIDTH)
             .child(Input::new(&name))
             .on_ok(move |_, window, cx| submit(window, cx))
-            .footer(footer("Add", ButtonVariant::Primary, move |window, cx| {
-                if add(window, cx) {
-                    window.close_dialog(cx);
-                }
-            }))
+            .footer(footer(
+                "Add",
+                ButtonVariant::Primary,
+                None,
+                cx,
+                move |window, cx| {
+                    if add(window, cx) {
+                        window.close_dialog(cx);
+                    }
+                },
+            ))
     });
 }
 
-/// Cancel, then the button that does the dialog's work, at the end.
+/// Cancel, then the button that does the dialog's work, at the end. A
+/// `note` sits at the start.
 fn footer(
     label: &'static str,
     variant: ButtonVariant,
+    note: Option<&'static str>,
+    cx: &App,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let muted = cx.theme().muted_foreground;
     div()
         .w_full()
         .flex()
         .items_center()
-        .justify_end()
         .gap(metrics::GAP)
+        .child(div().flex_1().min_w_0().when_some(note, |row, note| {
+            row.text_size(px(12.)).text_color(muted).child(note)
+        }))
         .child(
             Button::new("dialog-cancel")
                 .label("Cancel")
@@ -142,23 +366,42 @@ fn footer(
         )
 }
 
-/// The edit form. It keeps the values it opened with, so Save writes only
-/// what the user changed and a lookup's other fields stay as they were.
+/// The paper form: it edits a paper's details, or with no paper it adds a
+/// new one. It keeps the values it opened with, so Save writes only what
+/// the user changed and a lookup's other fields stay as they were.
 pub struct PaperEditor {
     engine: Arc<Engine>,
-    id: String,
+    /// The paper it edits, or `None` for a new paper.
+    id: Option<String>,
     creators: Vec<Creator>,
+    /// Whether Paper could not identify the paper, so a DOI the user gives
+    /// it is worth a lookup.
+    unidentified: bool,
     before: Values,
     title: Entity<InputState>,
     authors: Entity<TextareaState>,
     year: Entity<InputState>,
     venue: Entity<InputState>,
     doi: Entity<InputState>,
+    /// The PDF picked for a new paper.
+    pdf: Option<PathBuf>,
     error: Option<SharedString>,
 }
 
+/// What Save did.
+pub enum Saved {
+    Edited {
+        /// A paper Paper could not identify got a DOI.
+        doi_added: bool,
+    },
+    Created {
+        id: String,
+        pdf: Option<PathBuf>,
+    },
+}
+
 /// The text of each field.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Values {
     title: String,
     authors: String,
@@ -170,28 +413,30 @@ struct Values {
 impl PaperEditor {
     fn new(
         engine: Arc<Engine>,
-        detail: ItemDetail,
+        detail: Option<ItemDetail>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let fields = &detail.fields;
-        let before = Values {
-            title: fields.title.clone(),
-            authors: fields
-                .creators
-                .iter()
-                .map(Creator::display_name)
-                .filter(|name| !name.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            year: fields.year.map(|year| year.to_string()).unwrap_or_default(),
-            venue: fields
-                .container_title
-                .clone()
-                .or_else(|| fields.container_short.clone())
-                .unwrap_or_default(),
-            doi: fields.doi.clone().unwrap_or_default(),
-        };
+        let before = detail.as_ref().map_or_else(Values::default, |detail| {
+            let fields = &detail.fields;
+            Values {
+                title: fields.title.clone(),
+                authors: fields
+                    .creators
+                    .iter()
+                    .map(Creator::display_name)
+                    .filter(|name| !name.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                year: fields.year.map(|year| year.to_string()).unwrap_or_default(),
+                venue: fields
+                    .container_title
+                    .clone()
+                    .or_else(|| fields.container_short.clone())
+                    .unwrap_or_default(),
+                doi: fields.doi.clone().unwrap_or_default(),
+            }
+        });
         let mut field = |value: &str, placeholder: &'static str| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -211,14 +456,20 @@ impl PaperEditor {
         });
         Self {
             engine,
-            id: detail.id,
-            creators: detail.fields.creators,
+            unidentified: detail
+                .as_ref()
+                .is_some_and(|detail| detail.lookup_status == LookupStatus::Failed),
+            id: detail.as_ref().map(|detail| detail.id.clone()),
+            creators: detail
+                .map(|detail| detail.fields.creators)
+                .unwrap_or_default(),
             before,
             title,
             authors,
             year,
             venue,
             doi,
+            pdf: None,
             error: None,
         }
     }
@@ -234,27 +485,159 @@ impl PaperEditor {
         }
     }
 
-    /// Saves the changed fields and returns whether the dialog may close. A
-    /// field the engine refuses keeps the dialog open with the reason.
-    fn save(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Saves the form. `None` keeps the dialog open with the reason, such
+    /// as a field the engine refuses.
+    fn save(&mut self, cx: &mut Context<Self>) -> Option<Saved> {
         let now = self.values(cx);
-        let result = patch(&self.before, &now, &self.creators).and_then(|patch| {
-            if patch == MetadataPatch::default() {
-                return Ok(());
-            }
-            self.engine
-                .update_metadata(&self.id, &patch)
-                .map_err(|error| message(&error))
-        });
+        let result = match &self.id {
+            Some(id) => patch(&self.before, &now, &self.creators).and_then(|patch| {
+                if patch != MetadataPatch::default() {
+                    self.engine
+                        .update_metadata(id, &patch)
+                        .map_err(|error| message(&error))?;
+                }
+                Ok(Saved::Edited {
+                    doi_added: self.unidentified
+                        && patch.doi.as_deref().is_some_and(|doi| !doi.is_empty()),
+                })
+            }),
+            None => fields(&now).and_then(|fields| {
+                let row = self
+                    .engine
+                    .create_item(&fields)
+                    .map_err(|error| message(&error))?;
+                Ok(Saved::Created {
+                    id: row.id,
+                    pdf: self.pdf.clone(),
+                })
+            }),
+        };
         match result {
-            Ok(()) => true,
+            Ok(saved) => Some(saved),
             Err(error) => {
                 self.error = Some(error.into());
                 cx.notify();
-                false
+                None
             }
         }
     }
+
+    /// Asks for the new paper's PDF.
+    fn choose_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                _ = this.update(cx, |this, cx| {
+                    this.pdf = Some(path);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The new paper's PDF: its file name, or a word that it can come
+    /// later, and the buttons to pick or drop it. A PDF dropped on the row
+    /// is picked too.
+    fn pdf_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, accent, drop) = (
+            theme.muted_foreground,
+            theme.primary,
+            theme.primary.opacity(0.08),
+        );
+        let name = self
+            .pdf
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| SharedString::from(name.to_string_lossy().into_owned()));
+        div()
+            .id("new-paper-pdf")
+            .h_8()
+            .flex()
+            .items_center()
+            .gap(metrics::GAP)
+            .rounded(px(6.))
+            .drag_over::<ExternalPaths>(move |row, _, _, _| row.bg(drop))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(path) = paths.paths().iter().find(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+                }) {
+                    this.pdf = Some(path.clone());
+                    cx.notify();
+                }
+            }))
+            .child(
+                Icon::new(Lucide::FileText)
+                    .small()
+                    .text_color(if name.is_some() { accent } else { muted }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .when(name.is_none(), |text| text.text_color(muted))
+                    .child(
+                        name.clone()
+                            .unwrap_or_else(|| "No PDF yet. You can attach one later.".into()),
+                    ),
+            )
+            .when(name.is_some(), |row| {
+                row.child(
+                    Button::new("new-paper-remove-pdf")
+                        .label("Remove")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pdf = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                Button::new("new-paper-choose-pdf")
+                    .label(if name.is_some() {
+                        "Change\u{2026}"
+                    } else {
+                        "Choose\u{2026}"
+                    })
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_pdf(window, cx))),
+            )
+            .into_any_element()
+    }
+}
+
+/// A new paper's fields, or what is wrong with one of them.
+fn fields(values: &Values) -> Result<ItemFields, String> {
+    if values.title.is_empty() {
+        return Err("A paper needs a title.".into());
+    }
+    let year = match values.year.as_str() {
+        "" => None,
+        year => match year.parse::<i32>() {
+            Ok(year) if (1000..=9999).contains(&year) => Some(year),
+            _ => return Err("Type the year as four digits, such as 2017.".into()),
+        },
+    };
+    let optional = |text: &str| (!text.is_empty()).then(|| text.to_string());
+    Ok(ItemFields {
+        title: values.title.clone(),
+        creators: parse_authors(&values.authors, &[]),
+        year,
+        container_title: optional(&values.venue),
+        ..ItemFields::default()
+    })
 }
 
 /// The fields that changed from `before` to `now`, or what is wrong with
@@ -317,8 +700,8 @@ fn parse_authors(text: &str, before: &[Creator]) -> Vec<Creator> {
         .collect()
 }
 
-/// The engine's reason as a sentence for the form.
-fn message(error: &PaperError) -> String {
+/// The engine's reason as a sentence for a form or a toast.
+pub fn message(error: &PaperError) -> String {
     match error {
         PaperError::InvalidIdentifier { text } => {
             format!("\u{201c}{text}\u{201d} is not a DOI.")
@@ -340,6 +723,7 @@ fn message(error: &PaperError) -> String {
 
 impl Render for PaperEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pdf_row = self.pdf_row(cx);
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         // A label beside its field, centered on the field's first line: as
@@ -392,7 +776,13 @@ impl Render for PaperEditor {
                 px(0.),
                 Input::new(&self.venue).into_any_element(),
             ))
-            .child(row("DOI", px(0.), Input::new(&self.doi).into_any_element()))
+            // A paper with a DOI is added by it, which looks it up.
+            .when(self.id.is_some(), |form| {
+                form.child(row("DOI", px(0.), Input::new(&self.doi).into_any_element()))
+            })
+            .when(self.id.is_none(), |form| {
+                form.child(row("PDF", px(0.), pdf_row))
+            })
             .when_some(self.error.clone(), |form, error| {
                 form.child(
                     div()

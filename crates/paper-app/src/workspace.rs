@@ -8,7 +8,8 @@
 //! contents, its highlights, the paper's notes, and its references, and it
 //! has no inspector. Both side panels can be hidden.
 
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +24,8 @@ use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
-    CollectionNode, Engine, ItemDetail, ItemQuery, ItemRow, ReaderTabs, Scope, SortColumn, Tag,
+    CollectionNode, Engine, Identification, ItemDetail, ItemQuery, ItemRow, LookupStatus,
+    PaperError, PdfStatus, ReaderTabs, Scope, SortColumn, Tag,
 };
 use paper_pdf::Pdf;
 
@@ -33,16 +35,18 @@ use crate::events::{ChannelObserver, EngineEvent};
 use crate::notes::NoteEditor;
 use crate::palette::{COMMAND_PREFIX, CommandPalette, Membership, PaletteContext, PaletteEvent};
 use crate::previews::Previews;
+use crate::progress::{PaperToast, PdfSearch, Toast, ToastAction, Tone};
 use crate::reader::{FindNext, FindPrevious, GoBack, GoForward, GoToPage, Reader};
 use crate::sidebar_menu::{self, SidebarCommand};
 use crate::theme::{Chrome, metrics};
 use crate::update::{self, CheckResult};
 use crate::works::OpenItem;
 use crate::{
-    AddByDoi, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper, Find, FitWidth, NewCollection,
-    NextTab, OpenSelected, PreviousTab, RevealPdf, ShowCommands, TagWithTopics,
-    ToggleCommandPalette, ToggleFavorite, ToggleLeftPanel, ToggleNotePreview, ToggleRead,
-    ToggleRightPanel, ZoomIn, ZoomOut,
+    AddByDoi, AddDoiToPaper, AttachPdf, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper,
+    Find, FindPdf, FitWidth, ImportPdfs, NewCollection, NewPaper, NextTab, OpenSelected,
+    PreviousTab, RetryLookup, RevealPdf, ShowCommands, TagWithTopics, ToggleCommandPalette,
+    ToggleFavorite, ToggleLeftPanel, ToggleNotePreview, ToggleRead, ToggleRightPanel, ZoomIn,
+    ZoomOut,
 };
 
 /// What a reader tab's sidebar shows.
@@ -280,6 +284,14 @@ pub struct Workspace {
     add_doi: Option<(Entity<AddDoi>, Option<FocusHandle>, Subscription)>,
     /// Scroll the library to the selected card on the next frame.
     reveal_selected: bool,
+    /// Each paper's progress toast while it shows.
+    toasts: HashMap<String, Entity<PaperToast>>,
+    /// The PDF searches since launch that have not found a PDF yet.
+    pdf_searches: HashMap<String, PdfSearch>,
+    /// The papers whose lookup runs now, and of those the ones the user
+    /// asked to look up again.
+    looking_up: HashSet<String>,
+    retrying: HashSet<String>,
     _save_on_quit: Subscription,
     #[cfg(feature = "bench")]
     bench: Option<crate::bench::Bench>,
@@ -296,20 +308,24 @@ impl Workspace {
     ) -> Self {
         let (sender, receiver) = async_channel::unbounded();
         engine.set_observer(Arc::new(ChannelObserver(sender)));
-        let events = cx.spawn(async move |this, cx| {
+        let events = cx.spawn_in(window, async move |this, cx| {
             while let Ok(first) = receiver.recv().await {
                 let mut events = vec![first];
                 while let Ok(event) = receiver.try_recv() {
                     events.push(event);
                 }
                 if this
-                    .update(cx, |this, cx| {
+                    .update_in(cx, |this, window, cx| {
                         this.reload(&events);
                         if events.contains(&EngineEvent::Items) {
                             this.count_scopes();
                             for note in &this.notes {
                                 note.update(cx, |note, _| note.library_changed());
                             }
+                            this.close_stale_toasts(window, cx);
+                        }
+                        for event in &events {
+                            this.follow_progress(event, window, cx);
                         }
                         cx.notify();
                     })
@@ -397,6 +413,10 @@ impl Workspace {
             palette: None,
             add_doi: None,
             reveal_selected: false,
+            toasts: HashMap::new(),
+            pdf_searches: HashMap::new(),
+            looking_up: HashSet::new(),
+            retrying: HashSet::new(),
             // Quitting closes no tab, so the front reader's page is saved
             // here too.
             _save_on_quit: cx.on_app_quit(|this: &mut Self, cx| {
@@ -1032,10 +1052,14 @@ impl Workspace {
             });
             let labels = self.labels(item);
             let menu = self.paper_menu(&item.id, cx);
+            let id = item.id.clone();
             line = line.child(
                 div()
                     .id(("paper-menu", card_index))
                     .flex_none()
+                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                        this.drop_on_paper(&id, paths, window, cx)
+                    }))
                     .child(
                         cards::card(item, &labels, picture, width, row.height, selected, cx)
                             .id(card_index)
@@ -1097,11 +1121,20 @@ impl Workspace {
             return div().into_any_element();
         };
         let menu = self.paper_menu(&item.id, cx);
+        let (id, has_pdf) = (item.id.clone(), item.has_pdf);
+        let drop_target = cx.theme().list_active;
         div()
             .id(("paper-menu", index))
             .w_full()
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                this.drop_on_paper(&id, paths, window, cx)
+            }))
             .child(
                 cards::list_row(item, &self.labels(item), self.selected == Some(index), cx)
+                    // A PDF dropped on a paper without one is attached to it.
+                    .when(!has_pdf, |row| {
+                        row.drag_over::<ExternalPaths>(move |row, _, _, _| row.bg(drop_target))
+                    })
                     .id(index)
                     .role(Role::ListItem)
                     .aria_label(item.title.clone())
@@ -2345,26 +2378,437 @@ impl Workspace {
         }
     }
 
-    /// Adds dropped PDFs to the library. The engine copies each file into
-    /// the library and leaves the original where it was; its observer then
-    /// tells the window about the new paper.
-    fn import(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        for path in paths.paths() {
-            if !path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-            {
-                continue;
-            }
+    /// Adds the dropped PDFs to the library.
+    fn import(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        self.import_pdfs(paths.paths().to_vec(), window, cx);
+    }
+
+    /// Adds a paper for each PDF. Each row appears at once, named after its
+    /// file; the engine then works out which paper it is and copies the
+    /// file into the library, leaving the original where it was. Each
+    /// paper's toast says how that went, and a single file's paper is
+    /// selected, as a paper added by DOI is.
+    fn import_pdfs(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let pdfs: Vec<PathBuf> = paths.into_iter().filter(|path| is_pdf(path)).collect();
+        let single = pdfs.len() == 1;
+        for path in pdfs {
             let engine = self.engine.clone();
-            let path = path.display().to_string();
-            cx.background_executor()
-                .spawn(async move {
-                    if let Err(error) = engine.import_pdf(&path).await {
-                        eprintln!("paper-app: cannot add {path}: {error}");
+            cx.spawn_in(window, async move |this, cx| {
+                let file = path.display().to_string();
+                let imported = cx
+                    .background_executor()
+                    .spawn(async move { engine.import_pdf(&file).await })
+                    .await;
+                _ = this.update_in(cx, |this, window, cx| {
+                    this.import_finished(&path, imported, single, window, cx)
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn import_finished(
+        &mut self,
+        path: &Path,
+        imported: Result<paper_engine::ImportedPdf, PaperError>,
+        select: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let imported = match imported {
+            Ok(imported) => imported,
+            Err(PaperError::Duplicate { item_id, .. }) => {
+                // The row added for the file is gone, and with it its toast.
+                self.close_stale_toasts(window, cx);
+                let toast = Toast::new(Tone::Warning, "Already in your library")
+                    .action("Show", ToastAction::Show);
+                self.show_toast(&item_id, toast, window, cx);
+                return;
+            }
+            Err(error) => {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                window.push_notification(
+                    Notification::error(crate::paper_dialogs::message(&error))
+                        .title(format!("Cannot add {name}")),
+                    cx,
+                );
+                return;
+            }
+        };
+        let id = imported.item.id.clone();
+        // The import reports how it went; a late lookup event adds nothing.
+        self.looking_up.remove(&id);
+        let toast = match imported.identification {
+            Identification::FileText | Identification::Model => {
+                Toast::new(Tone::Done, "Added to library").action("Open", ToastAction::Open)
+            }
+            // Titles can collide, so the toast invites a look.
+            Identification::TitleSearch => Toast::new(Tone::Done, "Added by matching its title")
+                .action("Show", ToastAction::Show),
+            Identification::NotFound => Toast::new(Tone::Warning, "Could not identify the PDF")
+                .action("Add DOI\u{2026}", ToastAction::AddDoi),
+            Identification::Failed { message } => {
+                Toast::new(Tone::Error, "Could not identify the PDF")
+                    .detail(message)
+                    .action("Add DOI\u{2026}", ToastAction::AddDoi)
+            }
+        };
+        self.show_toast(&id, toast, window, cx);
+        if select && self.front.is_none() {
+            self.reveal(&id, cx);
+        }
+    }
+
+    /// Asks for PDFs and adds a paper for each.
+    pub fn choose_pdfs_to_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            _ = this.update_in(cx, |this, window, cx| {
+                this.bring_to_front(None, cx);
+                this.import_pdfs(paths, window, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the form for a paper typed in by hand, such as the user's own
+    /// manuscript. The new paper is selected, and gets the PDF if one was
+    /// picked.
+    pub fn new_paper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        crate::paper_dialogs::new_paper(
+            self.engine.clone(),
+            window,
+            cx,
+            move |id, pdf, window, cx| {
+                _ = this.update(cx, |this, cx| {
+                    this.reveal(&id, cx);
+                    if let Some(pdf) = pdf {
+                        this.attach_file(&id, pdf, window, cx);
                     }
+                });
+            },
+        );
+    }
+
+    /// Asks for a PDF and attaches it to the paper.
+    pub fn attach_pdf(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Attach".into()),
+        });
+        let id = id.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            _ = this.update_in(cx, |this, window, cx| {
+                this.attach_file(&id, path, window, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Copies the PDF into the library and attaches it to the paper. The
+    /// original stays where it was.
+    fn attach_file(
+        &mut self,
+        id: &str,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (engine, id) = (self.engine.clone(), id.to_string());
+        cx.spawn_in(window, async move |this, cx| {
+            let attached = cx
+                .background_executor()
+                .spawn({
+                    let id = id.clone();
+                    async move { engine.attach_file(&id, &path.display().to_string()).await }
                 })
-                .detach();
+                .await;
+            _ = this.update_in(cx, |this, window, cx| {
+                let toast = match attached {
+                    Ok(_) => {
+                        this.pdf_searches.remove(&id);
+                        Toast::new(Tone::Done, "PDF attached").action("Open", ToastAction::Open)
+                    }
+                    Err(PaperError::NotPdf { .. }) => {
+                        Toast::new(Tone::Error, "That file is not a PDF")
+                    }
+                    Err(error) => Toast::new(Tone::Error, "Cannot attach the PDF")
+                        .detail(crate::paper_dialogs::message(&error)),
+                };
+                this.show_toast(&id, toast, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A PDF dropped on the inspector's PDF section attaches to its paper.
+    pub fn attach_dropped(
+        &mut self,
+        id: &str,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = paths.paths().iter().find(|path| is_pdf(path)) {
+            self.attach_file(id, path.clone(), window, cx);
+        }
+    }
+
+    /// PDFs dropped on a paper: one PDF on a paper without one attaches to
+    /// it; anything else adds papers, as a drop on the library does.
+    fn drop_on_paper(
+        &mut self,
+        id: &str,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let has_pdf = self.items.iter().any(|item| item.id == id && item.has_pdf);
+        match paths.paths() {
+            [path] if !has_pdf && is_pdf(path) => self.attach_file(id, path.clone(), window, cx),
+            _ => self.import(paths, window, cx),
+        }
+    }
+
+    /// Searches the open access sources for the paper's PDF again. The
+    /// engine's events report the search.
+    pub fn find_pdf(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (engine, id) = (self.engine.clone(), id.to_string());
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = engine.find_pdf(&id).await {
+                    eprintln!("paper-app: no PDF for {id}: {error}");
+                }
+            })
+            .detach();
+    }
+
+    /// Looks the paper up again by its DOI or arXiv ID. Every field gets
+    /// what the lookup returns.
+    pub fn retry_lookup(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.retrying.insert(id.to_string());
+        let (engine, id) = (self.engine.clone(), id.to_string());
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = engine.retry_lookup(&id).await {
+                    eprintln!("paper-app: cannot look up {id} again: {error}");
+                }
+            })
+            .detach();
+    }
+
+    /// Asks for the paper's DOI or arXiv ID, then looks the paper up by it.
+    pub fn ask_doi(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (this, id) = (cx.entity().downgrade(), id.to_string());
+        crate::paper_dialogs::ask_doi(self.engine.clone(), id.clone(), window, cx, move |_, cx| {
+            _ = this.update(cx, |this, cx| this.retry_lookup(&id, cx));
+        });
+    }
+
+    pub fn run_toast_action(
+        &mut self,
+        id: &str,
+        action: ToastAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ToastAction::Open => self.show_item(id, cx),
+            ToastAction::Show => self.reveal(id, cx),
+            ToastAction::AttachPdf => self.attach_pdf(id, window, cx),
+            ToastAction::FindPdf => self.find_pdf(id, cx),
+            ToastAction::RetryLookup => self.retry_lookup(id, cx),
+            ToastAction::AddDoi => self.ask_doi(id, window, cx),
+        }
+    }
+
+    /// Follows the engine's lookups and PDF searches in the papers' toasts
+    /// and in the inspector.
+    fn follow_progress(
+        &mut self,
+        event: &EngineEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, toast) = match event {
+            EngineEvent::Lookup(id, LookupStatus::Pending) => {
+                self.looking_up.insert(id.clone());
+                (id, Toast::new(Tone::Working(None), "Looking up paper"))
+            }
+            EngineEvent::Lookup(id, status) => {
+                let retried = self.retrying.remove(id);
+                // An import reports its own result.
+                if !self.looking_up.remove(id) {
+                    return;
+                }
+                let toast = match status {
+                    // The PDF search that starts next takes the toast over.
+                    LookupStatus::Done => {
+                        let toast = Toast::new(
+                            Tone::Done,
+                            if retried {
+                                "Details updated"
+                            } else {
+                                "Added to library"
+                            },
+                        );
+                        if self.engine.item_detail(id).is_ok_and(|detail| {
+                            detail
+                                .attachments
+                                .iter()
+                                .any(|a| a.mime == "application/pdf")
+                        }) {
+                            toast.action("Open", ToastAction::Open)
+                        } else {
+                            toast
+                        }
+                    }
+                    _ if self.has_identifier(id) => Toast::new(Tone::Error, "Lookup failed")
+                        .action("Retry", ToastAction::RetryLookup),
+                    _ => Toast::new(Tone::Warning, "Could not identify the PDF")
+                        .action("Add DOI\u{2026}", ToastAction::AddDoi),
+                };
+                (id, toast)
+            }
+            EngineEvent::Pdf(id, status) => {
+                let toast = match status {
+                    PdfStatus::Searching => {
+                        self.pdf_searches
+                            .insert(id.clone(), PdfSearch::Running(None));
+                        Toast::new(Tone::Working(None), "Finding PDF")
+                    }
+                    PdfStatus::Found => {
+                        self.pdf_searches.remove(id);
+                        Toast::new(Tone::Done, "PDF downloaded").action("Open", ToastAction::Open)
+                    }
+                    PdfStatus::NotFound => {
+                        self.pdf_searches.insert(id.clone(), PdfSearch::NotFound);
+                        Toast::new(Tone::Warning, "No open access PDF")
+                            .action("Attach\u{2026}", ToastAction::AttachPdf)
+                    }
+                    PdfStatus::Failed => {
+                        self.pdf_searches.insert(id.clone(), PdfSearch::Failed);
+                        Toast::new(Tone::Error, "PDF download failed")
+                            .action("Retry", ToastAction::FindPdf)
+                    }
+                };
+                (id, toast)
+            }
+            EngineEvent::PdfStep(id, step) => {
+                // A step that arrives after the search ended is stale.
+                let Some(PdfSearch::Running(current)) = self.pdf_searches.get_mut(id) else {
+                    return;
+                };
+                *current = Some(step.clone());
+                let (message, detail, share) = PdfSearch::describe(Some(step));
+                let mut toast = Toast::new(Tone::Working(share), message);
+                toast.detail = detail.map(Into::into);
+                (id, toast)
+            }
+            _ => return,
+        };
+        self.show_toast(&id.clone(), toast, window, cx);
+    }
+
+    /// Whether the paper has a DOI or arXiv ID to look it up and search by.
+    fn has_identifier(&self, id: &str) -> bool {
+        self.engine
+            .item_detail(id)
+            .is_ok_and(|detail| detail.fields.doi.is_some() || detail.fields.arxiv_id.is_some())
+    }
+
+    /// Shows the toast of the paper, or changes the one it has in place.
+    fn show_toast(&mut self, id: &str, toast: Toast, window: &mut Window, cx: &mut Context<Self>) {
+        let subject: SharedString = self
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.title.clone())
+            .or_else(|| {
+                self.engine
+                    .item_detail(id)
+                    .ok()
+                    .map(|detail| detail.fields.title)
+            })
+            .unwrap_or_default()
+            .into();
+        if let Some(view) = self.toasts.get(id) {
+            view.update(cx, |view, cx| view.set(subject, toast, window, cx));
+            return;
+        }
+        let workspace = cx.entity().downgrade();
+        let view = cx.new(|_| {
+            PaperToast::new(
+                id.to_string(),
+                subject.clone(),
+                toast.clone(),
+                workspace.clone(),
+            )
+        });
+        view.update(cx, |view, cx| view.set(subject, toast, window, cx));
+        self.toasts.insert(id.to_string(), view.clone());
+        let (key, shown) = (id.to_string(), view.downgrade());
+        window.push_notification(
+            Notification::new()
+                .id1::<PaperToast>(id.to_string())
+                // As in the Swift app: clear of the inspector's title, and
+                // apart from the app's other notifications.
+                .placement(Anchor::BottomRight)
+                .autohide(false)
+                .content(move |_, _, _| view.clone().into_any_element())
+                .on_close(move |_, cx| {
+                    _ = workspace.update(cx, |this, _| {
+                        // Only when no newer toast of the paper took its place.
+                        if this
+                            .toasts
+                            .get(&key)
+                            .is_some_and(|view| view.entity_id() == shown.entity_id())
+                        {
+                            this.toasts.remove(&key);
+                        }
+                    });
+                }),
+            cx,
+        );
+    }
+
+    pub fn forget_toast(&mut self, id: &str) {
+        self.toasts.remove(id);
+    }
+
+    /// Closes the toasts of papers that are gone, such as the row an import
+    /// added for a paper the library had.
+    fn close_stale_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stale: Vec<String> = self
+            .toasts
+            .keys()
+            .filter(|id| self.engine.item_detail(id).is_err())
+            .cloned()
+            .collect();
+        for id in stale {
+            self.toasts.remove(&id);
+            self.looking_up.remove(&id);
+            window.remove_notification1::<PaperToast>(id, cx);
         }
     }
 
@@ -2419,7 +2863,15 @@ impl Workspace {
             return div().into_any_element();
         };
         let collections = self.collections.clone();
-        crate::inspector::inspector(&detail, favorite, self.abstract_expanded, &collections, cx)
+        let search = self.pdf_searches.get(&id).cloned();
+        crate::inspector::inspector(
+            &detail,
+            favorite,
+            self.abstract_expanded,
+            &collections,
+            search.as_ref(),
+            cx,
+        )
     }
 
     pub fn toggle_abstract(&mut self, cx: &mut Context<Self>) {
@@ -2480,6 +2932,10 @@ impl Workspace {
                 let this = workspace.read(cx);
                 let item = this.items.iter().find(|item| item.id == id)?.clone();
                 Some(crate::item_menu::Facts {
+                    searching: matches!(
+                        this.pdf_searches.get(&item.id),
+                        Some(PdfSearch::Running(_))
+                    ),
                     item,
                     collections: this.collections.clone(),
                     tags: this.tags.clone(),
@@ -2493,7 +2949,10 @@ impl Workspace {
     }
 
     pub fn edit_paper(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        crate::paper_dialogs::edit(self.engine.clone(), id, window, cx);
+        let (this, paper) = (cx.entity().downgrade(), id.to_string());
+        crate::paper_dialogs::edit(self.engine.clone(), id, window, cx, move |_, cx| {
+            _ = this.update(cx, |this, cx| this.retry_lookup(&paper, cx));
+        });
     }
 
     /// Asks, then deletes the paper.
@@ -2786,6 +3245,38 @@ impl Render for Workspace {
                     this.tag_with_topics(vec![item.id], window, cx)
                 })
             }))
+            // The File menu offers these for every paper; a paper that has
+            // a PDF, or nothing to look up by, ignores them.
+            .on_action(cx.listener(|this, _: &FindPdf, window, cx| {
+                this.with_target(window, cx, |this, item, _, cx| {
+                    if !item.has_pdf && item.doi.is_some() {
+                        this.find_pdf(&item.id, cx)
+                    }
+                })
+            }))
+            .on_action(cx.listener(|this, _: &AttachPdf, window, cx| {
+                this.with_target(window, cx, |this, item, window, cx| {
+                    if !item.has_pdf {
+                        this.attach_pdf(&item.id, window, cx)
+                    }
+                })
+            }))
+            .on_action(cx.listener(|this, _: &RetryLookup, window, cx| {
+                this.with_target(window, cx, |this, item, _, cx| {
+                    if item.doi.is_some() {
+                        this.retry_lookup(&item.id, cx)
+                    }
+                })
+            }))
+            .on_action(cx.listener(|this, _: &AddDoiToPaper, window, cx| {
+                this.with_target(window, cx, |this, item, window, cx| {
+                    this.ask_doi(&item.id, window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &ImportPdfs, window, cx| {
+                this.choose_pdfs_to_import(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewPaper, window, cx| this.new_paper(window, cx)))
             .on_action(cx.listener(|this, _: &NewCollection, window, cx| {
                 this.start_naming(Naming::NewCollection { parent: None }, window, cx)
             }))
@@ -2821,9 +3312,9 @@ impl Render for Workspace {
                     .when(self.left_open, |center| center.border_l_1())
                     .when(right_visible, |center| center.border_r_1())
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_target))
-                    .on_drop(
-                        cx.listener(|this, paths: &ExternalPaths, _, cx| this.import(paths, cx)),
-                    )
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        this.import(paths, window, cx)
+                    }))
                     .child(self.tab_bar(!right_visible, cx))
                     .child(div().flex_1().min_h_0().bg(content).child(center)),
             )
@@ -2837,6 +3328,12 @@ impl Render for Workspace {
             .when_some(palette, |root, palette| root.child(palette))
             .when_some(add_doi, |root, popup| root.child(popup))
     }
+}
+
+/// Whether the file is a PDF by its name. The engine checks its bytes.
+fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
 }
 
 /// A sidebar row: an optional icon, then the label, cut with an ellipsis.
