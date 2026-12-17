@@ -1,6 +1,10 @@
 //! Paper's desktop app in GPUI: the library and the PDF reader.
 //!
-//! Usage: paper-app [<library dir>] [--capture <png>] [--bench <seconds> [--out <json>]]
+//! Usage: paper-app [<library dir>] [<pdf>...] [--capture <png>] [--bench <seconds> [--out <json>]]
+//!
+//! PDFs on the command line open in tabs, as a PDF opened from Finder does
+//! (see `open_files`). The Windows file association and the Linux desktop
+//! entry start the app this way.
 //!
 //! `PAPER_SETTINGS_DIR` replaces the folder of `settings.json`, so test runs
 //! leave the user's settings and recent libraries alone.
@@ -29,6 +33,7 @@ mod inspector;
 mod item_menu;
 mod markup;
 mod notes;
+mod open_files;
 mod palette;
 mod paper_dialogs;
 mod previews;
@@ -76,9 +81,12 @@ actions!(
         ShowCommands,
         /// Adds a paper by its DOI, doi.org link, or arXiv ID.
         AddByDoi,
+        /// Asks for PDFs and opens each in a tab, as a manuscript when the
+        /// library does not have it yet.
+        OpenPdf,
         /// Asks for PDFs and adds a paper for each.
         ImportPdfs,
-        /// Adds a paper typed in by hand, such as a manuscript with no DOI.
+        /// Adds a manuscript: a paper with no DOI, from a PDF and a name.
         NewPaper,
         /// Shows the PDF's note rendered, or back in its editor.
         ToggleNotePreview,
@@ -102,6 +110,10 @@ actions!(
         RetryLookup,
         /// Asks for the paper's DOI, then looks the paper up by it.
         AddDoiToPaper,
+        /// Keeps a PDF Paper could not identify as the user's manuscript.
+        KeepAsManuscript,
+        /// Asks for the paper's new title.
+        RenamePaper,
         /// Asks Jev which of the library's topics the paper is about, and
         /// tags it with them.
         TagWithTopics,
@@ -118,24 +130,31 @@ pub struct Launch {
     /// The first statement of `main`, for the startup time.
     #[cfg_attr(not(feature = "bench"), allow(dead_code))]
     pub started: Instant,
+    /// PDFs to open: from the command line, then each one the system asks
+    /// the running app to open.
+    pub opened: async_channel::Receiver<PathBuf>,
 }
 
-const USAGE: &str =
-    "usage: paper-app [<library dir>] [--capture <png>] [--bench <seconds> [--out <json>]]";
+const USAGE: &str = "usage: paper-app [<library dir>] [<pdf>...] [--capture <png>] [--bench <seconds> [--out <json>]]";
 
 fn main() {
     let started = Instant::now();
     let mut args = std::env::args().skip(1);
     let mut library = None;
+    let (to_open, opened) = async_channel::unbounded();
     let mut launch = Launch {
         capture: None,
         #[cfg(feature = "bench")]
         bench: None,
         started,
+        opened,
     };
     while let Some(flag) = args.next() {
         if !flag.starts_with("--") {
-            if library.replace(PathBuf::from(flag)).is_some() {
+            let path = PathBuf::from(flag);
+            if open_files::is_pdf(&path) && path.is_file() {
+                _ = to_open.try_send(path);
+            } else if library.replace(path).is_some() {
                 eprintln!("{USAGE}");
                 std::process::exit(2);
             }
@@ -204,62 +223,72 @@ fn main() {
     #[cfg(feature = "bench")]
     let may_poll = may_poll && launch.bench.is_none();
 
-    gpui_kit::application()
-        .with_assets(icons::Assets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            works::init(engine.clone(), cx);
-            update::init(engine.clone(), may_poll, cx);
-            init_menus(cx);
-            let saved = engine.settings();
-            cx.set_global(theme::ThemeChoice::new(
-                saved.theme_mode.as_deref(),
-                saved.light_theme.clone(),
-                saved.dark_theme.clone(),
-            ));
-            cx.set_global(theme::Fonts {
-                title: saved.title_font,
-                interface: saved.interface_font,
-            });
-            let library = engine.clone();
-            cx.on_action(move |_: &OpenSettings, cx| settings::open(library.clone(), cx));
-            // Closing the library window quits; closing Settings does not.
-            cx.on_window_closed(|cx, id| {
-                if !settings::is_settings_window(id, cx) {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let bounds = Bounds::centered(
-                None,
-                size(theme::metrics::WINDOW_WIDTH, theme::metrics::WINDOW_HEIGHT),
-                cx,
-            );
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Paper".into()),
-                        appears_transparent: true,
-                        // Centered in the 44 px top row of the sidebar.
-                        traffic_light_position: Some(point(px(18.), px(16.))),
-                    }),
-                    window_background: theme::LIBRARY_WINDOW_BACKGROUND,
-                    window_min_size: Some(size(px(760.), px(440.))),
-                    // Linux desktops match the window to paper.desktop and
-                    // its icon by this ID.
-                    app_id: Some("paper".into()),
-                    ..TitleBar::window_options()
-                },
-                cx,
-                move |window, cx| {
-                    theme::follow_system(window, cx);
-                    window.defer(cx, theme::show_window_blur);
-                    cx.new(|cx| workspace::Workspace::new(engine, pdf, launch, window, cx))
-                },
-            )
-            .detach_and_log_err(cx);
+    // Off the main thread, so the window does not wait for `reg.exe`.
+    #[cfg(windows)]
+    std::thread::spawn(open_files::register_pdf_handler);
+
+    let app = gpui_kit::application().with_assets(icons::Assets);
+    // macOS sends PDFs opened from Finder or dropped on the Dock icon here,
+    // at launch and while the app runs.
+    app.on_open_urls(move |urls| {
+        for path in urls.iter().filter_map(|url| open_files::path_from_url(url)) {
+            _ = to_open.try_send(path);
+        }
+    });
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        works::init(engine.clone(), cx);
+        update::init(engine.clone(), may_poll, cx);
+        init_menus(cx);
+        let saved = engine.settings();
+        cx.set_global(theme::ThemeChoice::new(
+            saved.theme_mode.as_deref(),
+            saved.light_theme.clone(),
+            saved.dark_theme.clone(),
+        ));
+        cx.set_global(theme::Fonts {
+            title: saved.title_font,
+            interface: saved.interface_font,
         });
+        let library = engine.clone();
+        cx.on_action(move |_: &OpenSettings, cx| settings::open(library.clone(), cx));
+        // Closing the library window quits; closing Settings does not.
+        cx.on_window_closed(|cx, id| {
+            if !settings::is_settings_window(id, cx) {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(
+            None,
+            size(theme::metrics::WINDOW_WIDTH, theme::metrics::WINDOW_HEIGHT),
+            cx,
+        );
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Paper".into()),
+                    appears_transparent: true,
+                    // Centered in the 44 px top row of the sidebar.
+                    traffic_light_position: Some(point(px(18.), px(16.))),
+                }),
+                window_background: theme::LIBRARY_WINDOW_BACKGROUND,
+                window_min_size: Some(size(px(760.), px(440.))),
+                // Linux desktops match the window to paper.desktop and
+                // its icon by this ID.
+                app_id: Some("paper".into()),
+                ..TitleBar::window_options()
+            },
+            cx,
+            move |window, cx| {
+                theme::follow_system(window, cx);
+                window.defer(cx, theme::show_window_blur);
+                cx.new(|cx| workspace::Workspace::new(engine, pdf, launch, window, cx))
+            },
+        )
+        .detach_and_log_err(cx);
+    });
 }
 
 /// Where a first launch puts the library: `Paper Library` in Documents, or
@@ -323,14 +352,16 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Quit Paper", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("Open…", OpenPdf),
             MenuItem::action("Add Paper by DOI…", AddByDoi),
-            MenuItem::action("New Paper Without DOI…", NewPaper),
+            MenuItem::action("New Manuscript…", NewPaper),
             MenuItem::action("Import PDFs…", ImportPdfs),
             MenuItem::action("New Collection", NewCollection),
-            MenuItem::action("Open", OpenSelected),
+            MenuItem::action("Open Paper", OpenSelected),
             MenuItem::separator(),
             MenuItem::action("Edit Paper Details…", EditPaper),
             MenuItem::action("Add DOI…", AddDoiToPaper),
+            MenuItem::action("Keep as Manuscript", KeepAsManuscript),
             MenuItem::action("Retry Lookup", RetryLookup),
             MenuItem::action("Find PDF", FindPdf),
             MenuItem::action("Attach PDF…", AttachPdf),
@@ -397,6 +428,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("k"), ToggleCommandPalette, None),
         KeyBinding::new(primary!("shift-p"), ShowCommands, None),
         KeyBinding::new(primary!("l"), AddByDoi, None),
+        KeyBinding::new(primary!("o"), OpenPdf, None),
         KeyBinding::new(primary!("shift-i"), ImportPdfs, None),
         KeyBinding::new(primary!("alt-n"), NewPaper, None),
         KeyBinding::new(primary!("shift-n"), NewCollection, None),

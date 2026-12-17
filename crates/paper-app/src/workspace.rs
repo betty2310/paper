@@ -24,8 +24,8 @@ use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
-    CollectionNode, Engine, Identification, ItemDetail, ItemQuery, ItemRow, LookupStatus,
-    PaperError, PdfStatus, ReaderTabs, Scope, SortColumn, Tag,
+    CollectionNode, Engine, Identification, ItemDetail, ItemKind, ItemQuery, ItemRow, LookupStatus,
+    MetadataPatch, PaperError, PdfStatus, ReaderTabs, Scope, SortColumn, Tag,
 };
 use paper_pdf::Pdf;
 
@@ -33,6 +33,7 @@ use crate::add_doi::{AddDoi, AddDoiEvent};
 use crate::cards::{self, layout};
 use crate::events::{ChannelObserver, EngineEvent};
 use crate::notes::NoteEditor;
+use crate::open_files::is_pdf;
 use crate::palette::{COMMAND_PREFIX, CommandPalette, Membership, PaletteContext, PaletteEvent};
 use crate::previews::Previews;
 use crate::progress::{PaperToast, PdfSearch, Toast, ToastAction, Tone};
@@ -43,10 +44,10 @@ use crate::update::{self, CheckResult};
 use crate::works::OpenItem;
 use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper,
-    Find, FindPdf, FitWidth, ImportPdfs, NewCollection, NewPaper, NextTab, OpenSelected,
-    PreviousTab, RetryLookup, RevealPdf, ShowCommands, TagWithTopics, ToggleCommandPalette,
-    ToggleFavorite, ToggleLeftPanel, ToggleNotePreview, ToggleRead, ToggleRightPanel, ZoomIn,
-    ZoomOut,
+    Find, FindPdf, FitWidth, ImportPdfs, KeepAsManuscript, NewCollection, NewPaper, NextTab,
+    OpenPdf, OpenSelected, PreviousTab, RenamePaper, RetryLookup, RevealPdf, ShowCommands,
+    TagWithTopics, ToggleCommandPalette, ToggleFavorite, ToggleLeftPanel, ToggleNotePreview,
+    ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
 };
 
 /// What a reader tab's sidebar shows.
@@ -319,6 +320,7 @@ impl Workspace {
                         this.reload(&events);
                         if events.contains(&EngineEvent::Items) {
                             this.count_scopes();
+                            this.retitle_tabs(cx);
                             for note in &this.notes {
                                 note.update(cx, |note, _| note.library_changed());
                             }
@@ -335,6 +337,25 @@ impl Workspace {
                 }
             }
         });
+        // PDFs from the command line, Finder, or the Dock open in tabs, and
+        // the window comes to the front for them.
+        let opened = launch.opened;
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(first) = opened.recv().await {
+                let mut paths = vec![first];
+                while let Ok(path) = opened.try_recv() {
+                    paths.push(path);
+                }
+                let shown = this.update_in(cx, |this, window, cx| {
+                    window.activate_window();
+                    this.open_pdfs(paths, window, cx);
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         if let Some(path) = launch.capture {
             capture_after_first_frames(path, window, cx);
         }
@@ -435,6 +456,23 @@ impl Workspace {
         ]);
         workspace.count_scopes();
         workspace
+    }
+
+    /// Gives each tab its paper's title as it is now, such as after the
+    /// user renamed a manuscript that is open.
+    fn retitle_tabs(&self, cx: &mut App) {
+        for reader in &self.readers {
+            let id = reader.read(cx).item_id.clone();
+            let Ok(detail) = self.engine.item_detail(&id) else {
+                continue;
+            };
+            reader.update(cx, |reader, cx| {
+                if reader.title != detail.fields.title {
+                    reader.title = detail.fields.title.into();
+                    cx.notify();
+                }
+            });
+        }
     }
 
     /// Counts the papers of each Library row. Collections and tags come
@@ -2482,9 +2520,100 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens the form for a paper typed in by hand, such as the user's own
-    /// manuscript. The new paper is selected, and gets the PDF if one was
-    /// picked.
+    /// Asks for PDFs and opens each in a tab.
+    pub fn choose_pdfs_to_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            _ = this.update_in(cx, |this, window, cx| this.open_pdfs(paths, window, cx));
+        })
+        .detach();
+    }
+
+    /// Opens each PDF in a tab, as Preview would, with every reader
+    /// feature. A file the library has opens its paper. Any other file is
+    /// kept as a manuscript named after its title or file name, with a
+    /// toast that offers to rename it; nothing is looked up, so an
+    /// unpublished PDF never reads "Not identified".
+    pub fn open_pdfs(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths.into_iter().filter(|path| is_pdf(path)) {
+            let engine = self.engine.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let file = path.display().to_string();
+                let opened = cx
+                    .background_executor()
+                    .spawn(async move { engine.open_pdf(&file).await })
+                    .await;
+                _ = this.update_in(cx, |this, window, cx| {
+                    this.pdf_opened(&path, opened, window, cx)
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn pdf_opened(
+        &mut self,
+        path: &Path,
+        opened: Result<paper_engine::OpenedPdf, PaperError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                window.push_notification(
+                    Notification::error(crate::paper_dialogs::message(&error))
+                        .title(format!("Cannot open {name}")),
+                    cx,
+                );
+                return;
+            }
+        };
+        if opened.added {
+            let toast = Toast::new(Tone::Done, "Added as a manuscript")
+                .action("Rename\u{2026}", ToastAction::Rename);
+            self.show_toast(&opened.item.id, toast, window, cx);
+        }
+        self.open_item(&opened.item, cx);
+    }
+
+    /// Keeps a PDF Paper could not identify as the user's manuscript, so it
+    /// no longer asks for a DOI.
+    pub fn mark_as_manuscript(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let patch = MetadataPatch {
+            kind: Some(ItemKind::Manuscript),
+            ..MetadataPatch::default()
+        };
+        if let Err(error) = self.engine.update_metadata(id, &patch) {
+            eprintln!("paper-app: cannot keep {id} as a manuscript: {error}");
+            return;
+        }
+        // The toast that said Paper could not identify it says so no more.
+        if self.toasts.contains_key(id) {
+            let toast = Toast::new(Tone::Done, "Kept as a manuscript");
+            self.show_toast(id, toast, window, cx);
+        }
+    }
+
+    /// Asks for the paper's new title.
+    pub fn rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        crate::paper_dialogs::rename(self.engine.clone(), id.to_string(), window, cx);
+    }
+
+    /// Opens the form for a manuscript: the user's own paper, with no DOI.
+    /// The new paper is selected, and gets the PDF if one was picked.
     pub fn new_paper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         crate::paper_dialogs::new_paper(
@@ -2639,6 +2768,7 @@ impl Workspace {
             ToastAction::FindPdf => self.find_pdf(id, cx),
             ToastAction::RetryLookup => self.retry_lookup(id, cx),
             ToastAction::AddDoi => self.ask_doi(id, window, cx),
+            ToastAction::Rename => self.rename(id, window, cx),
         }
     }
 
@@ -3273,6 +3403,21 @@ impl Render for Workspace {
                     this.ask_doi(&item.id, window, cx)
                 })
             }))
+            .on_action(cx.listener(|this, _: &KeepAsManuscript, window, cx| {
+                this.with_target(window, cx, |this, item, window, cx| {
+                    if item.doi.is_none() && item.lookup_status == LookupStatus::Failed {
+                        this.mark_as_manuscript(&item.id, window, cx)
+                    }
+                })
+            }))
+            .on_action(cx.listener(|this, _: &RenamePaper, window, cx| {
+                this.with_target(window, cx, |this, item, window, cx| {
+                    this.rename(&item.id, window, cx)
+                })
+            }))
+            .on_action(
+                cx.listener(|this, _: &OpenPdf, window, cx| this.choose_pdfs_to_open(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ImportPdfs, window, cx| {
                 this.choose_pdfs_to_import(window, cx)
             }))
@@ -3312,8 +3457,14 @@ impl Render for Workspace {
                     .when(self.left_open, |center| center.border_l_1())
                     .when(right_visible, |center| center.border_r_1())
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_target))
+                    // On the library a PDF is added and identified; on a
+                    // PDF it opens beside it, as in Preview.
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                        this.import(paths, window, cx)
+                        if this.front.is_some() {
+                            this.open_pdfs(paths.paths().to_vec(), window, cx)
+                        } else {
+                            this.import(paths, window, cx)
+                        }
                     }))
                     .child(self.tab_bar(!right_visible, cx))
                     .child(div().flex_1().min_h_0().bg(content).child(center)),
@@ -3328,12 +3479,6 @@ impl Render for Workspace {
             .when_some(palette, |root, palette| root.child(palette))
             .when_some(add_doi, |root, popup| root.child(popup))
     }
-}
-
-/// Whether the file is a PDF by its name. The engine checks its bytes.
-fn is_pdf(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
 }
 
 /// A sidebar row: an optional icon, then the label, cut with an ellipsis.

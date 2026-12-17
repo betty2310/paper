@@ -46,7 +46,7 @@ The user drags a PDF into the window or uses File > Import. The app extracts the
 
 ### Add a paper without a DOI
 
-A manuscript the user is writing has no DOI yet. File > New Paper Without DOI (⌥⌘N, or "No DOI yet…" in the Add Paper popover) opens a sheet where only the title is required; abstract, authors, venue, and identifiers may stay blank, and a PDF can be picked or dropped on the sheet. Nothing is looked up and no PDF is searched for. The DOI can be added later in Edit.
+A manuscript the user is writing has no DOI yet. File > New Manuscript (⌥⌘N) opens a sheet where only the title is required; authors, year, and venue may stay blank, and a PDF can be picked or dropped on the sheet, which names the manuscript after the PDF. File > Open (⌘O), Finder's Open With, and the Dock icon open any PDF in a tab, and a PDF the library does not have becomes a manuscript. A manuscript is never looked up and no PDF is searched for it. It can be renamed, and once it is published, its DOI turns it into an ordinary paper with the registered details.
 
 ### Organize
 

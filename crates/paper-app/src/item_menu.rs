@@ -8,11 +8,14 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::*;
-use paper_engine::{CollectionNode, ItemRow, LookupStatus, Tag};
+use paper_engine::{CollectionNode, ItemKind, ItemRow, LookupStatus, Tag};
 
 use crate::palette::Membership;
 use crate::workspace::Workspace;
-use crate::{AddDoiToPaper, AttachPdf, DeletePaper, EditPaper, FindPdf, OpenSelected, RetryLookup};
+use crate::{
+    AddDoiToPaper, AttachPdf, DeletePaper, EditPaper, FindPdf, KeepAsManuscript, OpenSelected,
+    RenamePaper, RetryLookup,
+};
 
 /// The item that shows the PDF in the system's file manager.
 pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
@@ -123,8 +126,21 @@ pub fn build(
                 move |this, window, cx| this.edit_paper(&id, window, cx)
             })),
     );
-    // A paper Paper could not identify needs its DOI; one whose lookup
-    // failed can try again.
+    // A manuscript is often named after its file at first.
+    if item.kind == ItemKind::Manuscript {
+        menu = menu.item(
+            PopupMenuItem::new("Rename\u{2026}")
+                .icon(Lucide::TextCursorInput)
+                .action(Box::new(RenamePaper))
+                .on_click(run(workspace, {
+                    let id = id.clone();
+                    move |this, window, cx| this.rename(&id, window, cx)
+                })),
+        );
+    }
+    // A paper Paper could not identify needs its DOI, unless it is the
+    // user's own manuscript; one whose lookup failed can try again. A
+    // manuscript gets its DOI once it is published.
     if item.doi.is_none() {
         menu = menu.item(
             PopupMenuItem::new("Add DOI\u{2026}")
@@ -136,6 +152,17 @@ pub fn build(
                     move |this, window, cx| this.ask_doi(&id, window, cx)
                 })),
         );
+        if item.lookup_status == LookupStatus::Failed {
+            menu = menu.item(
+                PopupMenuItem::new("Keep as Manuscript")
+                    .icon(Lucide::FilePen)
+                    .action(Box::new(KeepAsManuscript))
+                    .on_click(run(workspace, {
+                        let id = id.clone();
+                        move |this, window, cx| this.mark_as_manuscript(&id, window, cx)
+                    })),
+            );
+        }
     } else if item.lookup_status == LookupStatus::Failed {
         menu = menu.item(
             PopupMenuItem::new("Retry Lookup")
