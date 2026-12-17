@@ -501,6 +501,7 @@ fn kind_label(kind: Option<ItemKind>) -> &'static str {
         ItemKind::JournalArticle => "Journal Article",
         ItemKind::ConferencePaper => "Conference Paper",
         ItemKind::Preprint => "Preprint",
+        ItemKind::Manuscript => "Manuscript",
         ItemKind::Other => "Paper",
     }
 }

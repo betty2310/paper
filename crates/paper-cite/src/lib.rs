@@ -125,6 +125,7 @@ fn write_entry(out: &mut String, item: &CiteItem<'_>) {
     let entry_type = match fields.kind.unwrap_or(ItemKind::Other) {
         ItemKind::JournalArticle => "article",
         ItemKind::ConferencePaper => "inproceedings",
+        ItemKind::Manuscript => "unpublished",
         ItemKind::Preprint | ItemKind::Other => "misc",
     };
     let mut pairs: Vec<(&str, String)> = Vec::new();
@@ -159,6 +160,12 @@ fn write_entry(out: &mut String, item: &CiteItem<'_>) {
                 pairs.push(("editor", editors));
             }
         }
+        // BibTeX wants a note on unpublished work; a venue the user typed,
+        // such as "Submitted to IEEE TAES", says the most.
+        "unpublished" => pairs.push((
+            "note",
+            container.map_or_else(|| "Unpublished manuscript".to_string(), escape),
+        )),
         // arXiv's own BibTeX names the archive in `eprint` and nothing else.
         _ if arxiv.is_none() => {
             if let Some(venue) = container {
@@ -453,7 +460,7 @@ fn hayagriva_entry(item: &CiteItem<'_>) -> Option<hayagriva::Entry> {
         }
         // hayagriva's `misc` prints APA dates as "(2015,)"; a plain article
         // with no journal reads as a standalone work.
-        ItemKind::Other => {
+        ItemKind::Manuscript | ItemKind::Other => {
             entry.insert("type".into(), json!("article"));
             parent.insert("type".into(), json!("misc"));
         }
@@ -544,7 +551,9 @@ fn hayagriva_entry(item: &CiteItem<'_>) -> Option<hayagriva::Entry> {
         None => {}
     }
     if let Some(publisher) = fields.publisher.as_deref().filter(|text| !text.is_empty()) {
-        if fields.kind == Some(ItemKind::Other) || container.is_none() {
+        if matches!(fields.kind, Some(ItemKind::Other | ItemKind::Manuscript))
+            || container.is_none()
+        {
             entry.insert("publisher".into(), json!(publisher));
         } else {
             parent.insert("publisher".into(), json!(publisher));
@@ -715,6 +724,42 @@ mod tests {
         assert!(second.starts_with("article{lecun2015deep,\n"));
         assert!(second.contains("  journal = {Nature},\n"));
         assert!(second.contains("  number = {7553},\n  pages = {436--444},\n"));
+    }
+
+    #[test]
+    fn a_manuscript_is_unpublished_with_a_note() {
+        let draft = ItemFields {
+            kind: Some(ItemKind::Manuscript),
+            title: "Spoofing detection".into(),
+            creators: vec![Creator::person("Huynh", "Duong")],
+            year: Some(2026),
+            ..ItemFields::default()
+        };
+        let bib = |fields: &ItemFields| {
+            bibtex(&[CiteItem {
+                key: "duong2026spoofing",
+                fields,
+            }])
+        };
+        let plain = bib(&draft);
+        assert!(
+            plain.starts_with("@unpublished{duong2026spoofing,\n"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("  note = {Unpublished manuscript},\n"),
+            "{plain}"
+        );
+        let submitted = ItemFields {
+            container_title: Some("Submitted to IEEE TAES".into()),
+            ..draft
+        };
+        let submitted = bib(&submitted);
+        assert!(
+            submitted.contains("  note = {Submitted to IEEE TAES},\n"),
+            "{submitted}"
+        );
+        assert!(!submitted.contains("howpublished"), "{submitted}");
     }
 
     #[test]

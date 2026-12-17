@@ -135,6 +135,26 @@ impl PdfFile {
 }
 
 impl PdfHead {
+    /// The title in the Info dictionary, when it names the document. Word
+    /// processors often fill it with a file name, such as "Microsoft Word -
+    /// draft.docx" or "main.tex", which is no title.
+    pub fn metadata_title(&self) -> Option<String> {
+        let (_, title) = self.info.iter().find(|(key, _)| key == "Title")?;
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let lower = title.to_lowercase();
+        let file_name = [
+            ".pdf", ".doc", ".docx", ".tex", ".dvi", ".odt", ".rtf", ".txt",
+        ]
+        .iter()
+        .any(|extension| lower.ends_with(extension));
+        let junk = title.is_empty()
+            || file_name
+            || lower.starts_with("microsoft word")
+            || lower == "untitled"
+            || !title.chars().any(char::is_alphabetic);
+        (!junk).then_some(title)
+    }
+
     /// Whether any page read has text. Scanned papers have none.
     pub fn has_text(&self) -> bool {
         self.pages.iter().flatten().next().is_some()
@@ -547,6 +567,36 @@ mod tests {
             found.iter().all(|doi| !doi.ends_with(['.', ')'])),
             "trailing punctuation is trimmed: {found:?}"
         );
+    }
+
+    #[test]
+    fn a_metadata_title_that_is_a_file_name_is_no_title() {
+        let title = |text: &str| {
+            PdfHead {
+                info: vec![
+                    ("Author".into(), "Huynh".into()),
+                    ("Title".into(), text.into()),
+                ],
+                ..PdfHead::default()
+            }
+            .metadata_title()
+        };
+        assert_eq!(
+            title("  Spoofing   detection for\nGNSS receivers "),
+            Some("Spoofing detection for GNSS receivers".into())
+        );
+        for junk in [
+            "",
+            "   ",
+            "main.tex",
+            "Microsoft Word - draft",
+            "paper v2.PDF",
+            "untitled",
+            "1",
+        ] {
+            assert_eq!(title(junk), None, "{junk:?}");
+        }
+        assert_eq!(PdfHead::default().metadata_title(), None);
     }
 
     #[test]
