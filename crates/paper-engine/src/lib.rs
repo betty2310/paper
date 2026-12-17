@@ -716,9 +716,14 @@ impl Engine {
     /// records and the entry itself tell. No request. `None` when the file
     /// has no references section. Reading the file takes up to a second, so
     /// the reader asks once per open tab.
-    pub async fn references(&self, attachment_id: &str) -> Result<Option<References>> {
+    /// A live draft uses the same immutable bytes as the reader.
+    pub async fn references(
+        &self,
+        attachment_id: &str,
+        snapshot: Option<Arc<[u8]>>,
+    ) -> Result<Option<References>> {
         self.ensure_open()?;
-        let job = self.reference_job();
+        let job = self.reference_job(snapshot);
         let attachment_id = attachment_id.to_string();
         self.run_reference_job(move || job.read(&attachment_id))
             .await
@@ -729,7 +734,7 @@ impl Engine {
     /// seconds the first time. Offline, it answers what `references` does.
     pub async fn resolve_references(&self, attachment_id: &str) -> Result<Option<References>> {
         self.ensure_open()?;
-        let job = self.reference_job();
+        let job = self.reference_job(None);
         let attachment_id = attachment_id.to_string();
         self.run_reference_job(move || {
             if let Err(error) = job.fetch_cited_works(&attachment_id) {
@@ -744,9 +749,14 @@ impl Engine {
     /// when the user points at it, and keeps the answer, so the next
     /// `references` has it. Returns the entry as it is now; `found_by` stays
     /// `Unresolved` when the search found nothing that fits.
-    pub async fn search_reference(&self, attachment_id: &str, index: u32) -> Result<Reference> {
+    pub async fn search_reference(
+        &self,
+        attachment_id: &str,
+        index: u32,
+        snapshot: Option<Arc<[u8]>>,
+    ) -> Result<Reference> {
         self.ensure_open()?;
-        let job = self.reference_job();
+        let job = self.reference_job(snapshot);
         let attachment_id = attachment_id.to_string();
         self.run_reference_job(move || job.search(&attachment_id, index))
             .await
@@ -802,9 +812,10 @@ impl Engine {
         .await
     }
 
-    fn reference_job(&self) -> ReferenceJob {
+    fn reference_job(&self, snapshot: Option<Arc<[u8]>>) -> ReferenceJob {
         let settings = self.settings.settings();
         ReferenceJob {
+            snapshot,
             library: Arc::clone(&self.library),
             resolver: Arc::clone(&self.resolver),
             contact: Contact::new(settings.contact_email),

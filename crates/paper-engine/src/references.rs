@@ -39,6 +39,7 @@ const MAX_QUERY_CHARS: usize = 400;
 #[derive(Clone)]
 pub(crate) struct ReferenceJob {
     pub library: Arc<Library>,
+    pub snapshot: Option<Arc<[u8]>>,
     pub resolver: Arc<Resolver>,
     pub contact: Contact,
     pub openalex_api_key: Option<String>,
@@ -49,7 +50,10 @@ impl ReferenceJob {
     /// request. `None` when the file has no references section.
     pub fn read(&self, attachment_id: &str) -> Result<Option<References>> {
         let row = self.library.attachment(attachment_id)?;
-        let bytes = std::fs::read(self.library.attachment_path(&row))?;
+        let bytes = match &self.snapshot {
+            Some(bytes) => bytes.to_vec(),
+            None => std::fs::read(self.library.attachment_path(&row))?,
+        };
         let Ok(file) = paper_identify::PdfFile::open(bytes) else {
             return Ok(None);
         };

@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use pdfium_render::prelude::*;
@@ -108,8 +108,13 @@ pub struct OutlineItem {
     pub page: Option<usize>,
 }
 
+enum Source {
+    File(PathBuf),
+    Snapshot(Arc<[u8]>),
+}
+
 enum Request {
-    Open(PathBuf, mpsc::Sender<Result<(DocumentId, Vec<PageSize>)>>),
+    Open(Source, mpsc::Sender<Result<(DocumentId, Vec<PageSize>)>>),
     Render {
         document: DocumentId,
         page: usize,
@@ -167,7 +172,12 @@ impl Pdf {
 
     /// Opens a PDF and returns its id and the size of each page.
     pub fn open(&self, path: &Path) -> Result<(DocumentId, Vec<PageSize>)> {
-        self.ask(|reply| Request::Open(path.to_path_buf(), reply))
+        self.ask(|reply| Request::Open(Source::File(path.to_path_buf()), reply))
+    }
+
+    /// Keep a compiler's output stable while PDFium reads pages lazily.
+    pub fn open_snapshot(&self, bytes: Arc<[u8]>) -> Result<(DocumentId, Vec<PageSize>)> {
+        self.ask(|reply| Request::Open(Source::Snapshot(bytes), reply))
     }
 
     /// Renders a whole page into a bitmap of exactly `width` × `height`
@@ -247,24 +257,28 @@ fn serve(pdfium: Pdfium, requests: mpsc::Receiver<Request>) {
     let mut next_id = 0;
     for request in requests {
         match request {
-            Request::Open(path, reply) => {
-                let opened = pdfium
-                    .load_pdf_from_file(&path, None)
-                    .map_err(PdfError::from)
-                    .map(|document| {
-                        let sizes = document
-                            .pages()
-                            .iter()
-                            .map(|page| PageSize {
-                                width: page.width().value,
-                                height: page.height().value,
-                            })
-                            .collect();
-                        next_id += 1;
-                        let id = DocumentId(next_id);
-                        documents.insert(id, document);
-                        (id, sizes)
-                    });
+            Request::Open(source, reply) => {
+                let opened = match source {
+                    Source::File(path) => pdfium.load_pdf_from_file(&path, None),
+                    Source::Snapshot(bytes) => {
+                        pdfium.load_pdf_from_reader(std::io::Cursor::new(bytes), None)
+                    }
+                }
+                .map_err(PdfError::from)
+                .map(|document| {
+                    let sizes = document
+                        .pages()
+                        .iter()
+                        .map(|page| PageSize {
+                            width: page.width().value,
+                            height: page.height().value,
+                        })
+                        .collect();
+                    next_id += 1;
+                    let id = DocumentId(next_id);
+                    documents.insert(id, document);
+                    (id, sizes)
+                });
                 let _ = reply.send(opened);
             }
             Request::Render {

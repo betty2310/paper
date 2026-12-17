@@ -37,7 +37,9 @@ use crate::open_files::is_pdf;
 use crate::palette::{COMMAND_PREFIX, CommandPalette, Membership, PaletteContext, PaletteEvent};
 use crate::previews::Previews;
 use crate::progress::{PaperToast, PdfSearch, Toast, ToastAction, Tone};
-use crate::reader::{FindNext, FindPrevious, GoBack, GoForward, GoToPage, Reader};
+use crate::reader::{
+    FindNext, FindPrevious, GoBack, GoForward, GoToPage, Reader, Revision, Source,
+};
 use crate::sidebar_menu::{self, SidebarCommand};
 use crate::theme::{Chrome, metrics};
 use crate::update::{self, CheckResult};
@@ -254,6 +256,8 @@ pub struct Workspace {
     selected: Option<usize>,
     /// The open reader tabs, in tab order.
     readers: Vec<Entity<Reader>>,
+    /// Original paths are local to this session, never synced with the library.
+    live_files: HashMap<String, (PathBuf, Task<()>)>,
     /// The reader tab in front, or `None` for the library.
     front: Option<usize>,
     left_open: bool,
@@ -418,6 +422,7 @@ impl Workspace {
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
             selected: Some(0),
             readers: Vec::new(),
+            live_files: HashMap::new(),
             front: None,
             left_open: true,
             right_open: true,
@@ -584,8 +589,18 @@ impl Workspace {
             .map(|page| (page.max(0) as usize, file.last_zoom.unwrap_or(0.) as f32));
         let (pdf, engine) = (self.pdf.clone(), self.engine.clone());
         let (item_id, title) = (item.id.clone(), SharedString::from(item.title.clone()));
-        let reader =
-            cx.new(|cx| Reader::new(pdf, engine, item_id, file.id, title, file.path, start, cx));
+        let reader = cx.new(|cx| {
+            Reader::new(
+                pdf,
+                engine,
+                item_id,
+                file.id,
+                title,
+                Source::File(file.path),
+                start,
+                cx,
+            )
+        });
         // The sidebar shows the outline, which arrives after the PDF opens.
         cx.observe(&reader, |_, _, cx| cx.notify()).detach();
         self.readers.push(reader);
@@ -633,6 +648,7 @@ impl Workspace {
         }
         let closed = self.readers.remove(tab);
         let item_id = closed.read(cx).item_id.clone();
+        self.live_files.remove(&item_id);
         if let Some(index) = self
             .notes
             .iter()
@@ -2544,19 +2560,93 @@ impl Workspace {
     /// unpublished PDF never reads "Not identified".
     pub fn open_pdfs(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         for path in paths.into_iter().filter(|path| is_pdf(path)) {
+            let path = std::path::absolute(&path).unwrap_or(path);
+            if let Some(tab) = self.readers.iter().position(|reader| {
+                self.live_files
+                    .get(&reader.read(cx).item_id)
+                    .is_some_and(|(source, _)| *source == path)
+            }) {
+                self.bring_to_front(Some(tab), cx);
+                continue;
+            }
             let engine = self.engine.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let file = path.display().to_string();
-                let opened = cx
+                let (stamp, opened) = cx
                     .background_executor()
-                    .spawn(async move { engine.open_pdf(&file).await })
+                    .spawn(async move {
+                        (
+                            Revision::stamp(Path::new(&file)),
+                            engine.open_pdf(&file).await,
+                        )
+                    })
                     .await;
                 _ = this.update_in(cx, |this, window, cx| {
+                    if let Ok(result) = &opened {
+                        this.watch_pdf(result.item.id.clone(), path.clone(), stamp, cx);
+                    }
                     this.pdf_opened(&path, opened, window, cx)
                 });
             })
             .detach();
         }
+    }
+
+    fn watch_pdf(
+        &mut self,
+        id: String,
+        path: PathBuf,
+        mut last: Option<(std::time::SystemTime, u64)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pdf) = self.pdf.clone() else { return };
+        let source = path.clone();
+        let item = id.clone();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                // Poll the path, not an open file handle: Typst can rename a
+                // new file over the old one. Unchanged files cost one stat.
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                let (path, pdf) = (source.clone(), pdf.clone());
+                let (stamp, revision) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let stamp = Revision::stamp(&path);
+                        if stamp == last || stamp.is_none() {
+                            return (stamp, None);
+                        }
+                        let revision = Revision::read(&path, pdf);
+                        if Revision::stamp(&path) != stamp {
+                            return (last, None);
+                        }
+                        (stamp, revision)
+                    })
+                    .await;
+                last = stamp;
+                let Some(revision) = revision else { continue };
+                if this
+                    .update(cx, |workspace, cx| {
+                        let Some(tab) = workspace
+                            .readers
+                            .iter_mut()
+                            .find(|r| r.read(cx).item_id == item)
+                        else {
+                            return;
+                        };
+                        let next = tab.update(cx, |old, cx| cx.new(|cx| old.revised(revision, cx)));
+                        cx.observe(&next, |_, _, cx| cx.notify()).detach();
+                        *tab = next;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self.live_files.insert(id, (path, task));
     }
 
     fn pdf_opened(

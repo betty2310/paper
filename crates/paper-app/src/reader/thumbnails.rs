@@ -59,6 +59,14 @@ pub(super) struct Thumbnails {
     load_pending: bool,
 }
 
+impl Thumbnails {
+    pub(super) fn release(&mut self, cx: &mut App) {
+        for (_, page) in self.images.drain() {
+            cx.drop_image(page.image, None);
+        }
+    }
+}
+
 impl Reader {
     /// The strip, to fill the sidebar's body. It scrolls the current page
     /// into view when the reader moves to another page.

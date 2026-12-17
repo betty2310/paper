@@ -23,6 +23,7 @@
 //! click on a web link opens it. Jumps of every kind feed Back and Forward.
 
 mod history;
+mod live;
 mod search;
 mod thumbnails;
 mod toolbar;
@@ -47,6 +48,7 @@ use paper_engine::{
 use paper_pdf::{DocumentId, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, TextChar, text};
 
 use self::history::{History, Place};
+pub use self::live::{Revision, Source};
 use self::search::Search;
 use self::thumbnails::Thumbnails;
 use self::toolbar::Fields;
@@ -244,6 +246,7 @@ struct Landing {
 
 pub struct Reader {
     pdf: Option<Pdf>,
+    revision: Option<Revision>,
     engine: Arc<Engine>,
     pub item_id: String,
     pub attachment_id: String,
@@ -304,8 +307,8 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Opens `path` on the PDFium worker. `pdf` is `None` when the app found
-    /// no PDFium library; the tab then says so.
+    /// A library file opens asynchronously. A live revision has already
+    /// opened successfully before it replaces the previous reader.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         pdf: Option<Pdf>,
@@ -313,7 +316,7 @@ impl Reader {
         item_id: String,
         attachment_id: String,
         title: SharedString,
-        path: String,
+        source: Source,
         start: Option<(usize, f32)>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -324,9 +327,13 @@ impl Reader {
             this.update(cx, |reader, cx| reader.release_far_pages(range, window, cx))
                 .ok();
         });
+        let (path, revision) = match source {
+            Source::File(path) => (Some(path), None),
+            Source::Live(revision) => (None, Some(revision)),
+        };
         let (library, attachment) = (engine.clone(), attachment_id.clone());
-        let open = match pdf.clone() {
-            Some(pdf) => cx.spawn(async move |this, cx| {
+        let open = match (pdf.clone(), path) {
+            (Some(pdf), Some(path)) => cx.spawn(async move |this, cx| {
                 let (opened, annotations) = cx
                     .background_executor()
                     .spawn(async move {
@@ -370,21 +377,23 @@ impl Reader {
                 })
                 .ok();
             }),
-            None => Task::ready(()),
+            _ => Task::ready(()),
         };
         let (library, attachment) = (engine.clone(), attachment_id.clone());
+        let snapshot = revision.as_ref().map(|r| r.bytes.clone());
         let references = cx.spawn(async move |this, cx| {
             // First what the file and the stored records say, then again
             // after the engine matched the works OpenAlex lists as cited.
             for resolve in [false, true] {
                 let (library, attachment) = (library.clone(), attachment.clone());
+                let bytes = snapshot.clone();
                 let found = cx
                     .background_executor()
                     .spawn(async move {
                         if resolve {
                             library.resolve_references(&attachment).await
                         } else {
-                            library.references(&attachment).await
+                            library.references(&attachment, bytes).await
                         }
                     })
                     .await;
@@ -410,7 +419,7 @@ impl Reader {
                         }
                     })
                     .unwrap_or(true);
-                if done {
+                if done || snapshot.is_some() {
                     break;
                 }
             }
@@ -418,6 +427,18 @@ impl Reader {
         // Cards show previews as they arrive.
         cx.observe(&works::works(cx), |_, _, cx| cx.notify())
             .detach();
+        cx.on_release(|reader, cx| {
+            for image in reader.pages.drain().map(|(_, page)| page.image) {
+                cx.drop_image(image, None);
+            }
+            reader.thumbnails.release(cx);
+            if reader.revision.is_none()
+                && let (Some(pdf), State::Open { document, .. }) = (&reader.pdf, &reader.state)
+            {
+                pdf.close(*document);
+            }
+        })
+        .detach();
         Self {
             state: if pdf.is_some() {
                 State::Opening
@@ -425,6 +446,7 @@ impl Reader {
                 State::Failed("PDFium is missing. Set PAPER_PDFIUM_DIR to its folder.".into())
             },
             pdf,
+            revision,
             engine,
             item_id,
             attachment_id,
@@ -688,15 +710,28 @@ impl Reader {
     }
 
     fn request(&mut self, page: usize, size: (u32, u32), cx: &mut Context<Self>) {
-        let (Some(pdf), State::Open { document, .. }) = (self.pdf.clone(), &self.state) else {
+        let (
+            Some(pdf),
+            State::Open {
+                document, sizes, ..
+            },
+        ) = (self.pdf.clone(), &self.state)
+        else {
             return;
         };
+        let pixels_per_point = size.0 as f32 / sizes[page].width;
         let document = *document;
         self.rendering.insert(page);
         cx.spawn(async move |this, cx| {
             let image = cx
                 .background_executor()
-                .spawn(async move { pdf.render(document, page, size.0, size.1).map(to_image) })
+                .spawn(async move {
+                    pdf.render(document, page, size.0, size.1)
+                        .map(|mut bitmap| {
+                            strengthen_ink(&mut bitmap, pixels_per_point);
+                            to_image(bitmap)
+                        })
+                })
                 .await;
             this.update(cx, |reader, cx| {
                 reader.rendering.remove(&page);
@@ -1144,10 +1179,15 @@ impl Reader {
         }
         self.searching.insert(index);
         let (engine, attachment) = (self.engine.clone(), self.attachment_id.clone());
+        let snapshot = self.revision.as_ref().map(|r| r.bytes.clone());
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move { engine.search_reference(&attachment, index as u32).await })
+                .spawn(async move {
+                    engine
+                        .search_reference(&attachment, index as u32, snapshot)
+                        .await
+                })
                 .await;
             this.update(cx, |reader, cx| {
                 reader.searching.remove(&index);
@@ -1897,6 +1937,35 @@ fn landing_mark(landing: Landing, points: f32, cx: &App) -> impl IntoElement {
         )
 }
 
+/// PDFium draws on transparency so highlights can sit behind the ink.
+/// Increase coverage at black edges without widening strokes into empty
+/// pixels or changing opaque images, colored ink, or flat translucent fills.
+fn strengthen_ink(bitmap: &mut paper_pdf::Bitmap, pixels_per_point: f32) {
+    // A second coat at the same coverage adds a × (1 − a). Fade it out
+    // at small sizes, where nearly every pixel of a letter is an edge.
+    let strength = (pixels_per_point / 2.5).min(1.);
+    let width = bitmap.width as usize;
+    let pixels = &mut bitmap.bgra;
+    for index in 0..pixels.len() / 4 {
+        let i = index * 4;
+        let alpha = pixels[i + 3];
+        if alpha == 0 || alpha == 255 || pixels[i..i + 3] != [0, 0, 0] {
+            continue;
+        }
+        let (x, y) = (index % width, index / width);
+        let columns = x.saturating_sub(1)..=(x + 1).min(width - 1);
+        let mut rows = y.saturating_sub(1)..=(y + 1).min(bitmap.height as usize - 1);
+        if rows.any(|row| {
+            columns
+                .clone()
+                .any(|col| pixels[(row * width + col) * 4 + 3] == 0)
+        }) {
+            let a = f32::from(alpha) / 255.;
+            pixels[i + 3] += (strength * a * (255 - alpha) as f32).round() as u8;
+        }
+    }
+}
+
 /// GPUI keeps images as BGRA in an RGBA buffer, which is PDFium's order.
 fn to_image(bitmap: paper_pdf::Bitmap) -> Arc<RenderImage> {
     let buffer = image::RgbaImage::from_raw(bitmap.width, bitmap.height, bitmap.bgra)
@@ -1912,6 +1981,24 @@ mod tests {
     use gpui_kit::{ListAlignment, ListState, point, px};
 
     use super::{MAX_PIXELS, PageScroll, bitmap_size, page_box};
+
+    #[test]
+    fn reader_darkens_only_black_edges_without_crossing_rows() {
+        let clear = [0, 0, 0, 0];
+        let ink = [0, 0, 0, 128];
+        let solid = [0, 0, 0, 255];
+        let blue = [255, 0, 0, 128];
+        let mut bitmap = paper_pdf::Bitmap {
+            width: 4,
+            height: 2,
+            bgra: [ink, solid, ink, clear, ink, ink, solid, blue].concat(),
+        };
+        super::strengthen_ink(&mut bitmap, 3.);
+        assert_eq!(
+            bitmap.bgra,
+            [ink, solid, [0, 0, 0, 192], clear, ink, ink, solid, blue].concat()
+        );
+    }
 
     /// The thumb's offset and the page under it map both ways, also over
     /// pages of different heights that the list has not laid out.

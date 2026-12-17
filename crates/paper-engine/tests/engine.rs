@@ -1968,7 +1968,7 @@ fn reference_entries_get_printed_identifiers_and_searches_are_asked_once() {
     let detail = h.engine.item_detail(&imported.item.id).unwrap();
     let attachment = detail.attachments[0].id.clone();
 
-    let references = block_on(h.engine.references(&attachment))
+    let references = block_on(h.engine.references(&attachment, None))
         .unwrap()
         .expect("a references section");
     let found: Vec<_> = references
@@ -2009,7 +2009,7 @@ fn reference_entries_get_printed_identifiers_and_searches_are_asked_once() {
         .to_string()
         .into_bytes(),
     );
-    let searched = block_on(h.engine.search_reference(&attachment, 1)).unwrap();
+    let searched = block_on(h.engine.search_reference(&attachment, 1, None)).unwrap();
     assert_eq!(searched.found_by, ReferenceSource::Search);
     assert_eq!(searched.doi.as_deref(), Some("10.1038/323533a0"));
     assert_eq!(searched.title.as_deref(), Some(title));
@@ -2023,12 +2023,14 @@ fn reference_entries_get_printed_identifiers_and_searches_are_asked_once() {
             .count()
     };
     assert_eq!(searches(), 1);
-    let again = block_on(h.engine.references(&attachment)).unwrap().unwrap();
+    let again = block_on(h.engine.references(&attachment, None))
+        .unwrap()
+        .unwrap();
     assert_eq!(again.references[1].found_by, ReferenceSource::Search);
-    block_on(h.engine.search_reference(&attachment, 1)).unwrap();
+    block_on(h.engine.search_reference(&attachment, 1, None)).unwrap();
     assert_eq!(searches(), 1);
     assert!(matches!(
-        block_on(h.engine.search_reference(&attachment, 9)),
+        block_on(h.engine.search_reference(&attachment, 9, None)),
         Err(PaperError::NotFound { .. })
     ));
 }

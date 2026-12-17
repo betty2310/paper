@@ -184,5 +184,12 @@ fn reads_pages_links_and_outline() {
     assert!(pdf.render(document, 2, 100, 100).is_err());
     pdf.close(document);
     assert!(pdf.outline(document).is_err());
+    let bytes = std::fs::read(&path).unwrap();
+    let (snapshot, pages) = pdf.open_snapshot(bytes.into()).unwrap();
     std::fs::remove_file(&path).unwrap();
+    assert_eq!(pages, sizes);
+    assert_eq!(pdf.text(snapshot, 0).unwrap(), text);
+    assert_eq!(pdf.render(snapshot, 0, 600, 800).unwrap().bgra, bitmap.bgra);
+    pdf.close(snapshot);
+    assert!(pdf.text(snapshot, 0).is_err());
 }
