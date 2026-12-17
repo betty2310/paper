@@ -18,11 +18,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{CollectionNode, Engine, ItemQuery, ItemRow, Scope, Tag};
 
+use crate::sidebar_menu::SidebarCommand;
 use crate::theme::metrics;
 use crate::{
     AddByDoi, CheckForUpdates, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper, FitWidth,
-    NextTab, OpenSelected, OpenSettings, PreviousTab, Quit, RevealPdf, ToggleFavorite, ToggleRead,
-    ZoomIn, ZoomOut,
+    NewCollection, NextTab, OpenSelected, OpenSettings, PreviousTab, Quit, RevealPdf,
+    TagWithTopics, ToggleFavorite, ToggleRead, ZoomIn, ZoomOut,
 };
 
 /// A query that starts with this lists only commands.
@@ -39,6 +40,8 @@ pub enum PaletteEvent {
     /// Put the paper the commands act on in a collection or under a tag,
     /// or take it out.
     Change(Membership),
+    /// Change the collection or tag the library shows.
+    Sidebar(SidebarCommand),
     /// Run the action where the focus was before the palette opened, so a
     /// command reaches the view the user was in.
     Run(Rc<dyn Action>),
@@ -52,6 +55,8 @@ pub struct PaletteContext {
     /// The paper the paper commands act on: the selected card, or the paper
     /// of the reader tab in front.
     pub paper: Option<ItemRow>,
+    /// The list the library shows. A collection or a tag gets commands.
+    pub scope: Scope,
 }
 
 /// A change to the collections or tags of one paper.
@@ -85,6 +90,7 @@ enum Run {
     Action(Rc<dyn Action>),
     Scope(Scope),
     Change(Membership),
+    Sidebar(SidebarCommand),
 }
 
 struct PaletteCommand {
@@ -229,6 +235,7 @@ impl CommandPalette {
                         Run::Action(action) => PaletteEvent::Run(action.clone()),
                         Run::Scope(scope) => PaletteEvent::ShowScope(scope.clone()),
                         Run::Change(change) => PaletteEvent::Change(change.clone()),
+                        Run::Sidebar(command) => PaletteEvent::Sidebar(command.clone()),
                     })
             }
             None => None,
@@ -302,7 +309,7 @@ impl CommandPalette {
         );
         let action = match &command.run {
             Run::Action(action) => Some(action.clone()),
-            Run::Scope(_) | Run::Change(_) => None,
+            Run::Scope(_) | Run::Change(_) | Run::Sidebar(_) => None,
         };
         CommandItem::new()
             .label(label.clone())
@@ -504,6 +511,7 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
         ]);
     }
     commands.push(action("Add Paper by DOI…", IconName::Plus, AddByDoi));
+    commands.push(action("New Collection", Lucide::FolderPlus, NewCollection));
     let fixed = [
         ("All Papers", IconName::BookOpen, Scope::All),
         ("Unread", IconName::Eye, Scope::Unread),
@@ -522,6 +530,7 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
     if let Some(paper) = &context.paper {
         commands.extend(paper_commands(paper, &collections, &tags));
     }
+    commands.extend(scope_commands(&context.scope, &collections, &tags));
     commands.extend(collections.into_iter().map(|node| {
         go_to(
             format!("Go to Collection: {}", node.name),
@@ -630,6 +639,7 @@ fn paper_commands(
         Glyph::Icon(Box::new(Lucide::Tag.into())),
         Membership::NewTag,
     ));
+    commands.push(action("Tag with Topics", Lucide::Sparkles, TagWithTopics));
     commands.push(action(
         "Delete Paper\u{2026}",
         crate::icons::trash(),
@@ -645,6 +655,82 @@ fn highlighted(text: SharedString, ranges: &[Range<usize>], cx: &App) -> StyledT
         ..HighlightStyle::default()
     };
     StyledText::new(text).with_highlights(ranges.iter().map(|range| (range.clone(), style)))
+}
+
+/// What a collection's or a tag's menu in the sidebar offers, as commands
+/// on the one the library shows.
+fn scope_commands(
+    scope: &Scope,
+    collections: &[CollectionNode],
+    tags: &[Tag],
+) -> Vec<PaletteCommand> {
+    fn sidebar(label: String, icon: impl Into<Icon>, command: SidebarCommand) -> PaletteCommand {
+        PaletteCommand {
+            label: label.into(),
+            glyph: Glyph::Icon(Box::new(icon.into())),
+            run: Run::Sidebar(command),
+        }
+    }
+    match scope {
+        Scope::Collection { id } => {
+            let Some(node) = collections.iter().find(|node| &node.id == id) else {
+                return Vec::new();
+            };
+            let name = &node.name;
+            vec![
+                sidebar(
+                    format!("New Subcollection in Collection: {name}"),
+                    Lucide::FolderPlus,
+                    SidebarCommand::NewCollection {
+                        parent: Some(id.clone()),
+                    },
+                ),
+                sidebar(
+                    format!("Export BibTeX of Collection: {name}"),
+                    Lucide::FileDown,
+                    SidebarCommand::ExportBibtex {
+                        collection: id.clone(),
+                    },
+                ),
+                sidebar(
+                    format!("Tag Collection with Topics: {name}"),
+                    Lucide::Sparkles,
+                    SidebarCommand::TagWithTopics {
+                        collection: id.clone(),
+                    },
+                ),
+                sidebar(
+                    format!("Rename Collection: {name}"),
+                    Lucide::PencilLine,
+                    SidebarCommand::Rename(scope.clone()),
+                ),
+                sidebar(
+                    format!("Delete Collection: {name}"),
+                    crate::icons::trash(),
+                    SidebarCommand::Delete(scope.clone()),
+                ),
+            ]
+        }
+        Scope::Tag { id } => {
+            let Some(tag) = tags.iter().find(|tag| &tag.id == id) else {
+                return Vec::new();
+            };
+            let name = &tag.name;
+            vec![
+                sidebar(
+                    format!("Rename Tag: {name}"),
+                    Lucide::PencilLine,
+                    SidebarCommand::Rename(scope.clone()),
+                ),
+                sidebar(
+                    format!("Delete Tag: {name}"),
+                    crate::icons::trash(),
+                    SidebarCommand::Delete(scope.clone()),
+                ),
+            ]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Matches `query` against `label` as Zed's palette does: the query's

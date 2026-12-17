@@ -35,6 +35,7 @@ mod previews;
 mod reader;
 mod references;
 mod settings;
+mod sidebar_menu;
 mod theme;
 mod update;
 mod works;
@@ -87,7 +88,12 @@ actions!(
         CopyBibtex,
         CopyDoi,
         /// Shows the paper's PDF in Finder or the system's file manager.
-        RevealPdf
+        RevealPdf,
+        /// Asks Jev which of the library's topics the paper is about, and
+        /// tags it with them.
+        TagWithTopics,
+        /// Shows a name field for a new collection in the sidebar.
+        NewCollection
     ]
 );
 
@@ -305,9 +311,11 @@ fn init_menus(cx: &mut App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("Add Paper by DOI…", AddByDoi),
+            MenuItem::action("New Collection", NewCollection),
             MenuItem::action("Open", OpenSelected),
             MenuItem::separator(),
             MenuItem::action("Edit Paper Details…", EditPaper),
+            MenuItem::action("Tag with Topics", TagWithTopics),
             MenuItem::action("Delete Paper…", DeletePaper),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
@@ -370,6 +378,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("k"), ToggleCommandPalette, None),
         KeyBinding::new(primary!("shift-p"), ShowCommands, None),
         KeyBinding::new(primary!("l"), AddByDoi, None),
+        KeyBinding::new(primary!("shift-n"), NewCollection, None),
         KeyBinding::new(primary!("alt-p"), ToggleNotePreview, None),
         // Outside text fields, where these keys edit text. ⌘I is Finder's
         // Get Info, and ⌘⌫ its Move to Trash.

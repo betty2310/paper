@@ -55,6 +55,16 @@ pub mod metrics {
     /// Icons in the tabs and the sidebar.
     pub const ICON_SIZE: Pixels = px(14.);
     pub const SIDEBAR_ROW_HEIGHT: Pixels = px(28.);
+    /// A paper dragged to a collection: its pill, below and to the right
+    /// of the pointer.
+    pub const DRAG_PILL_OFFSET: gpui_kit::Point<Pixels> = gpui_kit::Point {
+        x: px(12.),
+        y: px(10.),
+    };
+    pub const DRAG_PILL_MAX_WIDTH: Pixels = px(260.);
+    /// From the edge of the sidebar's name field to its text: its padding
+    /// and its one-pixel border.
+    pub const NAME_FIELD_INSET: Pixels = px(6.);
     pub const PADDING: Pixels = px(16.);
     pub const GAP: Pixels = px(8.);
     /// The library's margin around the cards, and the space between them.
@@ -213,6 +223,20 @@ impl Default for Chrome {
 }
 
 impl Global for Chrome {}
+
+/// The colors a tag can take, by name. They are data, not part of a theme:
+/// the library stores the `#RRGGBB` value, and these are the values the
+/// Swift app stored, so a tag keeps its color in both apps.
+pub const TAG_COLORS: [(&str, &str); 8] = [
+    ("Red", "#D25F55"),
+    ("Orange", "#DE8A3E"),
+    ("Yellow", "#D9AE36"),
+    ("Green", "#67A55A"),
+    ("Teal", "#3E9A92"),
+    ("Blue", "#4F87C9"),
+    ("Purple", "#8C6CC6"),
+    ("Pink", "#D3699A"),
+];
 
 /// The font families the user picked in Settings, `None` for the system's.
 #[derive(Default, Clone, PartialEq)]

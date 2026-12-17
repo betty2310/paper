@@ -192,6 +192,14 @@ pub fn build(
                     )))
             }
         })
+        .item(
+            PopupMenuItem::new("Tag with Topics")
+                .icon(Lucide::Sparkles)
+                .on_click(run(workspace, {
+                    let id = id.clone();
+                    move |this, window, cx| this.tag_with_topics(vec![id.to_string()], window, cx)
+                })),
+        )
         .separator()
         .item(
             PopupMenuItem::new("Copy BibTeX")
@@ -264,7 +272,7 @@ fn change_run(
 
 /// A click handler that runs `f` on the workspace once the menu has closed,
 /// so a dialog it opens takes the focus the menu gives back.
-fn run(
+pub fn run(
     workspace: &WeakEntity<Workspace>,
     f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {

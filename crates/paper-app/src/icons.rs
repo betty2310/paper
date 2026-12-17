@@ -50,6 +50,10 @@ gpui_kit::assets::icon_assets!(
         Link,
         FolderPlus,
         FolderSearch,
+        Sparkles,
+        // The menus of the sidebar's collections and tags.
+        FileDown,
+        Palette,
     ]
 );
 

@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -34,13 +34,15 @@ use crate::notes::NoteEditor;
 use crate::palette::{COMMAND_PREFIX, CommandPalette, Membership, PaletteContext, PaletteEvent};
 use crate::previews::Previews;
 use crate::reader::{FindNext, FindPrevious, GoBack, GoForward, GoToPage, Reader};
+use crate::sidebar_menu::{self, SidebarCommand};
 use crate::theme::{Chrome, metrics};
 use crate::update::{self, CheckResult};
 use crate::works::OpenItem;
 use crate::{
-    AddByDoi, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper, Find, FitWidth, NextTab,
-    OpenSelected, PreviousTab, RevealPdf, ShowCommands, ToggleCommandPalette, ToggleFavorite,
-    ToggleLeftPanel, ToggleNotePreview, ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
+    AddByDoi, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper, Find, FitWidth, NewCollection,
+    NextTab, OpenSelected, PreviousTab, RevealPdf, ShowCommands, TagWithTopics,
+    ToggleCommandPalette, ToggleFavorite, ToggleLeftPanel, ToggleNotePreview, ToggleRead,
+    ToggleRightPanel, ZoomIn, ZoomOut,
 };
 
 /// What a reader tab's sidebar shows.
@@ -115,6 +117,83 @@ impl Render for PanelEdge {
     }
 }
 
+/// A paper dragged from the library onto a collection in the sidebar. It is
+/// also the drag's view: a pill with the paper's title beside the pointer.
+#[derive(Clone)]
+struct DraggedPaper {
+    id: String,
+    title: SharedString,
+    /// Where the pointer pressed the card, from the card's corner. GPUI
+    /// draws the view from there, so the pill moves by it to the pointer.
+    grab: Point<Pixels>,
+}
+
+impl DraggedPaper {
+    fn of(item: &ItemRow) -> Self {
+        Self {
+            id: item.id.clone(),
+            title: item.title.clone().into(),
+            grab: Point::default(),
+        }
+    }
+
+    /// The drag's view, made when the drag starts.
+    fn view(&self, grab: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<Self> {
+        cx.new(|_| Self {
+            grab,
+            ..self.clone()
+        })
+    }
+}
+
+impl Render for DraggedPaper {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .pl(self.grab.x + metrics::DRAG_PILL_OFFSET.x)
+            .pt(self.grab.y + metrics::DRAG_PILL_OFFSET.y)
+            .child(
+                div()
+                    .max_w(metrics::DRAG_PILL_MAX_WIDTH)
+                    .h(metrics::SIDEBAR_ROW_HEIGHT)
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .shadow_md()
+                    .text_size(px(12.))
+                    .text_color(theme.popover_foreground)
+                    .child(
+                        Icon::new(Lucide::FileText)
+                            .size(metrics::ICON_SIZE)
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(div().min_w_0().truncate().child(self.title.clone())),
+            )
+    }
+}
+
+/// What a name field in the sidebar names.
+#[derive(Clone, PartialEq)]
+enum Naming {
+    /// A new collection, in `parent` or at the top.
+    NewCollection { parent: Option<String> },
+    /// The collection or tag whose row the field takes the place of.
+    Rename(Scope),
+}
+
+/// A name field in the sidebar, in place of a row or where a new collection
+/// will show.
+struct NameField {
+    naming: Naming,
+    input: Entity<InputState>,
+    _events: Subscription,
+}
+
 /// From where a panel ends to the middle of its one-pixel border.
 const EDGE_CENTER: Pixels = px(0.5);
 
@@ -160,8 +239,9 @@ pub struct Workspace {
     view: LibraryView,
     /// The list view's scroll position.
     list_scroll: UniformListScrollHandle,
-    /// The name field of a collection the user is adding.
-    new_collection: Option<(Entity<InputState>, Subscription)>,
+    /// The name field of a collection the user adds, or of the collection
+    /// or tag the user renames.
+    name_field: Option<NameField>,
     rows: Vec<layout::Row>,
     /// The center width the rows were made for.
     rows_width: f32,
@@ -295,7 +375,7 @@ impl Workspace {
             tags: Vec::new(),
             view: LibraryView::Grid,
             list_scroll: UniformListScrollHandle::new(),
-            new_collection: None,
+            name_field: None,
             rows: Vec::new(),
             rows_width: 0.,
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -768,6 +848,7 @@ impl Workspace {
             reading: self.front.is_some(),
             has_tabs: !self.readers.is_empty(),
             paper: self.target(cx),
+            scope: self.query.scope.clone(),
         };
         let engine = self.engine.clone();
         let palette = cx.new(|cx| CommandPalette::new(engine, context, query, window, cx));
@@ -802,6 +883,7 @@ impl Workspace {
                     self.change_membership(&paper.id, change, window, cx);
                 }
             }
+            PaletteEvent::Sidebar(command) => self.run_sidebar_command(command, window, cx),
             PaletteEvent::Run(action) => {
                 // After the focus is back, so the action reaches that view.
                 let action = action.boxed_clone();
@@ -973,6 +1055,7 @@ impl Workspace {
                                     cx.notify();
                                 }),
                             )
+                            .on_drag(DraggedPaper::of(item), DraggedPaper::view)
                             .test_support(),
                     )
                     .context_menu(menu)
@@ -1036,6 +1119,7 @@ impl Workspace {
                             cx.notify();
                         }),
                     )
+                    .on_drag(DraggedPaper::of(item), DraggedPaper::view)
                     .test_support(),
             )
             .context_menu(menu)
@@ -1441,6 +1525,8 @@ impl Workspace {
 
     fn library_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let drop_target = cx.theme().drop_target;
+        let workspace = cx.entity().downgrade();
         let scope_row = |id: ElementId,
                          icon: Lucide,
                          tint: Option<Hsla>,
@@ -1454,9 +1540,131 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope.clone(), cx)))
                 .test_support()
         };
+        let field = self
+            .name_field
+            .as_ref()
+            .map(|field| (&field.naming, &field.input));
+        let renaming =
+            |scope: &Scope| matches!(field, Some((Naming::Rename(renamed), _)) if renamed == scope);
+        // Escape drops the name.
+        let field_row = |input, icon, tint, depth| {
+            name_field_row(input, icon, tint, depth, cx)
+                // The field's own Escape, which would clear its selection.
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    this.end_naming(window, cx);
+                }))
+                .into_any_element()
+        };
+        // A new collection's field shows where the collection will: after
+        // the last collection in its parent.
+        let new_collection_at = match field {
+            Some((Naming::NewCollection { parent: None }, _)) => Some((self.collections.len(), 0)),
+            Some((
+                Naming::NewCollection {
+                    parent: Some(parent),
+                },
+                _,
+            )) => subtree_end(&self.collections, parent),
+            _ => None,
+        };
         let add_collection = Self::toolbar_button("add-collection", Lucide::Plus, "New Collection")
             .xsmall()
-            .on_click(cx.listener(|this, _, window, cx| this.start_new_collection(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.start_naming(Naming::NewCollection { parent: None }, window, cx)
+            }));
+        let mut collections = Vec::with_capacity(self.collections.len() + 1);
+        for (index, node) in self.collections.iter().enumerate() {
+            if let Some((at, depth)) = new_collection_at
+                && at == index
+                && let Some((_, input)) = field
+            {
+                collections.push(field_row(input, Lucide::Folder, None, depth));
+            }
+            let scope = Scope::Collection {
+                id: node.id.clone(),
+            };
+            let icon = if self.query.scope == scope {
+                Lucide::FolderOpen
+            } else {
+                Lucide::Folder
+            };
+            if renaming(&scope) {
+                if let Some((_, input)) = field {
+                    collections.push(field_row(input, icon, None, node.depth));
+                }
+                continue;
+            }
+            let id = node.id.clone();
+            let menu = {
+                let (workspace, id) = (workspace.clone(), id.clone());
+                move |menu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                    sidebar_menu::collection_menu(menu, &id, &workspace)
+                }
+            };
+            collections.push(
+                scope_row(
+                    ElementId::Name(format!("collection-{id}").into()),
+                    icon,
+                    None,
+                    node.name.clone().into(),
+                    node.item_count.max(0) as usize,
+                    scope,
+                    node.depth,
+                )
+                .drag_over::<DraggedPaper>(move |row, _, _, _| row.bg(drop_target))
+                .on_drop(cx.listener(move |this, paper: &DraggedPaper, _, _| {
+                    this.add_to_collection(&id, paper)
+                }))
+                .context_menu(menu)
+                .into_any_element(),
+            );
+        }
+        if let Some((at, depth)) = new_collection_at
+            && at == self.collections.len()
+            && let Some((_, input)) = field
+        {
+            collections.push(field_row(input, Lucide::Folder, None, depth));
+        }
+        let tags = self.tags.iter().map(|tag| {
+            let scope = Scope::Tag { id: tag.id.clone() };
+            // A tag's own color tints its icon; a tag without one keeps
+            // the row's color.
+            let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
+            if renaming(&scope)
+                && let Some((_, input)) = field
+            {
+                return field_row(input, Lucide::Tag, color, 0);
+            }
+            let menu = {
+                let (workspace, id) = (workspace.clone(), tag.id.clone());
+                move |menu, window: &mut Window, cx: &mut Context<PopupMenu>| {
+                    let tag = workspace.upgrade().and_then(|workspace| {
+                        workspace
+                            .read(cx)
+                            .tags
+                            .iter()
+                            .find(|tag| tag.id == id)
+                            .cloned()
+                    });
+                    match tag {
+                        Some(tag) => sidebar_menu::tag_menu(menu, &tag, &workspace, window, cx),
+                        None => menu,
+                    }
+                }
+            };
+            scope_row(
+                ElementId::Name(format!("tag-{}", tag.id).into()),
+                Lucide::Tag,
+                color,
+                tag.name.clone().into(),
+                tag.item_count.max(0) as usize,
+                scope,
+                0,
+            )
+            .context_menu(menu)
+            .into_any_element()
+        });
         div()
             .child(group_label("Library", muted))
             .children(LIBRARY_SCOPES.into_iter().zip(self.scope_counts).map(
@@ -1473,93 +1681,305 @@ impl Workspace {
                 },
             ))
             .child(group_label("Collections", muted).child(add_collection))
-            .children(self.collections.iter().map(|node| {
-                let scope = Scope::Collection {
-                    id: node.id.clone(),
-                };
-                let icon = if self.query.scope == scope {
-                    Lucide::FolderOpen
-                } else {
-                    Lucide::Folder
-                };
-                scope_row(
-                    ElementId::Name(format!("collection-{}", node.id).into()),
-                    icon,
-                    None,
-                    node.name.clone().into(),
-                    node.item_count.max(0) as usize,
-                    scope,
-                    node.depth,
-                )
-            }))
-            .when_some(self.new_collection.as_ref(), |list, (name, _)| {
-                list.child(
-                    div()
-                        .mx(px(8.))
-                        .pl(px(4.))
-                        .h(metrics::SIDEBAR_ROW_HEIGHT)
-                        .flex()
-                        .items_center()
-                        .capture_action(cx.listener(|this, _: &Cancel, window, cx| {
-                            this.end_new_collection(window, cx)
-                        }))
-                        .child(Input::new(name).small()),
-                )
-            })
+            .children(collections)
             .when(!self.tags.is_empty(), |list| {
                 list.child(group_label("Tags", muted))
             })
-            .children(self.tags.iter().map(|tag| {
-                let scope = Scope::Tag { id: tag.id.clone() };
-                // A tag's own color tints its icon; a tag without one keeps
-                // the row's color.
-                let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
-                scope_row(
-                    ElementId::Name(format!("tag-{}", tag.id).into()),
-                    Lucide::Tag,
-                    color,
-                    tag.name.clone().into(),
-                    tag.item_count.max(0) as usize,
-                    scope,
-                    0,
-                )
-            }))
+            .children(tags)
             .into_any_element()
     }
 
-    /// Shows a name field under the collections. Return adds the
-    /// collection and shows it; Escape, or a click elsewhere, drops it.
-    fn start_new_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((name, _)) = &self.new_collection {
-            name.update(cx, |name, cx| name.focus(window, cx));
-            return;
-        }
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Collection Name"));
-        name.update(cx, |name, cx| name.focus(window, cx));
-        let events = cx.subscribe_in(&name, window, |this, name, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                let typed = name.read(cx).value().trim().to_string();
-                this.end_new_collection(window, cx);
-                if typed.is_empty() {
-                    return;
-                }
-                match this.engine.create_collection(&typed, None) {
-                    Ok(id) => this.set_scope(Scope::Collection { id }, cx),
-                    Err(error) => eprintln!("paper-app: cannot add {typed}: {error}"),
+    /// Does a command of a collection's or a tag's menu, or of the palette.
+    pub fn run_sidebar_command(
+        &mut self,
+        command: &SidebarCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            SidebarCommand::NewCollection { parent } => self.start_naming(
+                Naming::NewCollection {
+                    parent: parent.clone(),
+                },
+                window,
+                cx,
+            ),
+            SidebarCommand::Rename(scope) => {
+                self.start_naming(Naming::Rename(scope.clone()), window, cx)
+            }
+            SidebarCommand::Delete(scope) => self.ask_delete_scope(scope, window, cx),
+            SidebarCommand::ExportBibtex { collection } => {
+                self.export_collection(collection, window, cx)
+            }
+            SidebarCommand::TagWithTopics { collection } => {
+                let ids = self.collection_papers(collection);
+                self.tag_with_topics(ids, window, cx);
+            }
+            SidebarCommand::SetTagColor { tag, color } => {
+                if let Err(error) = self.engine.set_tag_color(tag, *color) {
+                    eprintln!("paper-app: cannot change the tag's color: {error}");
                 }
             }
-            InputEvent::Blur => this.end_new_collection(window, cx),
-            _ => {}
+        }
+    }
+
+    /// Shows a name field for a new collection, or in place of the row of
+    /// the collection or tag to rename, with its name selected. Return, or
+    /// a click elsewhere, saves the name; Escape drops it.
+    fn start_naming(&mut self, naming: Naming, window: &mut Window, cx: &mut Context<Self>) {
+        // The field shows in the library's sidebar.
+        self.left_open = true;
+        self.bring_to_front(None, cx);
+        if let Some(field) = &self.name_field {
+            if field.naming == naming {
+                field.input.update(cx, |input, cx| input.focus(window, cx));
+                return;
+            }
+            self.end_naming(window, cx);
+        }
+        let (placeholder, name) = match &naming {
+            Naming::NewCollection { .. } => ("Collection Name", String::new()),
+            Naming::Rename(scope @ Scope::Tag { .. }) => ("Tag Name", self.scope_name(scope)),
+            Naming::Rename(scope) => ("Collection Name", self.scope_name(scope)),
+        };
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(name)
         });
-        self.new_collection = Some((name, events));
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        let events = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                let typed = input.read(cx).value().trim().to_string();
+                if let Some(field) = this.end_naming(window, cx) {
+                    this.save_name(field.naming, &typed, cx);
+                }
+            }
+        });
+        self.name_field = Some(NameField {
+            naming,
+            input,
+            _events: events,
+        });
         cx.notify();
     }
 
-    fn end_new_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.new_collection.take().is_some() {
-            window.focus(&self.focus, cx);
-            cx.notify();
+    /// Closes the name field and gives the keyboard back to the window.
+    fn end_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<NameField> {
+        let field = self.name_field.take()?;
+        window.focus(&self.focus, cx);
+        cx.notify();
+        Some(field)
+    }
+
+    /// Adds the collection, which the library then shows, or renames the
+    /// collection or tag. An empty name changes nothing.
+    fn save_name(&mut self, naming: Naming, name: &str, cx: &mut Context<Self>) {
+        if name.is_empty() {
+            return;
         }
+        let result = match naming {
+            Naming::NewCollection { parent } => self
+                .engine
+                .create_collection(name, parent.as_deref())
+                .map(|id| self.set_scope(Scope::Collection { id }, cx)),
+            Naming::Rename(Scope::Collection { id }) => self.engine.rename_collection(&id, name),
+            Naming::Rename(Scope::Tag { id }) => self.engine.rename_tag(&id, name),
+            Naming::Rename(_) => Ok(()),
+        };
+        if let Err(error) = result {
+            eprintln!("paper-app: cannot name {name}: {error}");
+        }
+    }
+
+    /// Asks, then deletes the collection and its subcollections, or takes
+    /// the tag off its papers. The papers stay in the library.
+    fn ask_delete_scope(&mut self, scope: &Scope, window: &mut Window, cx: &mut Context<Self>) {
+        let description: SharedString = match scope {
+            Scope::Collection { id }
+                if self
+                    .collections
+                    .iter()
+                    .any(|node| node.parent_id.as_deref() == Some(id)) =>
+            {
+                "Its subcollections are deleted too. The papers in them stay in your library."
+                    .into()
+            }
+            Scope::Collection { .. } => "The papers in it stay in your library.".into(),
+            Scope::Tag { id } => {
+                let count = self
+                    .tags
+                    .iter()
+                    .find(|tag| &tag.id == id)
+                    .map_or(0, |tag| tag.item_count);
+                match count {
+                    1 => "It is taken off 1 paper. The paper stays in your library.".into(),
+                    count => {
+                        format!("It is taken off {count} papers. The papers stay in your library.")
+                            .into()
+                    }
+                }
+            }
+            _ => return,
+        };
+        let (this, scope) = (cx.entity().downgrade(), scope.clone());
+        let name = self.scope_name(&scope);
+        crate::paper_dialogs::confirm_delete(&name, description, window, cx, move |_, cx| {
+            _ = this.update(cx, |this, cx| this.delete_scope(&scope, cx));
+        });
+    }
+
+    fn delete_scope(&mut self, scope: &Scope, cx: &mut Context<Self>) {
+        // A list that goes away leaves the library on All Papers.
+        let shown_goes = match (scope, &self.query.scope) {
+            (Scope::Collection { id }, Scope::Collection { id: shown }) => {
+                shown == id || is_inside(&self.collections, shown, id)
+            }
+            (deleted, shown) => deleted == shown,
+        };
+        let result = match scope {
+            Scope::Collection { id } => self.engine.delete_collection(id),
+            Scope::Tag { id } => self.engine.delete_tag(id),
+            _ => Ok(()),
+        };
+        match result {
+            Ok(()) if shown_goes => self.set_scope(Scope::All, cx),
+            Ok(()) => {}
+            Err(error) => eprintln!("paper-app: cannot delete: {error}"),
+        }
+    }
+
+    /// The papers right in the collection, which its list shows.
+    fn collection_papers(&self, id: &str) -> Vec<String> {
+        let query = ItemQuery {
+            scope: Scope::Collection { id: id.to_string() },
+            ..ItemQuery::default()
+        };
+        self.engine
+            .list_items(&query)
+            .map(|items| items.into_iter().map(|item| item.id).collect())
+            .unwrap_or_default()
+    }
+
+    fn add_to_collection(&mut self, id: &str, paper: &DraggedPaper) {
+        if let Err(error) = self
+            .engine
+            .add_to_collection(id, std::slice::from_ref(&paper.id))
+        {
+            eprintln!("paper-app: cannot add the paper to the collection: {error}");
+        }
+    }
+
+    /// Asks where to save, then writes the BibTeX of the collection's papers
+    /// to a `.bib` file named after it.
+    fn export_collection(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.scope_name(&Scope::Collection { id: id.to_string() });
+        let ids = self.collection_papers(id);
+        if ids.is_empty() {
+            window.push_notification(
+                Notification::warning(format!("\u{201c}{name}\u{201d} has no papers to export."))
+                    .title("Export BibTeX"),
+                cx,
+            );
+            return;
+        }
+        let directory = directories::UserDirs::new()
+            .and_then(|dirs| dirs.document_dir().map(PathBuf::from))
+            .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
+            .unwrap_or_default();
+        // A slash or colon would make the name a path.
+        let file_name = format!("{}.bib", name.replace(['/', ':'], "-"));
+        let chosen = cx.prompt_for_new_path(&directory, Some(&file_name));
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let file = path.display().to_string();
+            let written = cx
+                .background_executor()
+                .spawn(async move { engine.export_bib(&ids, &file).await })
+                .await;
+            let notification = match written {
+                Ok(count) => {
+                    let papers = if count == 1 {
+                        "1 paper".to_string()
+                    } else {
+                        format!("{count} papers")
+                    };
+                    let file = path
+                        .file_name()
+                        .map_or_else(String::new, |name| name.to_string_lossy().to_string());
+                    Notification::success(format!("Exported {papers} to {file}."))
+                        .on_click(move |_, _, cx| cx.reveal_path(&path))
+                }
+                Err(error) => {
+                    Notification::error(format!("Paper could not write the file: {error}"))
+                }
+            };
+            _ = cx.update(|window, cx| {
+                window.push_notification(notification.title("Export BibTeX"), cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Asks Jev which of the library's topics each paper is about, and tags
+    /// the papers with them. A notification tells what it added.
+    pub fn tag_with_topics(
+        &mut self,
+        ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        struct TopicsNotification;
+        if ids.is_empty() {
+            window.push_notification(
+                Notification::warning("This collection has no papers to tag.")
+                    .title("Tag with Topics")
+                    .id::<TopicsNotification>(),
+                cx,
+            );
+            return;
+        }
+        let asked = ids.len();
+        let choosing = if asked == 1 {
+            "Choosing topics\u{2026}".to_string()
+        } else {
+            format!("Choosing topics for {asked} papers\u{2026}")
+        };
+        window.push_notification(
+            Notification::info(choosing)
+                .title("Tag with Topics")
+                .autohide(false)
+                .id::<TopicsNotification>(),
+            cx,
+        );
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let tagged = cx
+                .background_executor()
+                .spawn(async move { engine.tag_with_topics(&ids).await })
+                .await;
+            let notification = match tagged {
+                Ok(tagged) => Notification::success(topics_message(&tagged, asked)),
+                // The missing key is a sentence of its own.
+                Err(paper_engine::PaperError::Settings { message }) => Notification::error(message),
+                Err(error) => Notification::error(error.to_string()),
+            };
+            _ = cx.update(|window, cx| {
+                window.push_notification(
+                    notification
+                        .title("Tag with Topics")
+                        .id::<TopicsNotification>(),
+                    cx,
+                )
+            });
+        })
+        .detach();
     }
 
     fn reader_sidebar(
@@ -1897,7 +2317,17 @@ impl Workspace {
 
     /// The name of the papers the library shows now, for the Library tab.
     fn scope_title(&self) -> String {
-        let name = match &self.query.scope {
+        let name = self.scope_name(&self.query.scope);
+        if self.query.text.trim().is_empty() {
+            name
+        } else {
+            format!("Search in {name}")
+        }
+    }
+
+    /// The name of a list of the sidebar.
+    fn scope_name(&self, scope: &Scope) -> String {
+        match scope {
             Scope::All => "All Papers".to_string(),
             Scope::Unread => "Unread".to_string(),
             Scope::RecentlyAdded => "Recently Added".to_string(),
@@ -1912,11 +2342,6 @@ impl Workspace {
                 .iter()
                 .find(|tag| &tag.id == id)
                 .map_or_else(|| "Tag".to_string(), |tag| tag.name.clone()),
-        };
-        if self.query.text.trim().is_empty() {
-            name
-        } else {
-            format!("Search in {name}")
         }
     }
 
@@ -2074,9 +2499,15 @@ impl Workspace {
     /// Asks, then deletes the paper.
     pub fn ask_delete(&mut self, item: &ItemRow, window: &mut Window, cx: &mut Context<Self>) {
         let (this, id) = (cx.entity().downgrade(), item.id.clone());
-        crate::paper_dialogs::confirm_delete(&item.title, window, cx, move |_, cx| {
-            _ = this.update(cx, |this, cx| this.delete(&id, cx));
-        });
+        crate::paper_dialogs::confirm_delete(
+            &item.title,
+            "Its highlights and note are deleted too. You can\u{2019}t undo this action.",
+            window,
+            cx,
+            move |_, cx| {
+                _ = this.update(cx, |this, cx| this.delete(&id, cx));
+            },
+        );
     }
 
     fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -2350,6 +2781,14 @@ impl Render for Workspace {
                     this.reveal_pdf(&item.id, cx)
                 })
             }))
+            .on_action(cx.listener(|this, _: &TagWithTopics, window, cx| {
+                this.with_target(window, cx, |this, item, window, cx| {
+                    this.tag_with_topics(vec![item.id], window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &NewCollection, window, cx| {
+                this.start_naming(Naming::NewCollection { parent: None }, window, cx)
+            }))
             // The reader's keys when the focus is outside the reader.
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.with_front_reader(cx, |reader, cx| reader.go_back(cx))
@@ -2473,6 +2912,100 @@ fn count_label(count: usize, color: Hsla) -> Div {
         .text_size(px(12.))
         .text_color(color)
         .child(count.to_string())
+}
+
+/// A name field in the place of a sidebar row: the row's icon, then the
+/// field, its text where the row's label is.
+fn name_field_row(
+    input: &Entity<InputState>,
+    icon: Lucide,
+    tint: Option<Hsla>,
+    depth: i64,
+    cx: &App,
+) -> Div {
+    let icon_color = tint.unwrap_or(cx.theme().muted_foreground);
+    div()
+        .h(metrics::SIDEBAR_ROW_HEIGHT)
+        .mx(px(8.))
+        .pl(px(8. + 16. * depth as f32))
+        .flex()
+        .items_center()
+        .child(
+            Icon::new(icon)
+                .size(metrics::ICON_SIZE)
+                .text_color(icon_color),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                // The row's gap less the field's own padding and border, so
+                // the text stays where the label was.
+                .ml(px(8.) - metrics::NAME_FIELD_INSET)
+                .child(
+                    Input::new(input)
+                        .small()
+                        .px(metrics::NAME_FIELD_INSET - px(1.))
+                        .text_size(px(13.)),
+                ),
+        )
+}
+
+/// Where the last collection in `parent` ends, as an index into the tree,
+/// and the depth of the collections in it.
+fn subtree_end(collections: &[CollectionNode], parent: &str) -> Option<(usize, i64)> {
+    let start = collections.iter().position(|node| node.id == parent)?;
+    let depth = collections[start].depth;
+    let end = collections[start + 1..]
+        .iter()
+        .position(|node| node.depth <= depth)
+        .map_or(collections.len(), |offset| start + 1 + offset);
+    Some((end, depth + 1))
+}
+
+/// Whether the collection `id` is inside `ancestor`, at any depth.
+fn is_inside(collections: &[CollectionNode], id: &str, ancestor: &str) -> bool {
+    let mut parent = collections
+        .iter()
+        .find(|node| node.id == id)
+        .and_then(|node| node.parent_id.as_deref());
+    while let Some(current) = parent {
+        if current == ancestor {
+            return true;
+        }
+        parent = collections
+            .iter()
+            .find(|node| node.id == current)
+            .and_then(|node| node.parent_id.as_deref());
+    }
+    false
+}
+
+/// What Tag with Topics did, as the Swift app said it: the tags one paper
+/// got, or how many tags how many papers got.
+fn topics_message(tagged: &[paper_engine::TopicTags], asked: usize) -> String {
+    if asked == 1 {
+        return match tagged.first() {
+            Some(paper) => format!("Tagged {}.", and_list(&paper.tags)),
+            None => "No new topics.".to_string(),
+        };
+    }
+    let tags: usize = tagged.iter().map(|paper| paper.tags.len()).sum();
+    match tags {
+        0 => format!("No new topics for {asked} papers."),
+        1 => format!("Added 1 tag to 1 of {asked} papers."),
+        tags => format!("Added {tags} tags to {} of {asked} papers.", tagged.len()),
+    }
+}
+
+/// "A", "A and B", or "A, B, and C".
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
 }
 
 /// What a sidebar panel says when it has nothing to list.
