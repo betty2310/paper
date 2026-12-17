@@ -72,7 +72,9 @@ pub fn register_pdf_handler() {
     }
 }
 
-#[cfg(test)]
+// The URLs are the ones macOS sends. On Windows a file URL needs a drive
+// letter to be a path.
+#[cfg(all(test, unix))]
 mod tests {
     use super::path_from_url;
     use std::path::PathBuf;
