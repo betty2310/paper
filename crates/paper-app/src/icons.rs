@@ -54,6 +54,13 @@ gpui_kit::assets::icon_assets!(
         // The menus of the sidebar's collections and tags.
         FileDown,
         Palette,
+        // Adding papers, and a paper's lookup and PDF.
+        Import,
+        FilePlus,
+        FileSearch,
+        Paperclip,
+        RotateCw,
+        ScanSearch,
     ]
 );
 

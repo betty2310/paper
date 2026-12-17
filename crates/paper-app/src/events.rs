@@ -4,11 +4,17 @@
 
 use paper_engine::{EngineObserver, LookupStatus, PdfStatus, PdfStep};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineEvent {
     Items,
     Collections,
     Tags,
+    /// A paper's metadata lookup started, finished, or failed.
+    Lookup(String, LookupStatus),
+    /// A paper's PDF search started, found a PDF, found none, or failed.
+    Pdf(String, PdfStatus),
+    /// A running PDF search asks another source, or more of the file came.
+    PdfStep(String, PdfStep),
 }
 
 pub struct ChannelObserver(pub async_channel::Sender<EngineEvent>);
@@ -30,8 +36,14 @@ impl EngineObserver for ChannelObserver {
     fn tags_changed(&self) {
         self.send(EngineEvent::Tags);
     }
-    fn lookup_progress(&self, _item_id: String, _status: LookupStatus) {}
-    fn pdf_progress(&self, _item_id: String, _status: PdfStatus) {}
-    fn pdf_step(&self, _item_id: String, _step: PdfStep) {}
+    fn lookup_progress(&self, item_id: String, status: LookupStatus) {
+        self.send(EngineEvent::Lookup(item_id, status));
+    }
+    fn pdf_progress(&self, item_id: String, status: PdfStatus) {
+        self.send(EngineEvent::Pdf(item_id, status));
+    }
+    fn pdf_step(&self, item_id: String, step: PdfStep) {
+        self.send(EngineEvent::PdfStep(item_id, step));
+    }
     fn topics_added(&self, _item_id: String, _tags: Vec<String>) {}
 }
