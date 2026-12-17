@@ -1,7 +1,7 @@
 //! The dialogs of the paper menu: the form that edits a paper's details or
-//! adds one typed in by hand, the DOI to look a paper up by, the question
-//! before a paper, a collection, or a tag is deleted, and the name of a new
-//! collection or tag.
+//! adds a manuscript, the DOI to look a paper up by, the question before a
+//! paper, a collection, or a tag is deleted, and the name of a paper, a new
+//! collection, or a new tag.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -15,8 +15,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
-    Creator, CreatorRole, Engine, Identifier, ItemDetail, ItemFields, LookupStatus, MetadataPatch,
-    PaperError,
+    Creator, CreatorRole, Engine, Identifier, ItemDetail, ItemFields, ItemKind, LookupStatus,
+    MetadataPatch, PaperError,
 };
 
 use crate::theme::metrics;
@@ -55,9 +55,10 @@ pub fn edit(
     );
 }
 
-/// Opens the form for a paper typed in by hand, such as the user's own
-/// manuscript, which has no DOI yet. Add Paper passes the new paper's id
-/// and the PDF the user picked, if any, to `on_added`.
+/// Opens the form for a manuscript: the user's own paper, which has no DOI
+/// yet, so Paper never looks it up. Picking its PDF names it after the
+/// PDF's title or file name. Add passes the new paper's id and the PDF, if
+/// any, to `on_added`.
 pub fn new_paper(
     engine: Arc<Engine>,
     window: &mut Window,
@@ -71,7 +72,7 @@ pub fn new_paper(
         }
     };
     let note = Some("Only the title is required.");
-    open_form(editor, "New Paper", "Add Paper", note, saved, window, cx);
+    open_form(editor, "New Manuscript", "Add", note, saved, window, cx);
 }
 
 /// The editor in a dialog. Save, or Return in a field, saves and closes it;
@@ -297,7 +298,85 @@ pub fn ask_name(
     cx: &mut App,
     on_name: impl Fn(String, &mut Window, &mut App) + 'static,
 ) {
-    let name = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+    let field = TextDialog {
+        title,
+        placeholder,
+        value: String::new(),
+        ok: "Add",
+        width: metrics::NAME_DIALOG_WIDTH,
+    };
+    ask_text(field, window, cx, on_name);
+}
+
+/// Asks for the paper's new title, such as a better one for a manuscript
+/// named after its file. Rename, or Return, writes it.
+pub fn rename(engine: Arc<Engine>, id: String, window: &mut Window, cx: &mut App) {
+    let Ok(detail) = engine.item_detail(&id) else {
+        return;
+    };
+    let title = if detail.fields.kind == Some(ItemKind::Manuscript) {
+        "Rename Manuscript"
+    } else {
+        "Rename Paper"
+    };
+    let current = detail.fields.title;
+    let field = TextDialog {
+        title,
+        placeholder: "Title",
+        value: current.clone(),
+        ok: "Rename",
+        // As wide as the paper form, so a paper's title fits.
+        width: metrics::EDIT_PAPER_WIDTH,
+    };
+    ask_text(field, window, cx, move |name, window, cx| {
+        if name == current {
+            return;
+        }
+        let patch = MetadataPatch {
+            title: Some(name),
+            ..MetadataPatch::default()
+        };
+        if let Err(error) = engine.update_metadata(&id, &patch) {
+            window.push_notification(
+                gpui_kit::component::notification::Notification::error(message(&error))
+                    .title("Cannot rename the paper"),
+                cx,
+            );
+        }
+    });
+}
+
+/// A dialog with one text field.
+struct TextDialog {
+    title: &'static str,
+    placeholder: &'static str,
+    /// The text the field starts with.
+    value: String,
+    /// The label of the button that passes the text on.
+    ok: &'static str,
+    width: Pixels,
+}
+
+/// Shows the dialog. Its button, or Return, passes the trimmed text on;
+/// empty text keeps the dialog open.
+fn ask_text(
+    field: TextDialog,
+    window: &mut Window,
+    cx: &mut App,
+    on_name: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
+    let TextDialog {
+        title,
+        placeholder,
+        value,
+        ok,
+        width,
+    } = field;
+    let name = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .default_value(value)
+    });
     let on_name = std::rc::Rc::new(on_name);
     let first_frame = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -318,11 +397,11 @@ pub fn ask_name(
         let add = submit.clone();
         dialog
             .title(title)
-            .w(metrics::NAME_DIALOG_WIDTH)
+            .w(width)
             .child(Input::new(&name))
             .on_ok(move |_, window, cx| submit(window, cx))
             .footer(footer(
-                "Add",
+                ok,
                 ButtonVariant::Primary,
                 None,
                 cx,
@@ -374,8 +453,8 @@ pub struct PaperEditor {
     /// The paper it edits, or `None` for a new paper.
     id: Option<String>,
     creators: Vec<Creator>,
-    /// Whether Paper could not identify the paper, so a DOI the user gives
-    /// it is worth a lookup.
+    /// Whether Paper could not identify the paper, or it is a manuscript,
+    /// so a DOI the user gives it is worth a lookup.
     unidentified: bool,
     before: Values,
     title: Entity<InputState>,
@@ -385,13 +464,16 @@ pub struct PaperEditor {
     doi: Entity<InputState>,
     /// The PDF picked for a new paper.
     pdf: Option<PathBuf>,
+    /// The title that PDF gave the form, so a later PDF may replace it but
+    /// not one the user typed.
+    pdf_title: Option<String>,
     error: Option<SharedString>,
 }
 
 /// What Save did.
 pub enum Saved {
     Edited {
-        /// A paper Paper could not identify got a DOI.
+        /// A manuscript, or a paper Paper could not identify, got a DOI.
         doi_added: bool,
     },
     Created {
@@ -456,9 +538,10 @@ impl PaperEditor {
         });
         Self {
             engine,
-            unidentified: detail
-                .as_ref()
-                .is_some_and(|detail| detail.lookup_status == LookupStatus::Failed),
+            unidentified: detail.as_ref().is_some_and(|detail| {
+                detail.lookup_status == LookupStatus::Failed
+                    || detail.fields.kind == Some(ItemKind::Manuscript)
+            }),
             id: detail.as_ref().map(|detail| detail.id.clone()),
             creators: detail
                 .map(|detail| detail.fields.creators)
@@ -470,6 +553,7 @@ impl PaperEditor {
             venue,
             doi,
             pdf: None,
+            pdf_title: None,
             error: None,
         }
     }
@@ -534,11 +618,32 @@ impl PaperEditor {
             if let Ok(Ok(Some(paths))) = chosen.await
                 && let Some(path) = paths.into_iter().next()
             {
-                _ = this.update(cx, |this, cx| {
-                    this.pdf = Some(path);
-                    cx.notify();
-                });
+                _ = this.update_in(cx, |this, window, cx| this.use_pdf(path, window, cx));
             }
+        })
+        .detach();
+    }
+
+    /// Takes the PDF for the new manuscript. An empty title, or one the
+    /// last PDF gave, becomes this PDF's title or file name.
+    fn use_pdf(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.title.read(cx).value().trim().to_string();
+        let named_by_pdf = typed.is_empty() || Some(&typed) == self.pdf_title.as_ref();
+        self.pdf = Some(path.clone());
+        cx.notify();
+        if !named_by_pdf {
+            return;
+        }
+        let read = cx
+            .background_executor()
+            .spawn(async move { paper_engine::pdf_title(&path) });
+        cx.spawn_in(window, async move |this, cx| {
+            let name = read.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.title
+                    .update(cx, |title, cx| title.set_value(name.clone(), window, cx));
+                this.pdf_title = Some(name);
+            });
         })
         .detach();
     }
@@ -566,13 +671,13 @@ impl PaperEditor {
             .gap(metrics::GAP)
             .rounded(px(6.))
             .drag_over::<ExternalPaths>(move |row, _, _, _| row.bg(drop))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(path) = paths.paths().iter().find(|path| {
-                    path.extension()
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-                }) {
-                    this.pdf = Some(path.clone());
-                    cx.notify();
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                if let Some(path) = paths
+                    .paths()
+                    .iter()
+                    .find(|path| crate::open_files::is_pdf(path))
+                {
+                    this.use_pdf(path.clone(), window, cx);
                 }
             }))
             .child(
@@ -618,7 +723,7 @@ impl PaperEditor {
     }
 }
 
-/// A new paper's fields, or what is wrong with one of them.
+/// A new manuscript's fields, or what is wrong with one of them.
 fn fields(values: &Values) -> Result<ItemFields, String> {
     if values.title.is_empty() {
         return Err("A paper needs a title.".into());
@@ -632,6 +737,7 @@ fn fields(values: &Values) -> Result<ItemFields, String> {
     };
     let optional = |text: &str| (!text.is_empty()).then(|| text.to_string());
     Ok(ItemFields {
+        kind: Some(ItemKind::Manuscript),
         title: values.title.clone(),
         creators: parse_authors(&values.authors, &[]),
         year,
@@ -753,6 +859,10 @@ impl Render for PaperEditor {
             .flex()
             .flex_col()
             .gap(px(10.))
+            // A manuscript starts from its PDF, which names it.
+            .when(self.id.is_none(), |form| {
+                form.child(row("PDF", px(0.), pdf_row))
+            })
             .child(row(
                 "Title",
                 px(0.),
@@ -779,9 +889,6 @@ impl Render for PaperEditor {
             // A paper with a DOI is added by it, which looks it up.
             .when(self.id.is_some(), |form| {
                 form.child(row("DOI", px(0.), Input::new(&self.doi).into_any_element()))
-            })
-            .when(self.id.is_none(), |form| {
-                form.child(row("PDF", px(0.), pdf_row))
             })
             .when_some(self.error.clone(), |form, error| {
                 form.child(

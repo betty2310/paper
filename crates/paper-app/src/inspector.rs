@@ -163,7 +163,8 @@ pub fn inspector(
                     )
                 } else {
                     (
-                        "Paper could not identify this PDF. Add its DOI to look it up.",
+                        "Paper could not identify this PDF. Add its DOI to look it up, \
+                         or keep it as a manuscript if it is not published.",
                         "Add DOI\u{2026}",
                     )
                 };
@@ -202,21 +203,38 @@ pub fn inspector(
                                 ),
                         )
                         .child(
-                            Button::new("lookup-action")
-                                .label(button)
-                                .icon(if has_identifier {
-                                    Lucide::RotateCw
-                                } else {
-                                    Lucide::ScanSearch
+                            div()
+                                .flex()
+                                .gap(metrics::GAP)
+                                .child({
+                                    let id = id.clone();
+                                    Button::new("lookup-action")
+                                        .label(button)
+                                        .icon(if has_identifier {
+                                            Lucide::RotateCw
+                                        } else {
+                                            Lucide::ScanSearch
+                                        })
+                                        .small()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if has_identifier {
+                                                this.retry_lookup(&id, cx)
+                                            } else {
+                                                this.ask_doi(&id, window, cx)
+                                            }
+                                        }))
                                 })
-                                .small()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if has_identifier {
-                                        this.retry_lookup(&id, cx)
-                                    } else {
-                                        this.ask_doi(&id, window, cx)
-                                    }
-                                })),
+                                .when(!has_identifier, |row| {
+                                    row.child(
+                                        Button::new("mark-as-manuscript")
+                                            .label("Keep as Manuscript")
+                                            .icon(Lucide::FilePen)
+                                            .small()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.mark_as_manuscript(&id, window, cx)
+                                            })),
+                                    )
+                                }),
                         ),
                 )
             })
@@ -501,6 +519,7 @@ fn kind_label(kind: Option<ItemKind>) -> &'static str {
         ItemKind::JournalArticle => "Journal Article",
         ItemKind::ConferencePaper => "Conference Paper",
         ItemKind::Preprint => "Preprint",
+        ItemKind::Manuscript => "Manuscript",
         ItemKind::Other => "Paper",
     }
 }

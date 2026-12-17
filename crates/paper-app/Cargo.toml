@@ -18,6 +18,9 @@ directories.workspace = true
 # GPUI's own image crate: page bitmaps reach it as `image::Frame`s, and
 # `--capture` saves PNGs with it.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Turns the file URLs macOS opens the app with into paths. GPUI already
+# uses it.
+url = "2"
 # Reads the color themes in `src/themes.json`.
 serde_json.workspace = true
 # The update check and install (`src/update.rs`).

@@ -10,6 +10,24 @@
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>Paper</string>
+	<!-- Paper views PDFs, so Finder lists it under Open With and the user
+	     can make it the default in Get Info. Alternate leaves Preview the
+	     default until then. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PDF Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>Paper</string>
 	<key>CFBundleIconFile</key>

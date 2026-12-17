@@ -444,6 +444,21 @@ impl Library {
             .optional()?)
     }
 
+    /// The live item that has a PDF with exactly these bytes, found by the
+    /// file's SHA-256, so a file opened twice opens one paper.
+    pub fn find_item_by_pdf(&self, bytes: &[u8]) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT a.item_id FROM attachments a JOIN items i ON i.id = a.item_id
+                 WHERE a.sha256 = ?1 AND a.deleted_at IS NULL AND i.deleted_at IS NULL
+                 ORDER BY a.created_at LIMIT 1",
+                params![sha256_hex(bytes)],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn item(&self, id: &str) -> Result<ItemDetail> {
         let conn = self.conn.lock().unwrap();
         let fields = conn

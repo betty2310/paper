@@ -99,6 +99,7 @@ pub enum ToastAction {
     FindPdf,
     RetryLookup,
     AddDoi,
+    Rename,
 }
 
 #[derive(Clone, PartialEq)]

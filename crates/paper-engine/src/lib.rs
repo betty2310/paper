@@ -27,9 +27,10 @@ pub use paper_core::{
     Annotation, AnnotationKind, AnnotationPatch, AttachmentFile, AttachmentRow, CitationLink,
     CollectionNode, Creator, CreatorRole, Figure, FigureSource, Identification, ImportedPdf,
     ItemDetail, ItemFields, ItemKind, ItemQuery, ItemRow, LookupStatus, MAX_RECENT_LIBRARIES,
-    MetadataPatch, NewAnnotation, PagePoint, PageRect, PaperError, PdfPageText, PdfStatus, PdfStep,
-    PdfText, Quad, RECENTLY_ADDED_DAYS, Reference, ReferencePart, ReferenceSource, References,
-    Scope, Settings, SortColumn, SourceRecord, Tag, Topic, WindowState, WorkPreview,
+    MetadataPatch, NewAnnotation, OpenedPdf, PagePoint, PageRect, PaperError, PdfPageText,
+    PdfStatus, PdfStep, PdfText, Quad, RECENTLY_ADDED_DAYS, Reference, ReferencePart,
+    ReferenceSource, References, Scope, Settings, SortColumn, SourceRecord, Tag, Topic,
+    WindowState, WorkPreview,
 };
 use paper_core::{Library, SettingsStore};
 pub use paper_fetch::HttpClient;
@@ -408,6 +409,60 @@ impl Engine {
         outcome
     }
 
+    /// Opens a PDF from outside the library, such as one double-clicked in
+    /// Finder. A file the library has already, byte for byte, opens that
+    /// paper. Any other file becomes a manuscript: an item named after the
+    /// PDF's title metadata or else the file name, with a copy of the file.
+    /// Nothing is looked up, because an unpublished PDF has no DOI to find,
+    /// and the original file is left where it was.
+    ///
+    /// Fails with `NotPdf` for anything but a PDF.
+    pub async fn open_pdf(&self, path: &str) -> Result<OpenedPdf> {
+        self.ensure_open()?;
+        let library = Arc::clone(&self.library);
+        let observer = Arc::clone(&self.observer);
+        let path = PathBuf::from(path);
+        let outcome = self
+            .run(move || {
+                let bytes = std::fs::read(&path)?;
+                if !paper_fetch::is_pdf(&bytes) {
+                    return Err(PaperError::NotPdf {
+                        path: path.display().to_string(),
+                    });
+                }
+                if let Some(id) = library.find_item_by_pdf(&bytes)? {
+                    return Ok(OpenedPdf {
+                        item: library.item_row(&id)?,
+                        added: false,
+                    });
+                }
+                let fields = ItemFields {
+                    kind: Some(ItemKind::Manuscript),
+                    title: manuscript_title(&bytes, &path),
+                    ..ItemFields::default()
+                };
+                let id = library.insert_item(&fields, LookupStatus::Done)?;
+                if let Err(error) = library.add_pdf(&id, &bytes, None) {
+                    library.purge_item(&id)?;
+                    return Err(error);
+                }
+                give_citation_keys(&library, std::slice::from_ref(&id));
+                notify(&observer, |observer| {
+                    observer.items_changed(vec![id.clone()])
+                });
+                Ok(OpenedPdf {
+                    item: library.item_row(&id)?,
+                    added: true,
+                })
+            })
+            .await;
+        match outcome {
+            Ok(outcome) => outcome,
+            Err(PoolError::Closed) => Err(PaperError::Closed),
+            Err(PoolError::Panicked(message)) => Err(PaperError::Io { message }),
+        }
+    }
+
     /// Adds a paper the user typed in, such as a manuscript that has no DOI
     /// yet. Only the title is required. Nothing is looked up: the item keeps
     /// exactly these fields, and `attach_file` gives it a PDF.
@@ -451,6 +506,11 @@ impl Engine {
             }
         }
         self.library.update_metadata(id, &patch)?;
+        // A paper Paper could not identify that the user calls a manuscript
+        // has nothing left to look up.
+        if patch.kind == Some(ItemKind::Manuscript) {
+            self.library.set_lookup_status(id, LookupStatus::Done)?;
+        }
         // An emptied key is made again from the metadata as it is now.
         if patch.citation_key.as_deref() == Some("") {
             give_citation_keys(&self.library, &[id.to_string()]);
@@ -1518,6 +1578,25 @@ impl PdfJob {
     fn finish(&self) {
         self.searches.lock().unwrap().remove(&self.item_id);
     }
+}
+
+/// The name a PDF gets as a manuscript: the title in its metadata, or else
+/// its file name without the extension. Reads only the file's metadata.
+pub fn pdf_title(path: impl AsRef<Path>) -> String {
+    let path = path.as_ref();
+    manuscript_title(&std::fs::read(path).unwrap_or_default(), path)
+}
+
+fn manuscript_title(bytes: &[u8], path: &Path) -> String {
+    paper_identify::PdfFile::open(bytes.to_vec())
+        .ok()
+        .and_then(|file| file.head(0).metadata_title())
+        .or_else(|| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().trim().to_string())
+                .filter(|stem| !stem.is_empty())
+        })
+        .unwrap_or_else(|| "Untitled".to_string())
 }
 
 /// The canonical form of user input that `add_by_identifier` accepts

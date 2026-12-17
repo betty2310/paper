@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{ItemRow, LookupStatus};
+use paper_engine::{ItemKind, ItemRow, LookupStatus};
 
 use crate::previews::{Previews, UNKNOWN_SHAPE};
 use crate::theme::metrics;
@@ -101,7 +101,7 @@ pub fn card(
     let meta = if identified {
         [
             Some(item.authors.clone()),
-            item.journal.clone(),
+            venue(item),
             item.year.map(|year| year.to_string()),
         ]
         .into_iter()
@@ -180,6 +180,13 @@ pub fn card(
                     .line_height(px(15.)),
             )
         })
+}
+
+/// The journal, or "Manuscript" for the user's own work that has none yet.
+fn venue(item: &ItemRow) -> Option<String> {
+    item.journal
+        .clone()
+        .or_else(|| (item.kind == ItemKind::Manuscript).then(|| "Manuscript".to_string()))
 }
 
 /// What a paper that has no details yet says in place of its authors, in
@@ -290,7 +297,7 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
             .child(text.unwrap_or_default())
     };
     let (authors, journal) = if identified {
-        (Some(item.authors.clone()), item.journal.clone())
+        (Some(item.authors.clone()), venue(item))
     } else {
         (Some(status_line(item, true).to_string()), None)
     };
