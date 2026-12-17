@@ -24,9 +24,9 @@ use crate::sidebar_menu::SidebarCommand;
 use crate::theme::metrics;
 use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, CheckForUpdates, CloseTab, CopyBibtex, CopyDoi,
-    DeletePaper, EditPaper, FindPdf, FitWidth, ImportPdfs, KeepAsManuscript, NewCollection,
-    NewPaper, NextTab, OpenPdf, OpenSelected, OpenSettings, PreviousTab, Quit, RenamePaper,
-    RetryLookup, RevealPdf, TagWithTopics, ToggleFavorite, ToggleRead, ZoomIn, ZoomOut,
+    DeletePaper, EditPaper, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, NewCollection, NewPaper,
+    NextTab, OpenPdf, OpenSelected, OpenSettings, PreviousTab, Quit, RenamePaper, RetryLookup,
+    RevealPdf, TagWithTopics, ToggleFavorite, ToggleRead, ZoomIn, ZoomOut,
 };
 
 /// A query that starts with this lists only commands.
@@ -517,7 +517,7 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
         action("Add Paper by DOI…", IconName::Plus, AddByDoi),
         action("Open PDF…", Lucide::FolderOpen, OpenPdf),
         action("Import PDFs…", Lucide::Import, ImportPdfs),
-        action("New Manuscript…", Lucide::FilePlus, NewPaper),
+        action("New Document…", Lucide::FilePlus, NewPaper),
     ]);
     commands.push(action("New Collection", Lucide::FolderPlus, NewCollection));
     let fixed = [
@@ -581,7 +581,7 @@ fn paper_commands(
         Lucide::PencilLine,
         EditPaper,
     )];
-    if paper.kind == ItemKind::Manuscript {
+    if paper.kind == ItemKind::Document {
         commands.push(action(
             "Rename\u{2026}",
             Lucide::TextCursorInput,
@@ -591,11 +591,7 @@ fn paper_commands(
     if paper.doi.is_none() {
         commands.push(action("Add DOI\u{2026}", Lucide::ScanSearch, AddDoiToPaper));
         if paper.lookup_status == LookupStatus::Failed {
-            commands.push(action(
-                "Keep as Manuscript",
-                Lucide::FilePen,
-                KeepAsManuscript,
-            ));
+            commands.push(action("Keep as Document", Lucide::FilePen, KeepAsDocument));
         }
     } else if paper.lookup_status == LookupStatus::Failed {
         commands.push(action("Retry Lookup", Lucide::RotateCw, RetryLookup));

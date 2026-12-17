@@ -44,9 +44,9 @@ On first launch the app asks the user to create a new library folder or open an 
 
 The user drags a PDF into the window or uses File > Import. The app extracts the text of the first pages, looks for a DOI, and runs the DOI flow above. If no DOI is found, it searches Crossref by the title from the PDF metadata and asks the user to confirm the match. If nothing matches, it creates an item with the PDF title and lets the user fill in a DOI later.
 
-### Add a paper without a DOI
+### Add a PDF without a DOI
 
-A manuscript the user is writing has no DOI yet. File > New Manuscript (⌥⌘N) opens a sheet where only the title is required; authors, year, and venue may stay blank, and a PDF can be picked or dropped on the sheet, which names the manuscript after the PDF. File > Open (⌘O), Finder's Open With, and the Dock icon open any PDF in a tab, and a PDF the library does not have becomes a manuscript. A manuscript is never looked up and no PDF is searched for it. It can be renamed, and once it is published, its DOI turns it into an ordinary paper with the registered details.
+Not every PDF is a published paper: a draft, a report, a manual, or a book chapter has no DOI. Paper keeps such a PDF as a document. File > New Document (⌥⌘N) opens a sheet where only the title is required; authors and year may stay blank, and a PDF can be picked or dropped on the sheet, which names the document after the PDF. File > Open (⌘O), Finder's Open With, and the Dock icon open any PDF in a tab, and a PDF the library does not have becomes a document. A document is never looked up and no PDF is searched for it. It is organized, tagged, and read like any paper, it can be renamed, and if it is published later, its DOI turns it into a paper with the registered details.
 
 ### Organize
 

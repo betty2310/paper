@@ -164,7 +164,7 @@ pub fn inspector(
                 } else {
                     (
                         "Paper could not identify this PDF. Add its DOI to look it up, \
-                         or keep it as a manuscript if it is not published.",
+                         or keep it as a document.",
                         "Add DOI\u{2026}",
                     )
                 };
@@ -226,12 +226,12 @@ pub fn inspector(
                                 })
                                 .when(!has_identifier, |row| {
                                     row.child(
-                                        Button::new("mark-as-manuscript")
-                                            .label("Keep as Manuscript")
+                                        Button::new("keep-as-document")
+                                            .label("Keep as Document")
                                             .icon(Lucide::FilePen)
                                             .small()
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.mark_as_manuscript(&id, window, cx)
+                                                this.keep_as_document(&id, window, cx)
                                             })),
                                     )
                                 }),
@@ -519,7 +519,7 @@ fn kind_label(kind: Option<ItemKind>) -> &'static str {
         ItemKind::JournalArticle => "Journal Article",
         ItemKind::ConferencePaper => "Conference Paper",
         ItemKind::Preprint => "Preprint",
-        ItemKind::Manuscript => "Manuscript",
+        ItemKind::Document => "Document",
         ItemKind::Other => "Paper",
     }
 }

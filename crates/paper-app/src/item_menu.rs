@@ -13,7 +13,7 @@ use paper_engine::{CollectionNode, ItemKind, ItemRow, LookupStatus, Tag};
 use crate::palette::Membership;
 use crate::workspace::Workspace;
 use crate::{
-    AddDoiToPaper, AttachPdf, DeletePaper, EditPaper, FindPdf, KeepAsManuscript, OpenSelected,
+    AddDoiToPaper, AttachPdf, DeletePaper, EditPaper, FindPdf, KeepAsDocument, OpenSelected,
     RenamePaper, RetryLookup,
 };
 
@@ -126,8 +126,8 @@ pub fn build(
                 move |this, window, cx| this.edit_paper(&id, window, cx)
             })),
     );
-    // A manuscript is often named after its file at first.
-    if item.kind == ItemKind::Manuscript {
+    // A document is often named after its file at first.
+    if item.kind == ItemKind::Document {
         menu = menu.item(
             PopupMenuItem::new("Rename\u{2026}")
                 .icon(Lucide::TextCursorInput)
@@ -138,9 +138,9 @@ pub fn build(
                 })),
         );
     }
-    // A paper Paper could not identify needs its DOI, unless it is the
-    // user's own manuscript; one whose lookup failed can try again. A
-    // manuscript gets its DOI once it is published.
+    // A PDF Paper could not identify needs its DOI, or can be kept as a
+    // document; one whose lookup failed can try again. A document gets a
+    // DOI if it is published later.
     if item.doi.is_none() {
         menu = menu.item(
             PopupMenuItem::new("Add DOI\u{2026}")
@@ -154,12 +154,12 @@ pub fn build(
         );
         if item.lookup_status == LookupStatus::Failed {
             menu = menu.item(
-                PopupMenuItem::new("Keep as Manuscript")
+                PopupMenuItem::new("Keep as Document")
                     .icon(Lucide::FilePen)
-                    .action(Box::new(KeepAsManuscript))
+                    .action(Box::new(KeepAsDocument))
                     .on_click(run(workspace, {
                         let id = id.clone();
-                        move |this, window, cx| this.mark_as_manuscript(&id, window, cx)
+                        move |this, window, cx| this.keep_as_document(&id, window, cx)
                     })),
             );
         }

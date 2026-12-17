@@ -12,10 +12,11 @@ pub enum ItemKind {
     JournalArticle,
     ConferencePaper,
     Preprint,
-    /// The user's own unpublished work: a PDF with no DOI. Paper never looks
-    /// it up or searches for its PDF; adding a DOI makes it a paper again.
-    /// Older builds read the stored text as `Other`.
-    Manuscript,
+    /// Any PDF the user keeps, such as a draft, a report, a manual, or a
+    /// book chapter, with no DOI. Paper never looks it up or searches for
+    /// its PDF; adding a DOI makes it a paper. Older builds read the stored
+    /// text as `Other`.
+    Document,
     Other,
 }
 
@@ -25,7 +26,7 @@ impl ItemKind {
             ItemKind::JournalArticle => "journal_article",
             ItemKind::ConferencePaper => "conference_paper",
             ItemKind::Preprint => "preprint",
-            ItemKind::Manuscript => "manuscript",
+            ItemKind::Document => "document",
             ItemKind::Other => "other",
         }
     }
@@ -35,7 +36,7 @@ impl ItemKind {
             "journal_article" => ItemKind::JournalArticle,
             "conference_paper" => ItemKind::ConferencePaper,
             "preprint" => ItemKind::Preprint,
-            "manuscript" => ItemKind::Manuscript,
+            "document" => ItemKind::Document,
             _ => ItemKind::Other,
         }
     }
@@ -283,7 +284,7 @@ pub struct ImportedPdf {
 }
 
 /// What `open_pdf` found or made: the item that holds the file, and whether
-/// it is a new manuscript or a paper the library had already.
+/// it is a new document or an item the library had already.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenedPdf {
     pub item: ItemRow,

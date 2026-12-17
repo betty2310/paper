@@ -61,7 +61,7 @@ gpui_kit::assets::icon_assets!(
         Paperclip,
         RotateCw,
         ScanSearch,
-        // Manuscripts.
+        // Documents.
         FilePen,
         TextCursorInput,
     ]
