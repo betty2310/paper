@@ -1,6 +1,6 @@
 //! The dialogs of the paper menu: the form that edits a paper's details,
-//! the question before a paper is deleted, and the name of a new collection
-//! or tag.
+//! the question before a paper, a collection, or a tag is deleted, and the
+//! name of a new collection or tag.
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -47,15 +47,18 @@ pub fn edit(engine: Arc<Engine>, id: &str, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// Asks before the paper leaves the library. The app has no way to bring
-/// it back, so Delete is the red button and Cancel is one Escape away.
+/// Asks before a paper, a collection, or a tag named `name` goes away. The
+/// app has no way to bring it back, so Delete is the red button and Cancel
+/// is one Escape away. `description` says what else goes and what stays.
 pub fn confirm_delete(
-    title: &str,
+    name: &str,
+    description: impl Into<SharedString>,
     window: &mut Window,
     cx: &mut App,
     on_delete: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    let title = SharedString::from(format!("Delete \u{201c}{title}\u{201d}?"));
+    let title = SharedString::from(format!("Delete \u{201c}{name}\u{201d}?"));
+    let description = description.into();
     let on_delete = std::rc::Rc::new(on_delete);
     window.open_alert_dialog(cx, move |alert, _, _| {
         let on_delete = on_delete.clone();
@@ -63,9 +66,7 @@ pub fn confirm_delete(
             .confirm()
             .width(metrics::CONFIRM_WIDTH)
             .title(title.clone())
-            .description(
-                "Its highlights and note are deleted too. You can\u{2019}t undo this action.",
-            )
+            .description(description.clone())
             .ok_text("Delete")
             .ok_variant(ButtonVariant::Danger)
             .on_ok(move |_, window, cx| {

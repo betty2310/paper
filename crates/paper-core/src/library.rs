@@ -1010,6 +1010,59 @@ impl Library {
         not_found_if_zero(changed, tag_id)
     }
 
+    /// Renames a tag. A name another tag already has, ignoring case, merges
+    /// this tag into that one, which keeps its id and color. Returns the
+    /// items whose tags changed.
+    pub fn rename_tag(&self, tag_id: &str, name: &str) -> Result<Vec<String>> {
+        let name = non_empty_name(name)?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let other: Option<String> = tx
+            .query_row(
+                "SELECT id FROM tags WHERE name = ?1 AND id != ?2",
+                params![name, tag_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let items = tag_items(&tx, tag_id)?;
+        match other {
+            Some(other) => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO item_tags (item_id, tag_id)
+                     SELECT item_id, ?2 FROM item_tags WHERE tag_id = ?1",
+                    params![tag_id, other],
+                )?;
+                tx.execute("DELETE FROM item_tags WHERE tag_id = ?1", params![tag_id])?;
+                let changed = tx.execute("DELETE FROM tags WHERE id = ?1", params![tag_id])?;
+                not_found_if_zero(changed, tag_id)?;
+            }
+            None => {
+                let changed = tx.execute(
+                    "UPDATE tags SET name = ?2 WHERE id = ?1",
+                    params![tag_id, name],
+                )?;
+                not_found_if_zero(changed, tag_id)?;
+            }
+        }
+        touch_and_reindex(&tx, &items)?;
+        tx.commit()?;
+        Ok(items)
+    }
+
+    /// Takes a tag off every item and removes it. The items stay. Returns
+    /// the items that had it.
+    pub fn delete_tag(&self, tag_id: &str) -> Result<Vec<String>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let items = tag_items(&tx, tag_id)?;
+        tx.execute("DELETE FROM item_tags WHERE tag_id = ?1", params![tag_id])?;
+        let changed = tx.execute("DELETE FROM tags WHERE id = ?1", params![tag_id])?;
+        not_found_if_zero(changed, tag_id)?;
+        touch_and_reindex(&tx, &items)?;
+        tx.commit()?;
+        Ok(items)
+    }
+
     /// Adds tags to an item and keeps the ones it has, creating tags that do
     /// not exist yet. Names are matched ignoring case. Returns the names of
     /// the tags the item did not have before, as the tags spell them.
@@ -1863,6 +1916,29 @@ fn write_creators(tx: &Transaction<'_>, item_id: &str, creators: &[Creator]) -> 
     Ok(())
 }
 
+/// The items, also those in the trash, that have the tag.
+fn tag_items(tx: &Transaction<'_>, tag_id: &str) -> Result<Vec<String>> {
+    let items = tx
+        .prepare("SELECT item_id FROM item_tags WHERE tag_id = ?1")?
+        .query_map(params![tag_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(items)
+}
+
+/// Marks the items as changed now and searches their tags again, after a
+/// change to a tag they have.
+fn touch_and_reindex(tx: &Transaction<'_>, item_ids: &[String]) -> Result<()> {
+    let now = time::now();
+    for item_id in item_ids {
+        tx.execute(
+            "UPDATE items SET modified_at = ?2 WHERE id = ?1",
+            params![item_id, now],
+        )?;
+        reindex(tx, item_id)?;
+    }
+    Ok(())
+}
+
 /// Rebuilds the search index row of one item from the current tables. Deleted
 /// items get no row.
 fn reindex(tx: &Transaction<'_>, item_id: &str) -> Result<()> {
@@ -2653,6 +2729,57 @@ mod tests {
             ml,
             "a kept tag keeps its id"
         );
+    }
+
+    #[test]
+    fn tags_are_renamed_merged_and_deleted() {
+        let (library, deep, attention, _) = seeded();
+        library
+            .set_tags(&deep, &["ml".into(), "Wombat".into()])
+            .unwrap();
+        library
+            .set_tags(&attention, &["ML".into(), "nlp".into()])
+            .unwrap();
+        let id = |name: &str| {
+            let tags = library.tags().unwrap();
+            tags.into_iter().find(|tag| tag.name == name).unwrap().id
+        };
+        let (ml, wombat, nlp) = (id("ml"), id("Wombat"), id("nlp"));
+        library.set_tag_color(&wombat, Some("#67A55A")).unwrap();
+
+        // A new name: the tag keeps its id, and search finds the new name.
+        library.rename_tag(&ml, " Marsupial ").unwrap();
+        assert_eq!(id("Marsupial"), ml);
+        assert_eq!(titles(&library, &search("marsupial")).len(), 2);
+
+        // A name of another tag merges into that tag, which keeps its id and
+        // color; the paper that had both has it once.
+        let changed = library.rename_tag(&ml, "wombat").unwrap();
+        assert_eq!(changed.len(), 2);
+        let tags = library.tags().unwrap();
+        let summary: Vec<(&str, i64, Option<&str>)> = tags
+            .iter()
+            .map(|tag| (tag.name.as_str(), tag.item_count, tag.color.as_deref()))
+            .collect();
+        assert_eq!(summary, [("nlp", 1, None), ("Wombat", 2, Some("#67A55A"))]);
+        assert_eq!(tags[1].id, wombat);
+        assert!(titles(&library, &search("marsupial")).is_empty());
+
+        let changed = library.delete_tag(&wombat).unwrap();
+        assert_eq!(changed.len(), 2);
+        assert_eq!(library.tags().unwrap()[0].id, nlp);
+        assert!(library.item(&deep).unwrap().tags.is_empty());
+        assert!(titles(&library, &search("wombat")).is_empty());
+        assert_eq!(titles(&library, &search("")).len(), 3, "papers stay");
+
+        assert!(matches!(
+            library.delete_tag(&wombat),
+            Err(PaperError::NotFound { .. })
+        ));
+        // A change of case only is a rename, not a merge into itself.
+        library.rename_tag(&nlp, "NLP").unwrap();
+        assert_eq!(id("NLP"), nlp);
+        assert!(library.rename_tag(&nlp, "  ").is_err());
     }
 
     #[test]
