@@ -975,6 +975,24 @@ impl Engine {
         Ok(())
     }
 
+    /// Renames a tag. A name another tag has merges the two into that tag.
+    pub fn rename_tag(&self, tag_id: &str, name: &str) -> Result<()> {
+        self.ensure_open()?;
+        let items = self.library.rename_tag(tag_id, name)?;
+        self.notify(|observer| observer.tags_changed());
+        self.notify(|observer| observer.items_changed(items));
+        Ok(())
+    }
+
+    /// Takes a tag off every paper and removes it. The papers stay.
+    pub fn delete_tag(&self, tag_id: &str) -> Result<()> {
+        self.ensure_open()?;
+        let items = self.library.delete_tag(tag_id)?;
+        self.notify(|observer| observer.tags_changed());
+        self.notify(|observer| observer.items_changed(items));
+        Ok(())
+    }
+
     // ----- topics -----
 
     /// The library's topic list, which automatic tags come from.
