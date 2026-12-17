@@ -1,5 +1,5 @@
 //! The dialogs of the paper menu: the form that edits a paper's details or
-//! adds a manuscript, the DOI to look a paper up by, the question before a
+//! adds a document, the DOI to look a paper up by, the question before a
 //! paper, a collection, or a tag is deleted, and the name of a paper, a new
 //! collection, or a new tag.
 
@@ -55,9 +55,9 @@ pub fn edit(
     );
 }
 
-/// Opens the form for a manuscript: the user's own paper, which has no DOI
-/// yet, so Paper never looks it up. Picking its PDF names it after the
-/// PDF's title or file name. Add passes the new paper's id and the PDF, if
+/// Opens the form for a document: any PDF the user keeps, with no DOI, so
+/// Paper never looks it up. Picking its PDF names it after the PDF's title
+/// or file name. Add passes the new paper's id and the PDF, if
 /// any, to `on_added`.
 pub fn new_paper(
     engine: Arc<Engine>,
@@ -72,7 +72,7 @@ pub fn new_paper(
         }
     };
     let note = Some("Only the title is required.");
-    open_form(editor, "New Manuscript", "Add", note, saved, window, cx);
+    open_form(editor, "New Document", "Add", note, saved, window, cx);
 }
 
 /// The editor in a dialog. Save, or Return in a field, saves and closes it;
@@ -308,14 +308,14 @@ pub fn ask_name(
     ask_text(field, window, cx, on_name);
 }
 
-/// Asks for the paper's new title, such as a better one for a manuscript
+/// Asks for the item's new title, such as a better one for a document
 /// named after its file. Rename, or Return, writes it.
 pub fn rename(engine: Arc<Engine>, id: String, window: &mut Window, cx: &mut App) {
     let Ok(detail) = engine.item_detail(&id) else {
         return;
     };
-    let title = if detail.fields.kind == Some(ItemKind::Manuscript) {
-        "Rename Manuscript"
+    let title = if detail.fields.kind == Some(ItemKind::Document) {
+        "Rename Document"
     } else {
         "Rename Paper"
     };
@@ -453,7 +453,7 @@ pub struct PaperEditor {
     /// The paper it edits, or `None` for a new paper.
     id: Option<String>,
     creators: Vec<Creator>,
-    /// Whether Paper could not identify the paper, or it is a manuscript,
+    /// Whether Paper could not identify the paper, or it is a document,
     /// so a DOI the user gives it is worth a lookup.
     unidentified: bool,
     before: Values,
@@ -473,7 +473,7 @@ pub struct PaperEditor {
 /// What Save did.
 pub enum Saved {
     Edited {
-        /// A manuscript, or a paper Paper could not identify, got a DOI.
+        /// A document, or a paper Paper could not identify, got a DOI.
         doi_added: bool,
     },
     Created {
@@ -540,7 +540,7 @@ impl PaperEditor {
             engine,
             unidentified: detail.as_ref().is_some_and(|detail| {
                 detail.lookup_status == LookupStatus::Failed
-                    || detail.fields.kind == Some(ItemKind::Manuscript)
+                    || detail.fields.kind == Some(ItemKind::Document)
             }),
             id: detail.as_ref().map(|detail| detail.id.clone()),
             creators: detail
@@ -624,7 +624,7 @@ impl PaperEditor {
         .detach();
     }
 
-    /// Takes the PDF for the new manuscript. An empty title, or one the
+    /// Takes the PDF for the new document. An empty title, or one the
     /// last PDF gave, becomes this PDF's title or file name.
     fn use_pdf(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.title.read(cx).value().trim().to_string();
@@ -723,7 +723,7 @@ impl PaperEditor {
     }
 }
 
-/// A new manuscript's fields, or what is wrong with one of them.
+/// A new document's fields, or what is wrong with one of them.
 fn fields(values: &Values) -> Result<ItemFields, String> {
     if values.title.is_empty() {
         return Err("A paper needs a title.".into());
@@ -737,7 +737,7 @@ fn fields(values: &Values) -> Result<ItemFields, String> {
     };
     let optional = |text: &str| (!text.is_empty()).then(|| text.to_string());
     Ok(ItemFields {
-        kind: Some(ItemKind::Manuscript),
+        kind: Some(ItemKind::Document),
         title: values.title.clone(),
         creators: parse_authors(&values.authors, &[]),
         year,
@@ -859,7 +859,7 @@ impl Render for PaperEditor {
             .flex()
             .flex_col()
             .gap(px(10.))
-            // A manuscript starts from its PDF, which names it.
+            // A document starts from its PDF, which names it.
             .when(self.id.is_none(), |form| {
                 form.child(row("PDF", px(0.), pdf_row))
             })
@@ -881,11 +881,14 @@ impl Render for PaperEditor {
                     .child(Input::new(&self.year))
                     .into_any_element(),
             ))
-            .child(row(
-                "Venue",
-                px(0.),
-                Input::new(&self.venue).into_any_element(),
-            ))
+            // A journal or conference belongs to a paper, not to any PDF.
+            .when(self.id.is_some(), |form| {
+                form.child(row(
+                    "Venue",
+                    px(0.),
+                    Input::new(&self.venue).into_any_element(),
+                ))
+            })
             // A paper with a DOI is added by it, which looks it up.
             .when(self.id.is_some(), |form| {
                 form.child(row("DOI", px(0.), Input::new(&self.doi).into_any_element()))

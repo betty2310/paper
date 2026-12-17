@@ -182,11 +182,11 @@ pub fn card(
         })
 }
 
-/// The journal, or "Manuscript" for the user's own work that has none yet.
+/// The journal, or "Document" for a PDF the user keeps that has none.
 fn venue(item: &ItemRow) -> Option<String> {
     item.journal
         .clone()
-        .or_else(|| (item.kind == ItemKind::Manuscript).then(|| "Manuscript".to_string()))
+        .or_else(|| (item.kind == ItemKind::Document).then(|| "Document".to_string()))
 }
 
 /// What a paper that has no details yet says in place of its authors, in

@@ -44,10 +44,10 @@ use crate::update::{self, CheckResult};
 use crate::works::OpenItem;
 use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper,
-    Find, FindPdf, FitWidth, ImportPdfs, KeepAsManuscript, NewCollection, NewPaper, NextTab,
-    OpenPdf, OpenSelected, PreviousTab, RenamePaper, RetryLookup, RevealPdf, ShowCommands,
-    TagWithTopics, ToggleCommandPalette, ToggleFavorite, ToggleLeftPanel, ToggleNotePreview,
-    ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
+    Find, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, NewCollection, NewPaper, NextTab, OpenPdf,
+    OpenSelected, PreviousTab, RenamePaper, RetryLookup, RevealPdf, ShowCommands, TagWithTopics,
+    ToggleCommandPalette, ToggleFavorite, ToggleLeftPanel, ToggleNotePreview, ToggleRead,
+    ToggleRightPanel, ZoomIn, ZoomOut,
 };
 
 /// What a reader tab's sidebar shows.
@@ -459,7 +459,7 @@ impl Workspace {
     }
 
     /// Gives each tab its paper's title as it is now, such as after the
-    /// user renamed a manuscript that is open.
+    /// user renamed a document that is open.
     fn retitle_tabs(&self, cx: &mut App) {
         for reader in &self.readers {
             let id = reader.read(cx).item_id.clone();
@@ -2539,7 +2539,7 @@ impl Workspace {
 
     /// Opens each PDF in a tab, as Preview would, with every reader
     /// feature. A file the library has opens its paper. Any other file is
-    /// kept as a manuscript named after its title or file name, with a
+    /// kept as a document named after its title or file name, with a
     /// toast that offers to rename it; nothing is looked up, so an
     /// unpublished PDF never reads "Not identified".
     pub fn open_pdfs(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -2582,27 +2582,27 @@ impl Workspace {
             }
         };
         if opened.added {
-            let toast = Toast::new(Tone::Done, "Added as a manuscript")
+            let toast = Toast::new(Tone::Done, "Added as a document")
                 .action("Rename\u{2026}", ToastAction::Rename);
             self.show_toast(&opened.item.id, toast, window, cx);
         }
         self.open_item(&opened.item, cx);
     }
 
-    /// Keeps a PDF Paper could not identify as the user's manuscript, so it
+    /// Keeps a PDF Paper could not identify as a document, so it
     /// no longer asks for a DOI.
-    pub fn mark_as_manuscript(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn keep_as_document(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let patch = MetadataPatch {
-            kind: Some(ItemKind::Manuscript),
+            kind: Some(ItemKind::Document),
             ..MetadataPatch::default()
         };
         if let Err(error) = self.engine.update_metadata(id, &patch) {
-            eprintln!("paper-app: cannot keep {id} as a manuscript: {error}");
+            eprintln!("paper-app: cannot keep {id} as a document: {error}");
             return;
         }
         // The toast that said Paper could not identify it says so no more.
         if self.toasts.contains_key(id) {
-            let toast = Toast::new(Tone::Done, "Kept as a manuscript");
+            let toast = Toast::new(Tone::Done, "Kept as a document");
             self.show_toast(id, toast, window, cx);
         }
     }
@@ -2612,7 +2612,7 @@ impl Workspace {
         crate::paper_dialogs::rename(self.engine.clone(), id.to_string(), window, cx);
     }
 
-    /// Opens the form for a manuscript: the user's own paper, with no DOI.
+    /// Opens the form for a document: any PDF the user keeps, with no DOI.
     /// The new paper is selected, and gets the PDF if one was picked.
     pub fn new_paper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
@@ -3403,10 +3403,10 @@ impl Render for Workspace {
                     this.ask_doi(&item.id, window, cx)
                 })
             }))
-            .on_action(cx.listener(|this, _: &KeepAsManuscript, window, cx| {
+            .on_action(cx.listener(|this, _: &KeepAsDocument, window, cx| {
                 this.with_target(window, cx, |this, item, window, cx| {
                     if item.doi.is_none() && item.lookup_status == LookupStatus::Failed {
-                        this.mark_as_manuscript(&item.id, window, cx)
+                        this.keep_as_document(&item.id, window, cx)
                     }
                 })
             }))

@@ -81,12 +81,12 @@ actions!(
         ShowCommands,
         /// Adds a paper by its DOI, doi.org link, or arXiv ID.
         AddByDoi,
-        /// Asks for PDFs and opens each in a tab, as a manuscript when the
+        /// Asks for PDFs and opens each in a tab, as a document when the
         /// library does not have it yet.
         OpenPdf,
         /// Asks for PDFs and adds a paper for each.
         ImportPdfs,
-        /// Adds a manuscript: a paper with no DOI, from a PDF and a name.
+        /// Adds a document: any PDF with no DOI, from the file and a name.
         NewPaper,
         /// Shows the PDF's note rendered, or back in its editor.
         ToggleNotePreview,
@@ -110,9 +110,9 @@ actions!(
         RetryLookup,
         /// Asks for the paper's DOI, then looks the paper up by it.
         AddDoiToPaper,
-        /// Keeps a PDF Paper could not identify as the user's manuscript.
-        KeepAsManuscript,
-        /// Asks for the paper's new title.
+        /// Keeps a PDF Paper could not identify as a document.
+        KeepAsDocument,
+        /// Asks for the item's new title.
         RenamePaper,
         /// Asks Jev which of the library's topics the paper is about, and
         /// tags it with them.
@@ -354,14 +354,14 @@ fn init_menus(cx: &mut App) {
         Menu::new("File").items([
             MenuItem::action("Open…", OpenPdf),
             MenuItem::action("Add Paper by DOI…", AddByDoi),
-            MenuItem::action("New Manuscript…", NewPaper),
+            MenuItem::action("New Document…", NewPaper),
             MenuItem::action("Import PDFs…", ImportPdfs),
             MenuItem::action("New Collection", NewCollection),
             MenuItem::action("Open Paper", OpenSelected),
             MenuItem::separator(),
             MenuItem::action("Edit Paper Details…", EditPaper),
             MenuItem::action("Add DOI…", AddDoiToPaper),
-            MenuItem::action("Keep as Manuscript", KeepAsManuscript),
+            MenuItem::action("Keep as Document", KeepAsDocument),
             MenuItem::action("Retry Lookup", RetryLookup),
             MenuItem::action("Find PDF", FindPdf),
             MenuItem::action("Attach PDF…", AttachPdf),

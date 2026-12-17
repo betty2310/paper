@@ -411,7 +411,7 @@ impl Engine {
 
     /// Opens a PDF from outside the library, such as one double-clicked in
     /// Finder. A file the library has already, byte for byte, opens that
-    /// paper. Any other file becomes a manuscript: an item named after the
+    /// item. Any other file becomes a document: an item named after the
     /// PDF's title metadata or else the file name, with a copy of the file.
     /// Nothing is looked up, because an unpublished PDF has no DOI to find,
     /// and the original file is left where it was.
@@ -437,8 +437,8 @@ impl Engine {
                     });
                 }
                 let fields = ItemFields {
-                    kind: Some(ItemKind::Manuscript),
-                    title: manuscript_title(&bytes, &path),
+                    kind: Some(ItemKind::Document),
+                    title: document_title(&bytes, &path),
                     ..ItemFields::default()
                 };
                 let id = library.insert_item(&fields, LookupStatus::Done)?;
@@ -463,7 +463,7 @@ impl Engine {
         }
     }
 
-    /// Adds a paper the user typed in, such as a manuscript that has no DOI
+    /// Adds an item the user typed in, such as a document that has no DOI
     /// yet. Only the title is required. Nothing is looked up: the item keeps
     /// exactly these fields, and `attach_file` gives it a PDF.
     ///
@@ -506,9 +506,9 @@ impl Engine {
             }
         }
         self.library.update_metadata(id, &patch)?;
-        // A paper Paper could not identify that the user calls a manuscript
+        // A PDF Paper could not identify that the user keeps as a document
         // has nothing left to look up.
-        if patch.kind == Some(ItemKind::Manuscript) {
+        if patch.kind == Some(ItemKind::Document) {
             self.library.set_lookup_status(id, LookupStatus::Done)?;
         }
         // An emptied key is made again from the metadata as it is now.
@@ -1580,14 +1580,14 @@ impl PdfJob {
     }
 }
 
-/// The name a PDF gets as a manuscript: the title in its metadata, or else
+/// The name a PDF gets as a document: the title in its metadata, or else
 /// its file name without the extension. Reads only the file's metadata.
 pub fn pdf_title(path: impl AsRef<Path>) -> String {
     let path = path.as_ref();
-    manuscript_title(&std::fs::read(path).unwrap_or_default(), path)
+    document_title(&std::fs::read(path).unwrap_or_default(), path)
 }
 
-fn manuscript_title(bytes: &[u8], path: &Path) -> String {
+fn document_title(bytes: &[u8], path: &Path) -> String {
     paper_identify::PdfFile::open(bytes.to_vec())
         .ok()
         .and_then(|file| file.head(0).metadata_title())

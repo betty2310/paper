@@ -1173,7 +1173,7 @@ fn a_typed_in_manuscript_needs_only_a_title_and_never_goes_online() {
 }
 
 #[test]
-fn an_opened_pdf_becomes_a_manuscript_offline_until_it_gets_a_doi() {
+fn an_opened_pdf_becomes_a_document_offline_until_it_gets_a_doi() {
     let h = harness_with(false);
     // The page prints a DOI, but a file the user opens is not identified.
     let path = write_pdf(h._dir.path(), "Draft v3.pdf", &deep_learning_page(true));
@@ -1182,7 +1182,7 @@ fn an_opened_pdf_becomes_a_manuscript_offline_until_it_gets_a_doi() {
     let opened = block_on(h.engine.open_pdf(path.to_str().unwrap())).unwrap();
     assert!(opened.added);
     let row = &opened.item;
-    assert_eq!(row.kind, ItemKind::Manuscript);
+    assert_eq!(row.kind, ItemKind::Document);
     assert_eq!(
         row.title, "Draft v3",
         "named after the file without a metadata title"
@@ -1190,7 +1190,7 @@ fn an_opened_pdf_becomes_a_manuscript_offline_until_it_gets_a_doi() {
     assert_eq!(
         paper_engine::pdf_title(&path),
         "Draft v3",
-        "the New Manuscript form names it the same"
+        "the New Document form names it the same"
     );
     assert_eq!(row.lookup_status, LookupStatus::Done);
     assert!(row.has_pdf && row.pdf_id.is_some());
@@ -1236,7 +1236,7 @@ fn an_opened_pdf_becomes_a_manuscript_offline_until_it_gets_a_doi() {
 }
 
 #[test]
-fn a_pdf_nothing_identified_can_be_kept_as_a_manuscript() {
+fn a_pdf_nothing_identified_can_be_kept_as_a_document() {
     let h = harness();
     let path = write_pdf(h._dir.path(), "draft.pdf", &deep_learning_page(false));
     let unknown = block_on(h.engine.import_pdf(path.to_str().unwrap())).unwrap();
@@ -1246,13 +1246,13 @@ fn a_pdf_nothing_identified_can_be_kept_as_a_manuscript() {
         .update_metadata(
             &unknown.item.id,
             &MetadataPatch {
-                kind: Some(ItemKind::Manuscript),
+                kind: Some(ItemKind::Document),
                 ..MetadataPatch::default()
             },
         )
         .unwrap();
     let detail = h.engine.item_detail(&unknown.item.id).unwrap();
-    assert_eq!(detail.fields.kind, Some(ItemKind::Manuscript));
+    assert_eq!(detail.fields.kind, Some(ItemKind::Document));
     assert_eq!(detail.lookup_status, LookupStatus::Done);
 }
 
