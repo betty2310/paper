@@ -263,7 +263,6 @@ pub struct Reader {
     thumbnails: Thumbnails,
     /// The characters of each page drawn so far, for selection.
     texts: HashMap<usize, Arc<Vec<TextChar>>>,
-    reading_text: HashSet<usize>,
     /// This PDF's highlights in the library, oldest first.
     annotations: Vec<Annotation>,
     selection: Option<Selection>,
@@ -459,7 +458,6 @@ impl Reader {
             visible: 0..0,
             thumbnails: Thumbnails::default(),
             texts: HashMap::new(),
-            reading_text: HashSet::new(),
             annotations: Vec::new(),
             selection: None,
             pressed: None,
@@ -719,22 +717,34 @@ impl Reader {
         else {
             return;
         };
-        let pixels_per_point = size.0 as f32 / sizes[page].width;
+        let page_size = sizes[page];
+        let cached = self.texts.get(&page).cloned();
         let document = *document;
         self.rendering.insert(page);
         cx.spawn(async move |this, cx| {
-            let image = cx
+            let (image, content) = cx
                 .background_executor()
                 .spawn(async move {
-                    pdf.render(document, page, size.0, size.1)
-                        .map(|mut bitmap| {
-                            strengthen_ink(&mut bitmap, pixels_per_point);
-                            to_image(bitmap)
-                        })
+                    let bitmap = pdf.render(document, page, size.0, size.1);
+                    let content = cached.is_none().then(|| pdf.text(document, page));
+                    let image = bitmap.map(|mut bitmap| {
+                        if let Some(chars) = cached
+                            .as_deref()
+                            .or_else(|| content.as_ref()?.as_ref().ok())
+                        {
+                            strengthen_ink(&mut bitmap, page_size, chars);
+                        }
+                        to_image(bitmap)
+                    });
+                    let content = content.map(|chars| (chars, pdf.links(document, page)));
+                    (image, content)
                 })
                 .await;
             this.update(cx, |reader, cx| {
                 reader.rendering.remove(&page);
+                if let Some((chars, links)) = content {
+                    reader.cache_text(page, chars, links);
+                }
                 match image {
                     Ok(image) => {
                         reader
@@ -753,44 +763,30 @@ impl Reader {
         .detach();
     }
 
-    fn read_text(&mut self, page: usize, cx: &mut Context<Self>) {
-        let (Some(pdf), State::Open { document, .. }) = (self.pdf.clone(), &self.state) else {
-            return;
-        };
-        let document = *document;
-        self.reading_text.insert(page);
-        cx.spawn(async move |this, cx| {
-            let (chars, links) = cx
-                .background_executor()
-                .spawn(async move { (pdf.text(document, page), pdf.links(document, page)) })
-                .await;
-            this.update(cx, |reader, cx| {
-                reader.reading_text.remove(&page);
-                match chars {
-                    Ok(chars) => {
-                        let printed = text::identifiers(&chars)
-                            .into_iter()
-                            .map(|(range, identifier)| {
-                                (text::line_rects(&chars, range), identifier)
-                            })
-                            .filter(|(lines, _)| !lines.is_empty())
-                            .collect();
-                        reader.printed.insert(page, printed);
-                        reader.texts.insert(page, Arc::new(chars));
-                    }
-                    Err(error) => eprintln!("paper-app: text of page {page}: {error}"),
-                }
-                match links {
-                    Ok(links) => {
-                        reader.links.insert(page, Arc::new(links));
-                    }
-                    Err(error) => eprintln!("paper-app: links of page {page}: {error}"),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+    fn cache_text(
+        &mut self,
+        page: usize,
+        chars: paper_pdf::Result<Vec<TextChar>>,
+        links: paper_pdf::Result<Vec<Link>>,
+    ) {
+        match chars {
+            Ok(chars) => {
+                let printed = text::identifiers(&chars)
+                    .into_iter()
+                    .map(|(range, identifier)| (text::line_rects(&chars, range), identifier))
+                    .filter(|(lines, _)| !lines.is_empty())
+                    .collect();
+                self.printed.insert(page, printed);
+                self.texts.insert(page, Arc::new(chars));
+            }
+            Err(error) => eprintln!("paper-app: text of page {page}: {error}"),
+        }
+        match links {
+            Ok(links) => {
+                self.links.insert(page, Arc::new(links));
+            }
+            Err(error) => eprintln!("paper-app: links of page {page}: {error}"),
+        }
     }
 
     /// A window position as a point in the page's PDF user space, through
@@ -1559,14 +1555,6 @@ impl Reader {
         {
             self.request(index, wanted, cx);
         }
-        // After the bitmap, so text never waits in front of a page on the
-        // one PDFium worker.
-        if current.is_some()
-            && !self.texts.contains_key(&index)
-            && !self.reading_text.contains(&index)
-        {
-            self.read_text(index, cx);
-        }
         let picture = self.pages.get(&index).map(|page| page.image.clone());
         let (marks, bar) = self.page_marks(index, size, (box_width, box_height), cx);
         let page_box = (box_width, box_height);
@@ -1938,18 +1926,40 @@ fn landing_mark(landing: Landing, points: f32, cx: &App) -> impl IntoElement {
 }
 
 /// PDFium draws on transparency so highlights can sit behind the ink.
-/// Increase coverage at black edges without widening strokes into empty
-/// pixels or changing opaque images, colored ink, or flat translucent fills.
-fn strengthen_ink(bitmap: &mut paper_pdf::Bitmap, pixels_per_point: f32) {
+/// Only adjust coverage inside glyph boxes. Overlapping glyphs must not
+/// receive the adjustment twice, and ink outside text keeps its original alpha.
+fn strengthen_ink(bitmap: &mut paper_pdf::Bitmap, size: PageSize, chars: &[TextChar]) {
+    if chars.is_empty() {
+        return;
+    }
+    let width = bitmap.width as usize;
+    let height = bitmap.height as usize;
+    let pixels_per_point = bitmap.width as f32 / size.width;
+    let vertical = bitmap.height as f32 / size.height;
+    let mut mask = vec![false; width * height];
+    for rect in chars
+        .iter()
+        .filter(|c| !c.ch.is_whitespace())
+        .filter_map(|c| c.rect)
+    {
+        let left = (rect.left * pixels_per_point).floor() as usize;
+        let right = ((rect.right * pixels_per_point).ceil() as usize).min(width);
+        let top = ((size.height - rect.top) * vertical).floor() as usize;
+        let bottom = (((size.height - rect.bottom) * vertical).ceil() as usize).min(height);
+        if left < right {
+            for row in top..bottom {
+                mask[row * width + left..row * width + right].fill(true);
+            }
+        }
+    }
     // A second coat at the same coverage adds a × (1 − a). Fade it out
     // at small sizes, where nearly every pixel of a letter is an edge.
     let strength = (pixels_per_point / 2.5).min(1.);
-    let width = bitmap.width as usize;
     let pixels = &mut bitmap.bgra;
-    for index in 0..pixels.len() / 4 {
+    for (index, in_text) in mask.into_iter().enumerate() {
         let i = index * 4;
         let alpha = pixels[i + 3];
-        if alpha == 0 || alpha == 255 || pixels[i..i + 3] != [0, 0, 0] {
+        if !in_text || alpha == 0 || alpha == 255 {
             continue;
         }
         let (x, y) = (index % width, index / width);
@@ -1983,7 +1993,8 @@ mod tests {
     use super::{MAX_PIXELS, PageScroll, bitmap_size, page_box};
 
     #[test]
-    fn reader_darkens_only_black_edges_without_crossing_rows() {
+    fn reader_strengthens_colored_text_once_and_leaves_graphics_alone() {
+        use paper_pdf::{Rect, TextChar};
         let clear = [0, 0, 0, 0];
         let ink = [0, 0, 0, 128];
         let solid = [0, 0, 0, 255];
@@ -1991,12 +2002,28 @@ mod tests {
         let mut bitmap = paper_pdf::Bitmap {
             width: 4,
             height: 2,
-            bgra: [ink, solid, ink, clear, ink, ink, solid, blue].concat(),
+            bgra: [ink, solid, blue, clear, ink, ink, solid, blue].concat(),
         };
-        super::strengthen_ink(&mut bitmap, 3.);
+        let glyph = TextChar {
+            ch: 'x',
+            rect: Some(Rect {
+                left: 0.,
+                right: 1.,
+                bottom: 0.5,
+                top: 1.,
+            }),
+        };
+        super::strengthen_ink(
+            &mut bitmap,
+            PageSize {
+                width: 1.,
+                height: 1.,
+            },
+            &[glyph, glyph],
+        );
         assert_eq!(
             bitmap.bgra,
-            [ink, solid, [0, 0, 0, 192], clear, ink, ink, solid, blue].concat()
+            [ink, solid, [255, 0, 0, 192], clear, ink, ink, solid, blue].concat()
         );
     }
 

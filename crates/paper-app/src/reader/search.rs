@@ -6,7 +6,6 @@
 //! them.
 
 use std::ops::Range;
-use std::sync::Arc;
 
 use gpui_kit::*;
 use paper_pdf::text;
@@ -77,7 +76,6 @@ impl Reader {
         }
         let document = *document;
         self.search.reading = true;
-        self.reading_text.extend(missing.iter().copied());
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_executor()
@@ -90,16 +88,7 @@ impl Reader {
                 .await;
             this.update(cx, |reader, cx| {
                 for (page, chars, links) in read {
-                    reader.reading_text.remove(&page);
-                    match chars {
-                        Ok(chars) => {
-                            reader.texts.insert(page, Arc::new(chars));
-                        }
-                        Err(error) => eprintln!("paper-app: text of page {page}: {error}"),
-                    }
-                    if let Ok(links) = links {
-                        reader.links.insert(page, Arc::new(links));
-                    }
+                    reader.cache_text(page, chars, links);
                 }
                 reader.search.reading = false;
                 if !reader.search.query.trim().is_empty() {
