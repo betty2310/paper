@@ -272,8 +272,9 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Paper".into()),
                     appears_transparent: true,
-                    // Centered in the 44 px top row of the sidebar.
-                    traffic_light_position: Some(point(px(18.), px(16.))),
+                    // The buttons are 14 px tall, so this centers them on
+                    // the 44 px top row, where the sidebar button sits.
+                    traffic_light_position: Some(point(px(18.), px(15.))),
                 }),
                 window_background: theme::LIBRARY_WINDOW_BACKGROUND,
                 window_min_size: Some(size(px(760.), px(440.))),

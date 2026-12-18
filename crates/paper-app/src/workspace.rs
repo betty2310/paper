@@ -1440,6 +1440,10 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    // The hairline under the bar takes its last pixel, so
+                    // this keeps the row's middle where the sidebar's and
+                    // the traffic lights' is.
+                    .pt(px(1.))
                     .flex()
                     .items_center()
                     .gap(px(2.))
