@@ -24,9 +24,10 @@ use crate::sidebar_menu::SidebarCommand;
 use crate::theme::metrics;
 use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, CheckForUpdates, CloseTab, CopyBibtex, CopyDoi,
-    DeletePaper, EditPaper, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, NewCollection, NewPaper,
-    NextTab, OpenPdf, OpenSelected, OpenSettings, PreviousTab, Quit, RenamePaper, RetryLookup,
-    RevealPdf, TagWithTopics, ToggleFavorite, ToggleRead, ZoomIn, ZoomOut,
+    DeletePaper, EditPaper, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, MergeDuplicates,
+    NewCollection, NewPaper, NextTab, OpenPdf, OpenSelected, OpenSettings, PreviousTab, Quit,
+    RenamePaper, RetryLookup, RevealPdf, TagWithTopics, ToggleFavorite, ToggleRead, ZoomIn,
+    ZoomOut,
 };
 
 /// A query that starts with this lists only commands.
@@ -60,6 +61,8 @@ pub struct PaletteContext {
     pub paper: Option<ItemRow>,
     /// The list the library shows. A collection or a tag gets commands.
     pub scope: Scope,
+    /// Some PDF is in the library more than once.
+    pub has_duplicates: bool,
 }
 
 /// A change to the collections or tags of one paper.
@@ -519,19 +522,27 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
         action("Import PDFs…", Lucide::Import, ImportPdfs),
         action("New Document…", Lucide::FilePlus, NewPaper),
     ]);
+    if context.has_duplicates {
+        commands.push(action(
+            "Merge Duplicate PDFs…",
+            Lucide::Files,
+            MergeDuplicates,
+        ));
+    }
     commands.push(action("New Collection", Lucide::FolderPlus, NewCollection));
-    let fixed = [
-        ("All Papers", IconName::BookOpen, Scope::All),
-        ("Unread", IconName::Eye, Scope::Unread),
-        ("Recently Added", IconName::Calendar, Scope::RecentlyAdded),
-        ("No PDF", IconName::File, Scope::NoPdf),
+    let fixed: [(&str, Icon, Scope); 5] = [
+        ("All Papers", IconName::BookOpen.into(), Scope::All),
+        ("Unread", IconName::Eye.into(), Scope::Unread),
+        (
+            "Recently Added",
+            IconName::Calendar.into(),
+            Scope::RecentlyAdded,
+        ),
+        ("Documents", Lucide::FilePen.into(), Scope::Documents),
+        ("No PDF", IconName::File.into(), Scope::NoPdf),
     ];
     commands.extend(fixed.into_iter().map(|(name, icon, scope)| {
-        go_to(
-            format!("Go to {name}"),
-            Glyph::Icon(Box::new(icon.into())),
-            scope,
-        )
+        go_to(format!("Go to {name}"), Glyph::Icon(Box::new(icon)), scope)
     }));
     let collections = engine.collection_tree().unwrap_or_default();
     let tags = engine.tags().unwrap_or_default();

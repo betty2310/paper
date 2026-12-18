@@ -46,10 +46,10 @@ use crate::update::{self, CheckResult};
 use crate::works::OpenItem;
 use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper,
-    Find, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, NewCollection, NewPaper, NextTab, OpenPdf,
-    OpenSelected, PreviousTab, RenamePaper, RetryLookup, RevealPdf, ShowCommands, TagWithTopics,
-    ToggleCommandPalette, ToggleFavorite, ToggleLeftPanel, ToggleNotePreview, ToggleRead,
-    ToggleRightPanel, ZoomIn, ZoomOut,
+    Find, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, MergeDuplicates, NewCollection, NewPaper,
+    NextTab, OpenPdf, OpenSelected, PreviousTab, RenamePaper, RetryLookup, RevealPdf, ShowCommands,
+    TagWithTopics, ToggleCommandPalette, ToggleFavorite, ToggleLeftPanel, ToggleNotePreview,
+    ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
 };
 
 /// What a reader tab's sidebar shows.
@@ -214,10 +214,11 @@ fn saved_width(saved: Option<f64>, default: Pixels, min: Pixels, max: Pixels) ->
 }
 
 /// The Library rows of the sidebar, with their label and icon.
-const LIBRARY_SCOPES: [(&str, Lucide, Scope); 4] = [
+const LIBRARY_SCOPES: [(&str, Lucide, Scope); 5] = [
     ("All Papers", Lucide::LibraryBig, Scope::All),
     ("Unread", Lucide::CircleDot, Scope::Unread),
     ("Recently Added", Lucide::Clock, Scope::RecentlyAdded),
+    ("Documents", Lucide::FilePen, Scope::Documents),
     ("No PDF", Lucide::FileX, Scope::NoPdf),
 ];
 
@@ -240,7 +241,9 @@ pub struct Workspace {
     query: ItemQuery,
     items: Vec<ItemRow>,
     /// The papers in each of `LIBRARY_SCOPES`, for the sidebar.
-    scope_counts: [usize; 4],
+    scope_counts: [usize; 5],
+    /// Items that hold the same PDF, oldest first in each group.
+    duplicates: Vec<Vec<String>>,
     collections: Vec<CollectionNode>,
     tags: Vec<Tag>,
     view: LibraryView,
@@ -411,7 +414,8 @@ impl Workspace {
             rows_shapes: 0,
             query: ItemQuery::default(),
             items: Vec::new(),
-            scope_counts: [0; 4],
+            scope_counts: [0; 5],
+            duplicates: Vec::new(),
             collections: Vec::new(),
             tags: Vec::new(),
             view: LibraryView::Grid,
@@ -494,6 +498,7 @@ impl Workspace {
                 .list_items(&query)
                 .map_or(0, |items| items.len());
         }
+        self.duplicates = self.engine.duplicate_groups().unwrap_or_default();
     }
 
     fn reload(&mut self, events: &[EngineEvent]) {
@@ -923,6 +928,7 @@ impl Workspace {
             has_tabs: !self.readers.is_empty(),
             paper: self.target(cx),
             scope: self.query.scope.clone(),
+            has_duplicates: !self.duplicates.is_empty(),
         };
         let engine = self.engine.clone();
         let palette = cx.new(|cx| CommandPalette::new(engine, context, query, window, cx));
@@ -2419,6 +2425,7 @@ impl Workspace {
             Scope::Unread => "Unread".to_string(),
             Scope::RecentlyAdded => "Recently Added".to_string(),
             Scope::NoPdf => "No PDF".to_string(),
+            Scope::Documents => "Documents".to_string(),
             Scope::Collection { id } => self
                 .collections
                 .iter()
@@ -2583,6 +2590,8 @@ impl Workspace {
                     .await;
                 _ = this.update_in(cx, |this, window, cx| {
                     if let Ok(result) = &opened {
+                        // A draft compiled since its copy shows as it is now.
+                        let stamp = stamp.filter(|_| !result.changed);
                         this.watch_pdf(result.item.id.clone(), path.clone(), stamp, cx);
                     }
                     this.pdf_opened(&path, opened, window, cx)
@@ -3084,12 +3093,26 @@ impl Workspace {
         };
         let collections = self.collections.clone();
         let search = self.pdf_searches.get(&id).cloned();
+        let files = detail
+            .attachments
+            .iter()
+            .find(|attachment| attachment.mime == "application/pdf")
+            .and_then(|pdf| {
+                let copy = self.engine.attachment_file(&pdf.id).ok()?.path;
+                Some(crate::inspector::PdfFiles {
+                    copy: PathBuf::from(copy),
+                    original: pdf.original_path.clone().map(PathBuf::from),
+                })
+            });
+        let copies = self.duplicate_group(&id).map_or(1, Vec::len);
         crate::inspector::inspector(
             &detail,
             favorite,
             self.abstract_expanded,
             &collections,
             search.as_ref(),
+            files.as_ref(),
+            copies,
             cx,
         )
     }
@@ -3219,21 +3242,154 @@ impl Workspace {
         }
     }
 
-    /// Shows the paper's PDF in the system's file manager. The file stays
-    /// as it is.
+    /// Shows the paper's PDF in the system's file manager: the file it was
+    /// copied from while that is still there, else the library's copy. The
+    /// file stays as it is.
     pub fn reveal_pdf(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(pdf_id) = self
+        if let Some(path) = self.pdf_path(id, cx) {
+            cx.reveal_path(&path);
+        }
+    }
+
+    /// Copies the path `reveal_pdf` shows.
+    pub fn copy_pdf_path(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(path) = self.pdf_path(id, cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+        }
+    }
+
+    /// The PDF file the user knows: the original while it exists, else the
+    /// library's copy.
+    fn pdf_path(&self, id: &str, cx: &App) -> Option<PathBuf> {
+        let item = self
             .items
             .iter()
             .find(|item| item.id == id)
-            .and_then(|item| item.pdf_id.clone())
-            .or_else(|| self.target(cx).filter(|item| item.id == id)?.pdf_id)
-        else {
+            .cloned()
+            .or_else(|| self.target(cx).filter(|item| item.id == id))?;
+        if let Some(original) = item.pdf_original.map(PathBuf::from)
+            && original.is_file()
+        {
+            return Some(original);
+        }
+        match self.engine.attachment_file(item.pdf_id.as_deref()?) {
+            Ok(file) => Some(PathBuf::from(file.path)),
+            Err(error) => {
+                eprintln!("paper-app: cannot find the PDF: {error}");
+                None
+            }
+        }
+    }
+
+    /// The group of items that hold the same PDF as this one, if any.
+    fn duplicate_group(&self, id: &str) -> Option<&Vec<String>> {
+        self.duplicates
+            .iter()
+            .find(|group| group.iter().any(|other| other == id))
+    }
+
+    /// Asks, then merges the copies of one PDF, or of every PDF the library
+    /// has more than once when `id` is `None`. The copy added first stays
+    /// and gets the highlights, notes, tags, and collections of the others.
+    pub fn ask_merge_duplicates(
+        &mut self,
+        id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let groups: Vec<Vec<String>> = match id {
+            Some(id) => self.duplicate_group(id).cloned().into_iter().collect(),
+            None => self.duplicates.clone(),
+        };
+        let Some(first) = groups.first() else {
             return;
         };
-        match self.engine.attachment_file(&pdf_id) {
-            Ok(file) => cx.reveal_path(std::path::Path::new(&file.path)),
-            Err(error) => eprintln!("paper-app: cannot find the PDF: {error}"),
+        let title_of = |id: &str| {
+            self.items
+                .iter()
+                .find(|item| item.id == id)
+                .map(|item| item.title.clone())
+                .or_else(|| self.engine.item_detail(id).ok().map(|d| d.fields.title))
+                .unwrap_or_default()
+        };
+        let (title, description) = if groups.len() == 1 {
+            let copies = first.len();
+            (
+                format!(
+                    "Merge {copies} copies of \u{201c}{}\u{201d}?",
+                    title_of(&first[0])
+                ),
+                if copies == 2 {
+                    "Paper keeps the copy added first and moves the highlights, note, tags, \
+                     and collections of the other copy to it. The other copy is then \
+                     removed from the library. No PDF file is deleted."
+                        .to_string()
+                } else {
+                    format!(
+                        "Paper keeps the copy added first and moves the highlights, notes, \
+                         tags, and collections of the other {} copies to it. They are then \
+                         removed from the library. No PDF file is deleted.",
+                        copies - 1
+                    )
+                },
+            )
+        } else {
+            (
+                format!("Merge {} duplicate PDFs?", groups.len()),
+                "Each of these PDFs is in the library more than once. For each, Paper \
+                 keeps the copy added first and moves the highlights, notes, tags, and \
+                 collections of the others to it. The others are then removed from the \
+                 library. No PDF file is deleted."
+                    .to_string(),
+            )
+        };
+        let this = cx.entity().downgrade();
+        crate::paper_dialogs::confirm(
+            title,
+            description,
+            "Merge",
+            window,
+            cx,
+            move |window, cx| {
+                _ = this.update(cx, |this, cx| this.merge_duplicates(&groups, window, cx));
+            },
+        );
+    }
+
+    fn merge_duplicates(
+        &mut self,
+        groups: &[Vec<String>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for merged in groups.iter().flat_map(|group| group.iter().skip(1)) {
+            while let Some(tab) = self
+                .readers
+                .iter()
+                .position(|reader| &reader.read(cx).item_id == merged)
+            {
+                self.close_tab(tab, cx);
+            }
+        }
+        match self.engine.merge_duplicates(groups) {
+            Ok(count) if count > 0 => {
+                let keep = groups[0][0].clone();
+                let text = if count == 1 {
+                    "Merged one duplicate".to_string()
+                } else {
+                    format!("Merged {count} duplicates")
+                };
+                self.show_toast(&keep, Toast::new(Tone::Done, text), window, cx);
+                if self.front.is_none() {
+                    self.reveal(&keep, cx);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => window.push_notification(
+                Notification::error(crate::paper_dialogs::message(&error))
+                    .title("Cannot merge the duplicates"),
+                cx,
+            ),
         }
     }
 
@@ -3512,6 +3668,9 @@ impl Render for Workspace {
                 this.choose_pdfs_to_import(window, cx)
             }))
             .on_action(cx.listener(|this, _: &NewPaper, window, cx| this.new_paper(window, cx)))
+            .on_action(cx.listener(|this, _: &MergeDuplicates, window, cx| {
+                this.ask_merge_duplicates(None, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NewCollection, window, cx| {
                 this.start_naming(Naming::NewCollection { parent: None }, window, cx)
             }))

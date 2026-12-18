@@ -289,6 +289,33 @@ pub fn confirm_delete(
     });
 }
 
+/// Asks before a change the user should see first, such as merging
+/// papers. `ok` is the primary button; Cancel is one Escape away.
+pub fn confirm(
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    ok: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    on_ok: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let (title, description) = (title.into(), description.into());
+    let on_ok = std::rc::Rc::new(on_ok);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let on_ok = on_ok.clone();
+        alert
+            .confirm()
+            .width(metrics::CONFIRM_WIDTH)
+            .title(title.clone())
+            .description(description.clone())
+            .ok_text(ok)
+            .on_ok(move |_, window, cx| {
+                on_ok(window, cx);
+                true
+            })
+    });
+}
+
 /// Asks for the name of a new collection or tag. Add, or Return, passes the
 /// name on; an empty name keeps the dialog open.
 pub fn ask_name(

@@ -1,6 +1,7 @@
 //! The right pane: everything about one paper. The kind, title, authors,
 //! venue, and links come first, then how its lookup stands when it has no
-//! details yet, the actions, the PDF when it has none, the abstract, the
+//! details yet, a notice when its PDF is in the library twice, the actions,
+//! the PDF (where its file is, or how to get one), the abstract, the
 //! related works, the tags, the collections, and the details. Each section
 //! opens with a hairline and a small uppercase label.
 
@@ -14,6 +15,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{CollectionNode, Identifier, ItemDetail, ItemKind, LookupStatus};
 
+use std::path::{Path, PathBuf};
+
 use crate::progress::PdfSearch;
 use crate::theme::metrics;
 use crate::workspace::Workspace;
@@ -23,23 +26,33 @@ const ABSTRACT_LINES: usize = 6;
 /// How far the PDF section's drop highlight reaches past its text.
 const DROP_INSET: Pixels = px(6.);
 
+/// Where the paper's PDF is.
+pub struct PdfFiles {
+    /// The library's copy, which the reader opens.
+    pub copy: PathBuf,
+    /// The file the copy was made from, when Paper knows it.
+    pub original: Option<PathBuf>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn inspector(
     detail: &ItemDetail,
     favorite: bool,
     abstract_expanded: bool,
     collections: &[CollectionNode],
     search: Option<&PdfSearch>,
+    files: Option<&PdfFiles>,
+    copies: usize,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (foreground, muted, border, link, accent, warning, card) = (
+    let (foreground, muted, border, link, accent, warning) = (
         theme.foreground,
         theme.muted_foreground,
         theme.border,
         theme.link,
         theme.primary,
         theme.warning,
-        theme.background,
     );
     let dark = theme.is_dark();
     let fields = &detail.fields;
@@ -170,72 +183,68 @@ pub fn inspector(
                 };
                 let id = id.clone();
                 panel.child(
-                    div()
-                        .p(px(12.))
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(10.))
-                        .rounded(metrics::CARD_RADIUS)
-                        .bg(card)
-                        .border_1()
-                        .border_color(border.opacity(0.6))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .gap(metrics::GAP)
-                                .child(
-                                    div().flex_none().h(px(17.)).flex().items_center().child(
-                                        Icon::new(IconName::TriangleAlert)
-                                            .small()
-                                            .text_color(warning),
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(12.))
-                                        .line_height(px(17.))
-                                        .text_color(muted)
-                                        .child(text),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(metrics::GAP)
-                                .child({
-                                    let id = id.clone();
-                                    Button::new("lookup-action")
-                                        .label(button)
-                                        .icon(if has_identifier {
-                                            Lucide::RotateCw
+                    notice(
+                        Icon::new(IconName::TriangleAlert).text_color(warning),
+                        text.into(),
+                        cx,
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(metrics::GAP)
+                            .child({
+                                let id = id.clone();
+                                Button::new("lookup-action")
+                                    .label(button)
+                                    .icon(if has_identifier {
+                                        Lucide::RotateCw
+                                    } else {
+                                        Lucide::ScanSearch
+                                    })
+                                    .small()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if has_identifier {
+                                            this.retry_lookup(&id, cx)
                                         } else {
-                                            Lucide::ScanSearch
-                                        })
+                                            this.ask_doi(&id, window, cx)
+                                        }
+                                    }))
+                            })
+                            .when(!has_identifier, |row| {
+                                row.child(
+                                    Button::new("keep-as-document")
+                                        .label("Keep as Document")
+                                        .icon(Lucide::FilePen)
                                         .small()
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            if has_identifier {
-                                                this.retry_lookup(&id, cx)
-                                            } else {
-                                                this.ask_doi(&id, window, cx)
-                                            }
-                                        }))
-                                })
-                                .when(!has_identifier, |row| {
-                                    row.child(
-                                        Button::new("keep-as-document")
-                                            .label("Keep as Document")
-                                            .icon(Lucide::FilePen)
-                                            .small()
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.keep_as_document(&id, window, cx)
-                                            })),
-                                    )
-                                }),
-                        ),
+                                            this.keep_as_document(&id, window, cx)
+                                        })),
+                                )
+                            }),
+                    ),
+                )
+            })
+            .when(copies > 1, |panel| {
+                let id = id.clone();
+                panel.child(
+                    notice(
+                        Icon::new(Lucide::Files).text_color(muted),
+                        format!(
+                            "This PDF is in the library {copies} times. Merging keeps one \
+                             copy with every highlight and note."
+                        )
+                        .into(),
+                        cx,
+                    )
+                    .child(
+                        Button::new("merge-duplicates")
+                            .label("Merge Duplicates\u{2026}")
+                            .icon(Lucide::Files)
+                            .small()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask_merge_duplicates(Some(&id), window, cx)
+                            })),
+                    ),
                 )
             })
             .child(
@@ -274,7 +283,9 @@ pub fn inspector(
                     }),
             );
 
-    if !has_pdf && !pending {
+    if let Some(files) = files.filter(|_| has_pdf) {
+        panel = panel.child(file_section(section("PDF"), files, cx));
+    } else if !has_pdf && !pending {
         panel = panel.child(pdf_section(section("PDF"), &id, has_identifier, search, cx));
     }
 
@@ -396,6 +407,160 @@ pub fn inspector(
         },
     )));
     panel.into_any_element()
+}
+
+/// A quiet card with an icon and a sentence, for something the paper needs.
+/// The caller adds its buttons.
+fn notice(icon: Icon, text: SharedString, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .p(px(12.))
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(10.))
+        .rounded(metrics::CARD_RADIUS)
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border.opacity(0.6))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .gap(metrics::GAP)
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(17.))
+                        .flex()
+                        .items_center()
+                        .child(icon.small()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(theme.muted_foreground)
+                        .child(text),
+                ),
+        )
+}
+
+/// Where the PDF is: the file it was copied from, which the user knows,
+/// then the library's own copy, which the reader opens. Each has its name,
+/// its folder, and buttons to copy its path and show it in the file manager.
+fn file_section(section: Div, files: &PdfFiles, cx: &App) -> Div {
+    let mut section = section;
+    if let Some(original) = &files.original {
+        let present = original.is_file();
+        let caption = if present {
+            "Original file"
+        } else {
+            "Original file \u{b7} moved or deleted"
+        };
+        section = section.child(file_entry("original", caption, original, present, cx));
+    }
+    section.child(file_entry("copy", "Copy in library", &files.copy, true, cx))
+}
+
+fn file_entry(
+    key: &'static str,
+    caption: &'static str,
+    path: &Path,
+    present: bool,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let (foreground, muted) = (theme.foreground, theme.muted_foreground);
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let folder = path.parent().map(home_relative).unwrap_or_default();
+    let (copied, revealed) = (path.to_path_buf(), path.to_path_buf());
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(muted)
+                .child(caption),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .line_height(px(18.))
+                                .text_color(if present { foreground } else { muted })
+                                .when(!present, |name| name.line_through())
+                                .truncate()
+                                .child(name),
+                        )
+                        .child(
+                            // The end of a folder says the most, so a long
+                            // one loses its start.
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(muted)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_start()
+                                .child(folder),
+                        ),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("copy-path-{key}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Copy)
+                        .tooltip("Copy Path")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                copied.display().to_string(),
+                            ))
+                        }),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("reveal-{key}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(Lucide::FolderSearch)
+                        .tooltip(crate::item_menu::REVEAL_LABEL)
+                        .disabled(!present)
+                        .on_click(move |_, _, cx| cx.reveal_path(&revealed)),
+                ),
+        )
+}
+
+/// A folder as the user writes it, with `~` for the home folder on macOS
+/// and Linux.
+pub fn home_relative(path: &Path) -> String {
+    if !cfg!(windows)
+        && let Some(home) = directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".to_string()
+        } else {
+            format!("~/{}", rest.display())
+        };
+    }
+    path.display().to_string()
 }
 
 /// A spinner or a progress ring, then what the work does now.

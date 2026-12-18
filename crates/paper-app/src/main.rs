@@ -88,6 +88,8 @@ actions!(
         ImportPdfs,
         /// Adds a document: any PDF with no DOI, from the file and a name.
         NewPaper,
+        /// Asks, then merges the items that hold the same PDF.
+        MergeDuplicates,
         /// Shows the PDF's note rendered, or back in its editor.
         ToggleNotePreview,
         // What the paper menu and the palette do to the selected paper, or
@@ -356,6 +358,7 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Add Paper by DOI…", AddByDoi),
             MenuItem::action("New Document…", NewPaper),
             MenuItem::action("Import PDFs…", ImportPdfs),
+            MenuItem::action("Merge Duplicate PDFs…", MergeDuplicates),
             MenuItem::action("New Collection", NewCollection),
             MenuItem::action("Open Paper", OpenSelected),
             MenuItem::separator(),
