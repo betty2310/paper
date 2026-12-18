@@ -1236,6 +1236,134 @@ fn an_opened_pdf_becomes_a_document_offline_until_it_gets_a_doi() {
 }
 
 #[test]
+fn one_file_makes_one_document_even_after_it_is_compiled_again() {
+    let h = harness();
+    let path = write_pdf(
+        h._dir.path(),
+        "Revision letter.pdf",
+        "# Revision letter\n\nDear editor.",
+    );
+    let file = path.to_str().unwrap().to_string();
+
+    // Opening the file twice at once, as two open events at launch do.
+    let (first, second) = thread::scope(|scope| {
+        let a = scope.spawn(|| block_on(h.engine.open_pdf(&file)));
+        let b = scope.spawn(|| block_on(h.engine.open_pdf(&file)));
+        (a.join().unwrap().unwrap(), b.join().unwrap().unwrap())
+    });
+    assert_eq!(first.item.id, second.item.id);
+    assert!(first.added != second.added, "one of them added it");
+    let id = first.item.id;
+    assert_eq!(
+        first.item.pdf_original.as_deref(),
+        Some(file.as_str()),
+        "the library remembers the file it copied"
+    );
+
+    // A compiler writes new bytes to the same path: a new date and /ID.
+    write_pdf(
+        h._dir.path(),
+        "Revision letter.pdf",
+        "# Revision letter\n\nDear editor, again.",
+    );
+    let again = block_on(h.engine.open_pdf(&file)).unwrap();
+    assert_eq!(again.item.id, id, "the draft opens its document");
+    assert!(
+        !again.added && again.changed,
+        "and the reader shows the file"
+    );
+
+    // Importing or dropping it on the library finds it too.
+    assert!(matches!(
+        block_on(h.engine.import_pdf(&file)),
+        Err(PaperError::Duplicate { item_id, .. }) if item_id == id
+    ));
+    let documents = ItemQuery {
+        scope: Scope::Documents,
+        ..ItemQuery::default()
+    };
+    assert_eq!(h.engine.list_items(&documents).unwrap().len(), 1);
+    assert_eq!(h.engine.list_items(&ItemQuery::default()).unwrap().len(), 1);
+    assert!(h.http.requests().is_empty(), "nothing was looked up");
+}
+
+#[test]
+fn duplicates_merge_into_the_oldest_with_their_highlights_and_notes() {
+    let h = harness();
+    let path = write_pdf(h._dir.path(), "Draft.pdf", "# Draft\n\nSome text.");
+    let document = |title: &str| ItemFields {
+        kind: Some(ItemKind::Document),
+        title: title.into(),
+        ..ItemFields::default()
+    };
+    // Two items with one file, as opens before this build made them.
+    let keep = h.engine.create_item(&document("Draft")).unwrap().id;
+    let copy = h.engine.create_item(&document("Draft copy")).unwrap().id;
+    let other = h.engine.create_item(&document("Other")).unwrap().id;
+    for id in [&keep, &copy] {
+        block_on(h.engine.attach_file(id, path.to_str().unwrap())).unwrap();
+    }
+    let pdf_of = |id: &str| h.engine.item_detail(id).unwrap().attachments[0].id.clone();
+    h.engine.save_note(&keep, "First thoughts.").unwrap();
+    h.engine.save_note(&copy, "Later thoughts.").unwrap();
+    h.engine.set_tags(&copy, &["draft".to_string()]).unwrap();
+    h.engine
+        .create_annotation(&paper_engine::NewAnnotation {
+            attachment_id: pdf_of(&copy),
+            kind: paper_engine::AnnotationKind::Note,
+            page_index: 0,
+            quads: Vec::new(),
+            rect: Some(paper_engine::PageRect {
+                x0: 10.,
+                y0: 10.,
+                x1: 30.,
+                y1: 30.,
+            }),
+            color: "#FFE58A".into(),
+            selected_text: None,
+            comment: Some("Fix this".into()),
+            text_before: None,
+            text_after: None,
+        })
+        .unwrap();
+
+    assert_eq!(
+        h.engine.duplicate_groups().unwrap(),
+        [vec![keep.clone(), copy.clone()]]
+    );
+    let groups = h.engine.duplicate_groups().unwrap();
+    assert_eq!(h.engine.merge_duplicates(&groups).unwrap(), 1);
+
+    let kept = h.engine.item_detail(&keep).unwrap();
+    assert_eq!(
+        kept.note.as_deref(),
+        Some("First thoughts.\n\n---\n\nLater thoughts.")
+    );
+    assert_eq!(
+        kept.tags
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["draft"]
+    );
+    let notes = h.engine.annotations(&pdf_of(&keep)).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].comment.as_deref(), Some("Fix this"));
+    let ids: Vec<String> = h
+        .engine
+        .list_items(&ItemQuery::default())
+        .unwrap()
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    assert!(ids.contains(&keep) && ids.contains(&other) && !ids.contains(&copy));
+    assert!(h.engine.duplicate_groups().unwrap().is_empty());
+
+    // The merged copy is in the trash, not gone.
+    assert_eq!(h.engine.undo_delete().unwrap(), [copy]);
+}
+
+#[test]
 fn a_pdf_nothing_identified_can_be_kept_as_a_document() {
     let h = harness();
     let path = write_pdf(h._dir.path(), "draft.pdf", &deep_learning_page(false));
@@ -1399,6 +1527,14 @@ fn the_model_reads_page_one_only_with_a_key_and_only_when_the_file_does_not_say(
     let mut settings = h.engine.settings();
     settings.anthropic_api_key = " sk-test ".into();
     h.engine.update_settings(settings).unwrap();
+    // The file is in the library now, so importing it again shows that item.
+    assert!(matches!(
+        block_on(h.engine.import_pdf(path.to_str().unwrap())),
+        Err(PaperError::Duplicate { item_id, .. }) if item_id == unknown.item.id
+    ));
+    h.engine
+        .delete_items(std::slice::from_ref(&unknown.item.id))
+        .unwrap();
     let found = block_on(h.engine.import_pdf(path.to_str().unwrap())).unwrap();
     assert_eq!(found.identification, Identification::Model);
     assert_eq!(found.item.doi.as_deref(), Some("10.1038/nature14539"));
@@ -1426,6 +1562,9 @@ fn the_model_reads_page_one_only_with_a_key_and_only_when_the_file_does_not_say(
     );
     h.http
         .route(CROSSREF_TEN_RULES, 200, fixture("crossref_plos_pcbi.json"));
+    h.engine
+        .delete_items(std::slice::from_ref(&found.item.id))
+        .unwrap();
     let other = write_pdf(h._dir.path(), "copy.pdf", &deep_learning_page(false));
     let misread = block_on(h.engine.import_pdf(other.to_str().unwrap())).unwrap();
     assert_eq!(misread.identification, Identification::NotFound);

@@ -14,7 +14,7 @@ mod reader;
 mod references;
 mod topics;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -55,6 +55,10 @@ type SharedObserver = Arc<Mutex<Option<Arc<dyn EngineObserver>>>>;
 type PdfSearches = Arc<Mutex<HashSet<String>>>;
 /// Batches of ids from `delete_items`, most recent last.
 type UndoBatches = Arc<Mutex<Vec<Vec<String>>>>;
+/// Files being added now, by SHA-256, with the item each became. A job
+/// holds the lock while it matches a file and makes its item, so two opens
+/// or drops of one file at once make one item.
+type Adding = Arc<Mutex<HashMap<String, String>>>;
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// Events from the engine. An event caused by a synchronous call arrives on
@@ -111,6 +115,7 @@ pub struct Engine {
     observer: SharedObserver,
     undo: UndoBatches,
     pdf_searches: PdfSearches,
+    adding: Adding,
     manual_pdf_search: bool,
     /// Held while the library is open, so other processes can tell the app
     /// has it open. `None` for a read-only engine.
@@ -176,6 +181,7 @@ impl Engine {
             observer: Arc::new(Mutex::new(None)),
             undo: Arc::new(Mutex::new(Vec::new())),
             pdf_searches: Arc::new(Mutex::new(HashSet::new())),
+            adding: Arc::new(Mutex::new(HashMap::new())),
             manual_pdf_search: options.manual_pdf_search,
             app_lock: Mutex::new(app_lock),
             closed: AtomicBool::new(false),
@@ -388,11 +394,12 @@ impl Engine {
             observer: Arc::clone(&self.observer),
             resolver: Arc::clone(&self.resolver),
             undo: Arc::clone(&self.undo),
+            adding: Arc::clone(&self.adding),
             contact: Contact::new(settings.contact_email),
             api_key: Some(settings.anthropic_api_key.trim().to_string())
                 .filter(|key| !key.is_empty()),
         };
-        let path = PathBuf::from(path);
+        let path = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
         let outcome = match self.run(move || job.run(&path)).await {
             Ok(outcome) => outcome,
             Err(PoolError::Closed) => Err(PaperError::Closed),
@@ -410,18 +417,20 @@ impl Engine {
     }
 
     /// Opens a PDF from outside the library, such as one double-clicked in
-    /// Finder. A file the library has already, byte for byte, opens that
-    /// item. Any other file becomes a document: an item named after the
-    /// PDF's title metadata or else the file name, with a copy of the file.
-    /// Nothing is looked up, because an unpublished PDF has no DOI to find,
-    /// and the original file is left where it was.
+    /// Finder. A document copied from the same path, or a PDF with the same
+    /// bytes, opens that item, so one file never makes two. Any other file
+    /// becomes a document: an item named after the PDF's title metadata or
+    /// else the file name, with a copy of the file and a link to the
+    /// original. Nothing is looked up, because an unpublished PDF has no DOI
+    /// to find, and the original file is left where it was.
     ///
     /// Fails with `NotPdf` for anything but a PDF.
     pub async fn open_pdf(&self, path: &str) -> Result<OpenedPdf> {
         self.ensure_open()?;
         let library = Arc::clone(&self.library);
         let observer = Arc::clone(&self.observer);
-        let path = PathBuf::from(path);
+        let adding = Arc::clone(&self.adding);
+        let path = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
         let outcome = self
             .run(move || {
                 let bytes = std::fs::read(&path)?;
@@ -430,10 +439,20 @@ impl Engine {
                         path: path.display().to_string(),
                     });
                 }
-                if let Some(id) = library.find_item_by_pdf(&bytes)? {
+                let adding = adding.lock().unwrap();
+                if let Some(found) = library.find_pdf(&path, &bytes)? {
+                    library.link_original(&found.attachment_id, &path)?;
                     return Ok(OpenedPdf {
-                        item: library.item_row(&id)?,
+                        item: library.item_row(&found.item_id)?,
                         added: false,
+                        changed: !found.same_bytes,
+                    });
+                }
+                if let Some(id) = adding.get(&paper_core::sha256_hex(&bytes)) {
+                    return Ok(OpenedPdf {
+                        item: library.item_row(id)?,
+                        added: false,
+                        changed: false,
                     });
                 }
                 let fields = ItemFields {
@@ -442,7 +461,8 @@ impl Engine {
                     ..ItemFields::default()
                 };
                 let id = library.insert_item(&fields, LookupStatus::Done)?;
-                if let Err(error) = library.add_pdf(&id, &bytes, None) {
+                let source = paper_core::file_url(&path);
+                if let Err(error) = library.add_pdf(&id, &bytes, source.as_deref()) {
                     library.purge_item(&id)?;
                     return Err(error);
                 }
@@ -453,6 +473,7 @@ impl Engine {
                 Ok(OpenedPdf {
                     item: library.item_row(&id)?,
                     added: true,
+                    changed: false,
                 })
             })
             .await;
@@ -554,6 +575,45 @@ impl Engine {
         Ok(restored)
     }
 
+    /// Groups of items that hold the same PDF, oldest first in each group.
+    pub fn duplicate_groups(&self) -> Result<Vec<Vec<String>>> {
+        self.ensure_open()?;
+        self.library.duplicate_groups()
+    }
+
+    /// Merges each group, such as one of `duplicate_groups`, into its first
+    /// item, with the highlights, notes, tags, and collections of the
+    /// others, and deletes the others in one batch that `undo_delete`
+    /// restores. The files stay in the library. Returns how many items were
+    /// merged away.
+    pub fn merge_duplicates(&self, groups: &[Vec<String>]) -> Result<usize> {
+        self.ensure_open()?;
+        let mut merged = Vec::new();
+        let mut kept = Vec::new();
+        for group in groups {
+            let Some((keep, others)) = group.split_first() else {
+                continue;
+            };
+            merged.extend(self.library.merge_items(keep, others)?);
+            kept.push(keep.clone());
+        }
+        if merged.is_empty() {
+            return Ok(0);
+        }
+        let mut undo = self.undo.lock().unwrap();
+        undo.push(merged.clone());
+        if undo.len() > MAX_UNDO_BATCHES {
+            undo.remove(0);
+        }
+        drop(undo);
+        let count = merged.len();
+        merged.extend(kept);
+        self.notify(|observer| observer.items_changed(merged));
+        self.notify(|observer| observer.collections_changed());
+        self.notify(|observer| observer.tags_changed());
+        Ok(count)
+    }
+
     /// Whether `undo_delete` has something to restore.
     pub fn can_undo_delete(&self) -> bool {
         !self.undo.lock().unwrap().is_empty()
@@ -638,7 +698,7 @@ impl Engine {
         let library = Arc::clone(&self.library);
         let observer = Arc::clone(&self.observer);
         let item_id = item_id.to_string();
-        let path = PathBuf::from(path);
+        let path = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
         let outcome = self
             .run(move || {
                 let bytes = std::fs::read(&path)?;
@@ -647,7 +707,8 @@ impl Engine {
                         path: path.display().to_string(),
                     });
                 }
-                let row = library.add_pdf(&item_id, &bytes, None)?;
+                let source = paper_core::file_url(&path);
+                let row = library.add_pdf(&item_id, &bytes, source.as_deref())?;
                 notify(&observer, |observer| {
                     observer.items_changed(vec![item_id.clone()])
                 });

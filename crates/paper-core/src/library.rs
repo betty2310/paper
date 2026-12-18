@@ -444,19 +444,201 @@ impl Library {
             .optional()?)
     }
 
-    /// The live item that has a PDF with exactly these bytes, found by the
-    /// file's SHA-256, so a file opened twice opens one paper.
-    pub fn find_item_by_pdf(&self, bytes: &[u8]) -> Result<Option<String>> {
+    /// The live PDF a file opened or dropped again already is: first the
+    /// document copied from the same path, which still matches after a
+    /// draft was compiled again, then a PDF with exactly the same bytes. The earliest
+    /// one wins, so a library that has a file twice keeps using the first.
+    pub fn find_pdf(&self, path: &Path, bytes: &[u8]) -> Result<Option<PdfMatch>> {
         let conn = self.conn.lock().unwrap();
-        Ok(conn
-            .query_row(
-                "SELECT a.item_id FROM attachments a JOIN items i ON i.id = a.item_id
-                 WHERE a.sha256 = ?1 AND a.deleted_at IS NULL AND i.deleted_at IS NULL
-                 ORDER BY a.created_at LIMIT 1",
-                params![sha256_hex(bytes)],
+        let sha256 = sha256_hex(bytes);
+        let found = |clause: &str, value: &str| -> Result<Option<PdfMatch>> {
+            Ok(conn
+                .query_row(
+                    &format!(
+                        "SELECT a.item_id, a.id, a.sha256 = ?2, a.source_url = ?3
+                         FROM attachments a JOIN items i ON i.id = a.item_id
+                         WHERE {clause} AND a.mime = 'application/pdf'
+                           AND a.deleted_at IS NULL AND i.deleted_at IS NULL
+                         ORDER BY a.created_at, a.id LIMIT 1"
+                    ),
+                    params![value, sha256, file_url(path)],
+                    |row| {
+                        Ok(PdfMatch {
+                            item_id: row.get(0)?,
+                            attachment_id: row.get(1)?,
+                            same_bytes: row.get(2)?,
+                            same_path: row.get::<_, Option<bool>>(3)?.unwrap_or(false),
+                        })
+                    },
+                )
+                .optional()?)
+        };
+        // Only a document matches by path: its file is a draft that changes,
+        // while a name such as Downloads/paper.pdf may hold another paper
+        // next time.
+        if let Some(url) = file_url(path)
+            && let Some(found) = found(
+                &format!(
+                    "a.source_url = ?1 AND i.kind = '{}'",
+                    ItemKind::Document.as_str()
+                ),
+                &url,
+            )?
+        {
+            return Ok(Some(found));
+        }
+        found("a.sha256 = ?1", &sha256)
+    }
+
+    /// Items that hold the same PDF, byte for byte, such as a file that was
+    /// opened twice before Paper matched files. Each group lists its items
+    /// oldest first, so the first is the one to keep.
+    pub fn duplicate_groups(&self) -> Result<Vec<Vec<String>>> {
+        let conn = self.conn.lock().unwrap();
+        let mut statement = conn.prepare_cached(
+            "SELECT a.sha256, a.item_id FROM attachments a JOIN items i ON i.id = a.item_id
+             WHERE a.mime = 'application/pdf' AND a.deleted_at IS NULL AND i.deleted_at IS NULL
+               AND a.sha256 IN (
+                 SELECT a2.sha256 FROM attachments a2 JOIN items i2 ON i2.id = a2.item_id
+                 WHERE a2.mime = 'application/pdf' AND a2.deleted_at IS NULL
+                   AND i2.deleted_at IS NULL
+                 GROUP BY a2.sha256 HAVING count(DISTINCT a2.item_id) > 1)
+             ORDER BY a.sha256, i.created_at, i.id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for row in rows {
+            let (sha256, item_id) = row?;
+            match groups.last_mut() {
+                Some((last, items)) if *last == sha256 => {
+                    if !items.contains(&item_id) {
+                        items.push(item_id);
+                    }
+                }
+                _ => groups.push((sha256, vec![item_id])),
+            }
+        }
+        // An item in two groups (two PDFs, each duplicated) merges once.
+        let mut seen = std::collections::HashSet::new();
+        Ok(groups
+            .into_iter()
+            .map(|(_, items)| items)
+            .filter(|items| items.iter().all(|id| seen.insert(id.clone())))
+            .collect())
+    }
+
+    /// Merges `others` into `keep`: their highlights and notes go to the
+    /// PDF of `keep` with the same bytes, their note is added to its note,
+    /// and `keep` joins their tags and collections. `keep` becomes a
+    /// favorite if one of them was, and takes a reading position or an
+    /// original path it lacks. The others are then deleted as
+    /// `delete_items` does, with their files kept, so the delete can be
+    /// undone. Returns the ids deleted.
+    pub fn merge_items(&self, keep: &str, others: &[String]) -> Result<Vec<String>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        require_live_item(&tx, keep)?;
+        let now = time::now();
+        let mut notes: Vec<String> = read_note(&tx, keep)?.into_iter().collect();
+        let mut merged = Vec::new();
+        for other in others.iter().filter(|other| *other != keep) {
+            let live: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM items WHERE id = ?1 AND deleted_at IS NULL)",
+                params![other],
                 |row| row.get(0),
-            )
-            .optional()?)
+            )?;
+            if !live {
+                continue;
+            }
+            // Each PDF of the other item hands its highlights to the PDF of
+            // `keep` with the same bytes, and its reading position and
+            // source when that PDF has none.
+            tx.execute(
+                "UPDATE annotations SET attachment_id = (
+                     SELECT k.id FROM attachments k JOIN attachments o ON o.sha256 = k.sha256
+                     WHERE o.id = annotations.attachment_id AND k.item_id = ?1
+                       AND k.deleted_at IS NULL
+                     ORDER BY k.created_at, k.id LIMIT 1),
+                   modified_at = ?3
+                 WHERE attachment_id IN (SELECT id FROM attachments WHERE item_id = ?2)
+                   AND EXISTS (
+                     SELECT 1 FROM attachments k JOIN attachments o ON o.sha256 = k.sha256
+                     WHERE o.id = annotations.attachment_id AND k.item_id = ?1
+                       AND k.deleted_at IS NULL)",
+                params![keep, other, now],
+            )?;
+            tx.execute(
+                "UPDATE attachments AS k SET
+                   last_page = coalesce(k.last_page, o.last_page),
+                   last_zoom = coalesce(k.last_zoom, o.last_zoom),
+                   source_url = coalesce(k.source_url, o.source_url),
+                   modified_at = ?3
+                 FROM attachments AS o
+                 WHERE k.item_id = ?1 AND o.item_id = ?2 AND o.sha256 = k.sha256
+                   AND k.deleted_at IS NULL AND o.deleted_at IS NULL",
+                params![keep, other, now],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO item_tags (item_id, tag_id)
+                 SELECT ?1, tag_id FROM item_tags WHERE item_id = ?2",
+                params![keep, other],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO collection_items (collection_id, item_id, added_at)
+                 SELECT collection_id, ?1, added_at FROM collection_items WHERE item_id = ?2",
+                params![keep, other],
+            )?;
+            tx.execute(
+                "UPDATE items SET favorite = 1
+                 WHERE id = ?1 AND (SELECT favorite FROM items WHERE id = ?2) = 1",
+                params![keep, other],
+            )?;
+            if let Some(note) = read_note(&tx, other)?
+                && !notes.iter().any(|kept| kept.trim() == note.trim())
+            {
+                notes.push(note);
+            }
+            tx.execute(
+                "UPDATE items SET deleted_at = ?2, modified_at = ?2 WHERE id = ?1",
+                params![other, now],
+            )?;
+            reindex(&tx, other)?;
+            merged.push(other.clone());
+        }
+        if !merged.is_empty() {
+            let markdown = notes.join("\n\n---\n\n");
+            if !markdown.trim().is_empty() {
+                tx.execute(
+                    "INSERT INTO notes (id, item_id, markdown, created_at, modified_at)
+                     VALUES (?1, ?2, ?3, ?4, ?4)
+                     ON CONFLICT (item_id) DO UPDATE SET markdown = excluded.markdown,
+                         modified_at = excluded.modified_at, deleted_at = NULL",
+                    params![new_id(), keep, markdown, now],
+                )?;
+            }
+            tx.execute(
+                "UPDATE items SET modified_at = ?2 WHERE id = ?1",
+                params![keep, now],
+            )?;
+            reindex(&tx, keep)?;
+        }
+        tx.commit()?;
+        Ok(merged)
+    }
+
+    /// Records the file a PDF was copied from, when the attachment has no
+    /// source yet, so the next open of that path finds it even after the
+    /// file changed. A downloaded PDF keeps its URL.
+    pub fn link_original(&self, attachment_id: &str, path: &Path) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE attachments SET source_url = ?2
+             WHERE id = ?1 AND source_url IS NULL AND deleted_at IS NULL",
+            params![attachment_id, file_url(path)],
+        )?;
+        Ok(())
     }
 
     pub fn item(&self, id: &str) -> Result<ItemDetail> {
@@ -599,6 +781,7 @@ impl Library {
                 values.push(Box::new(time::days_ago(RECENTLY_ADDED_DAYS)));
             }
             Scope::NoPdf => clauses.push(format!("NOT {HAS_PDF}")),
+            Scope::Documents => clauses.push(format!("i.kind = '{}'", ItemKind::Document.as_str())),
             Scope::Collection { id } => {
                 clauses.push(
                     "EXISTS (SELECT 1 FROM collection_items ci WHERE ci.item_id = i.id AND ci.collection_id = ?)"
@@ -1426,6 +1609,17 @@ impl Library {
     }
 }
 
+/// Result of `find_pdf`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfMatch {
+    pub item_id: String,
+    pub attachment_id: String,
+    /// The library's copy has the bytes of the file.
+    pub same_bytes: bool,
+    /// The copy was made from this path.
+    pub same_path: bool,
+}
+
 /// Result of `find_item_by_doi`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoiMatch {
@@ -1440,7 +1634,8 @@ const HAS_PDF: &str = "EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.i
                                AND a.deleted_at IS NULL AND a.mime = 'application/pdf')";
 
 const ATTACHMENT_SELECT: &str = "
-    SELECT id, item_id, relative_path, mime, byte_size, page_count, last_page, last_zoom, created_at
+    SELECT id, item_id, relative_path, mime, byte_size, page_count, last_page, last_zoom,
+           source_url, created_at
     FROM attachments";
 
 fn read_attachment(row: &Row<'_>) -> rusqlite::Result<AttachmentRow> {
@@ -1453,6 +1648,7 @@ fn read_attachment(row: &Row<'_>) -> rusqlite::Result<AttachmentRow> {
         page_count: row.get("page_count")?,
         last_page: row.get("last_page")?,
         last_zoom: row.get("last_zoom")?,
+        original_path: local_path(row.get("source_url")?),
         added_at: time::parse(&row.get::<_, String>("created_at")?),
     })
 }
@@ -1647,7 +1843,23 @@ fn file_stem(title: &str) -> String {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+/// How `source_url` names a file on this computer that a PDF was copied
+/// from. `None` for a relative path, which names no one file.
+pub fn file_url(path: &Path) -> Option<String> {
+    url::Url::from_file_path(path).ok().map(String::from)
+}
+
+/// The path a `source_url` names, when it is a file on this computer and
+/// not a download.
+fn local_path(source_url: Option<String>) -> Option<String> {
+    let url = url::Url::parse(&source_url?).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    Some(url.to_file_path().ok()?.display().to_string())
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
         .iter()
@@ -1663,7 +1875,7 @@ const ITEM_ROW_SELECT: &str = "
             FROM creators c WHERE c.item_id = i.id AND c.role = 'author') AS author_names,
            (SELECT coalesce(family, literal, given) FROM creators c
             WHERE c.item_id = i.id AND c.role = 'author' ORDER BY position LIMIT 1) AS first_author,
-           p.id AS pdf_id, p.last_page, p.page_count,
+           p.id AS pdf_id, p.last_page, p.page_count, p.source_url AS pdf_source,
            (SELECT group_concat(tag_id, char(31)) FROM item_tags t
             WHERE t.item_id = i.id) AS tag_ids,
            (SELECT group_concat(collection_id, char(31)) FROM collection_items ci
@@ -1700,6 +1912,7 @@ fn read_item_row(row: &Row<'_>) -> rusqlite::Result<ItemRow> {
         pdf_id,
         last_page: row.get("last_page")?,
         page_count: row.get("page_count")?,
+        pdf_original: local_path(row.get("pdf_source")?),
         tag_ids: ids("tag_ids")?,
         collection_ids: ids("collection_ids")?,
     })

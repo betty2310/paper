@@ -38,6 +38,8 @@ tracing = "0.1"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 tempfile = "3"
 sha2 = "0.10"
+# Stores the file a PDF was copied from as a file URL (paper-core).
+url = "2"
 # The in-app update (crates/paper-app/src/update.rs). semver, zip, and
 # flate2 are already in the build. self-replace is the part of the
 # self_update crate that swaps a running exe, as in Eldir.
