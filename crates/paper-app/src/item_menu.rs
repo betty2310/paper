@@ -88,6 +88,14 @@ pub fn build(
                         move |this, _, cx| this.reveal_pdf(&id, cx)
                     })),
             )
+            .item(
+                PopupMenuItem::new("Copy PDF Path")
+                    .icon(IconName::Copy)
+                    .on_click(run(workspace, {
+                        let id = id.clone();
+                        move |this, _, cx| this.copy_pdf_path(&id, cx)
+                    })),
+            )
             .separator();
     } else {
         // The open access sources are searched by DOI.

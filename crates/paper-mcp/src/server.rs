@@ -87,6 +87,8 @@ pub enum SmartList {
     RecentlyAdded,
     /// Papers without a PDF.
     NoPdf,
+    /// PDFs without a DOI the user keeps, such as drafts and reports.
+    Documents,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -370,6 +372,7 @@ impl PaperServer {
             Some(SmartList::Unread) => scopes.push(Scope::Unread),
             Some(SmartList::RecentlyAdded) => scopes.push(Scope::RecentlyAdded),
             Some(SmartList::NoPdf) => scopes.push(Scope::NoPdf),
+            Some(SmartList::Documents) => scopes.push(Scope::Documents),
         }
         if scopes.len() > 1 {
             return Err("Give only one of collection, tag, and list.".to_string());

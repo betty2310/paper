@@ -41,6 +41,7 @@ pub(crate) struct ImportJob {
     pub resolver: Arc<Resolver>,
     /// Batches of deleted ids, so restoring one here takes it out of undo.
     pub undo: Arc<Mutex<Vec<Vec<String>>>>,
+    pub adding: crate::Adding,
     pub contact: Contact,
     pub api_key: Option<String>,
 }
@@ -62,9 +63,30 @@ impl ImportJob {
             title: file_title.clone(),
             ..ItemFields::default()
         };
-        let item_id = self
-            .library
-            .insert_item(&placeholder, LookupStatus::Pending)?;
+        // A file the library has, or one being added now, is not added again.
+        let sha256 = paper_core::sha256_hex(&bytes);
+        let item_id = {
+            let mut adding = self.adding.lock().unwrap();
+            let known = match self.library.find_pdf(path, &bytes)? {
+                Some(found) => {
+                    self.library.link_original(&found.attachment_id, path)?;
+                    Some(found.item_id)
+                }
+                None => adding.get(&sha256).cloned(),
+            };
+            if let Some(item_id) = known {
+                return Err(PaperError::Duplicate {
+                    doi: self.library.item_row(&item_id)?.doi.unwrap_or_default(),
+                    item_id,
+                });
+            }
+            let item_id = self
+                .library
+                .insert_item(&placeholder, LookupStatus::Pending)?;
+            adding.insert(sha256.clone(), item_id.clone());
+            item_id
+        };
+        let source = paper_core::file_url(path);
         notify(&self.observer, |o| o.items_changed(vec![item_id.clone()]));
         notify(&self.observer, |o| {
             o.lookup_progress(item_id.clone(), LookupStatus::Pending)
@@ -76,16 +98,21 @@ impl ImportJob {
             &self.contact,
             self.api_key.as_deref(),
         );
+        let pdf = Pdf {
+            bytes: &bytes,
+            source: source.as_deref(),
+        };
         let outcome = match attempt.found {
-            Some(found) => self.file_under(&item_id, found, &attempt.records, &bytes),
+            Some(found) => self.file_under(&item_id, found, &attempt.records, pdf),
             None => self.keep_unidentified(
                 &item_id,
                 attempt.title.unwrap_or(file_title),
                 attempt.error,
                 &attempt.records,
-                &bytes,
+                pdf,
             ),
         };
+        self.adding.lock().unwrap().remove(&sha256);
         if let Err(error) = &outcome
             && !matches!(error, PaperError::Duplicate { .. })
         {
@@ -113,7 +140,7 @@ impl ImportJob {
         item_id: &str,
         found: Found,
         records: &[SourceRecord],
-        bytes: &[u8],
+        pdf: Pdf,
     ) -> Result<ImportedPdf> {
         let doi = found
             .lookup
@@ -126,7 +153,8 @@ impl ImportJob {
             if !existing.deleted {
                 let detail = self.library.item(&existing.item_id)?;
                 if detail.attachments.iter().all(|a| a.mime != crate::PDF_MIME) {
-                    self.library.add_pdf(&existing.item_id, bytes, None)?;
+                    self.library
+                        .add_pdf(&existing.item_id, pdf.bytes, pdf.source)?;
                 }
                 self.library.purge_item(item_id)?;
                 notify(&self.observer, |o| {
@@ -166,7 +194,7 @@ impl ImportJob {
             .iter()
             .any(|a| a.mime == crate::PDF_MIME);
         if !has_pdf {
-            self.library.add_pdf(&target, bytes, None)?;
+            self.library.add_pdf(&target, pdf.bytes, pdf.source)?;
         }
         crate::give_citation_keys(&self.library, std::slice::from_ref(&target));
         notify(&self.observer, |o| {
@@ -187,7 +215,7 @@ impl ImportJob {
         title: String,
         error: Option<FetchError>,
         records: &[SourceRecord],
-        bytes: &[u8],
+        pdf: Pdf,
     ) -> Result<ImportedPdf> {
         let fields = ItemFields {
             kind: Some(ItemKind::Other),
@@ -200,7 +228,7 @@ impl ImportJob {
             self.library
                 .put_source_record(item_id, &record.source, &record.json)?;
         }
-        self.library.add_pdf(item_id, bytes, None)?;
+        self.library.add_pdf(item_id, pdf.bytes, pdf.source)?;
         notify(&self.observer, |o| {
             o.lookup_progress(item_id.to_string(), LookupStatus::Failed)
         });
@@ -224,6 +252,14 @@ impl ImportJob {
             identification,
         })
     }
+}
+
+/// The file being imported and where it came from.
+#[derive(Clone, Copy)]
+struct Pdf<'a> {
+    bytes: &'a [u8],
+    /// The original file's URL, kept with the copy.
+    source: Option<&'a str>,
 }
 
 /// A confirmed answer: the identifier, its metadata, and which step found it.

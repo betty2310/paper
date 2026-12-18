@@ -172,6 +172,14 @@ pub fn card(
                 .truncate()
                 .child(meta),
         )
+        .when_some(folder_line(item, cx), |card, line| {
+            card.child(
+                line.px(px(2.))
+                    .h(px(15.))
+                    .text_size(px(11.))
+                    .line_height(px(15.)),
+            )
+        })
         .when_some(labels_line(labels, cx), |card, line| {
             card.child(
                 line.px(px(2.))
@@ -180,6 +188,46 @@ pub fn card(
                     .line_height(px(15.)),
             )
         })
+}
+
+/// Where a document's file is on this computer, so two drafts of one name
+/// tell apart. Papers leave it to the inspector.
+fn folder(item: &ItemRow) -> Option<String> {
+    if item.kind != ItemKind::Document {
+        return None;
+    }
+    let original = std::path::PathBuf::from(item.pdf_original.as_ref()?);
+    Some(crate::inspector::home_relative(original.parent()?))
+}
+
+/// The document's folder after a disk icon, losing its start when long,
+/// since its end names the project.
+fn folder_line(item: &ItemRow, cx: &App) -> Option<Div> {
+    let folder = folder(item)?;
+    let muted = cx.theme().muted_foreground;
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .min_w_0()
+            .text_color(muted)
+            .child(
+                Icon::new(Lucide::HardDrive)
+                    .size(px(12.))
+                    .flex_none()
+                    .text_color(muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_start()
+                    .child(folder),
+            ),
+    )
 }
 
 /// The journal, or "Document" for a PDF the user keeps that has none.
@@ -297,7 +345,10 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
             .child(text.unwrap_or_default())
     };
     let (authors, journal) = if identified {
-        (Some(item.authors.clone()), venue(item))
+        // A document has no authors more often than not; its folder
+        // tells it apart instead.
+        let authors = Some(item.authors.clone()).filter(|authors| !authors.is_empty());
+        (authors.or_else(|| folder(item)), venue(item))
     } else {
         (Some(status_line(item, true).to_string()), None)
     };
@@ -324,10 +375,10 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
             )
         })
         .child(
-            Icon::new(if item.has_pdf {
-                Lucide::FileText
-            } else {
-                Lucide::FileX
+            Icon::new(match (item.has_pdf, item.kind) {
+                (false, _) => Lucide::FileX,
+                (true, ItemKind::Document) => Lucide::FilePen,
+                (true, _) => Lucide::FileText,
             })
             .size(metrics::ICON_SIZE)
             .text_color(muted),
@@ -360,7 +411,13 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
                     cell.child(line)
                 }),
         )
-        .child(column(metrics::LIST_AUTHORS_WIDTH, authors))
+        .child(
+            column(metrics::LIST_AUTHORS_WIDTH, authors)
+                // A folder keeps its end, which names the project.
+                .when(identified && item.authors.is_empty(), |cell| {
+                    cell.text_ellipsis_start()
+                }),
+        )
         .child(column(metrics::LIST_JOURNAL_WIDTH, journal))
         .child(
             column(

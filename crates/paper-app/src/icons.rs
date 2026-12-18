@@ -64,6 +64,8 @@ gpui_kit::assets::icon_assets!(
         // Documents.
         FilePen,
         TextCursorInput,
+        // Duplicate PDFs.
+        Files,
     ]
 );
 

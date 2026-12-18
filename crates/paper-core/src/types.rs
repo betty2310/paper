@@ -207,6 +207,9 @@ pub struct ItemRow {
     /// card can show how far the user read. `None` until it was opened.
     pub last_page: Option<i32>,
     pub page_count: Option<i32>,
+    /// The file on this computer the PDF was copied from, as an absolute
+    /// path, when it came from one. See `AttachmentRow::original_path`.
+    pub pdf_original: Option<String>,
     /// The item's tags and collections, so a card can show them without
     /// another query.
     pub tag_ids: Vec<String>,
@@ -225,6 +228,12 @@ pub struct AttachmentRow {
     pub page_count: Option<i32>,
     pub last_page: Option<i32>,
     pub last_zoom: Option<f64>,
+    /// The file on this computer the PDF was copied from, as an absolute
+    /// path: the PDF the user opened, dropped, imported, or attached. The
+    /// library reads its own copy; this file may have changed or moved
+    /// since. `None` for a downloaded PDF and for one added before Paper
+    /// kept the path.
+    pub original_path: Option<String>,
     pub added_at: SystemTime,
 }
 
@@ -289,6 +298,9 @@ pub struct ImportedPdf {
 pub struct OpenedPdf {
     pub item: ItemRow,
     pub added: bool,
+    /// The file differs from the library's copy, as a draft does after it
+    /// was compiled again, so the reader should show the file.
+    pub changed: bool,
 }
 
 /// What the reader needs to open an attachment.
@@ -353,6 +365,8 @@ pub enum Scope {
     RecentlyAdded,
     /// Items without a PDF attachment.
     NoPdf,
+    /// Items of kind `Document`.
+    Documents,
     /// Items directly in one collection.
     Collection { id: String },
     /// Items with one tag.
