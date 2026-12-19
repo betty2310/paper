@@ -36,7 +36,9 @@ Why: PDFium renders nearly everything Chrome does and gives character boxes for 
 
 Known costs: the app ships a PDFium library for each system, and every PDFium call waits its turn on the one worker thread. The reader draws highlights itself, under a page bitmap that PDFium renders transparent where the page has no ink.
 
-Rejected: PDFKit (it runs only on macOS). hayro (it renders pages but gives no text, search, link, or annotation API, so it cannot select text; see `docs/research/pdf-engines.md`). gpui-pdf (a GPUI viewer built on hayro, so it has the same limits). MuPDF (AGPL). poppler (GPL).
+On macOS, PDFKit draws the page pixels from release 0.24.0 (`crates/paper-pdf/src/kit.rs`). PDFium puts 13% to 17% less ink on the same glyphs than Core Graphics, so text looked lighter and less sharp than in Preview. PDFium still reads the page sizes, the character boxes, the outline, and the links on all three systems, and it draws a document that PDFKit cannot open.
+
+Rejected: PDFKit as the only engine (it runs only on macOS). hayro (it renders pages but gives no text, search, link, or annotation API, so it cannot select text; see `docs/research/pdf-engines.md`). gpui-pdf (a GPUI viewer built on hayro, so it has the same limits). MuPDF (AGPL). poppler (GPL).
 
 ## 5. Annotation storage: database rows, PDF file untouched
 
