@@ -11,7 +11,7 @@ use gpui_kit::*;
 use paper_pdf::text;
 
 use super::history::Place;
-use super::{Reader, State};
+use super::{Reader, State, gap_above};
 use crate::theme::metrics;
 
 /// One match: characters of one page.
@@ -131,8 +131,13 @@ impl Reader {
     }
 
     /// The next match (Return, ⌘G), or the previous one (⇧Return, ⇧⌘G),
-    /// round from the end to the start.
+    /// round from the end to the start. With Find closed, opens it to
+    /// search again for its text.
     pub fn find_next(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.finding {
+            self.open_find(cx);
+            return;
+        }
         let count = self.search.matches.len();
         if count == 0 {
             return;
@@ -176,14 +181,16 @@ impl Reader {
                     .reduce(f32::max)
             })
             .unwrap_or(0.);
-        let view = self.list.viewport_bounds().size.height;
-        let (from, to) = (self.offset(self.place()), self.offset(top));
+        // The view under the reader's controls.
+        let under = f32::from(metrics::CONTROLS_CLEARANCE);
+        let view = f32::from(self.list.viewport_bounds().size.height) - under;
+        let (from, to) = (self.offset(self.place()) + under, self.offset(top));
         let bottom = to + height * self.scale();
-        if to >= from && bottom <= from + f32::from(view) {
+        if to >= from && bottom <= from + view {
             return;
         }
         // A third of the way down, so the lines before it show too.
-        let room = f32::from(view) / 3. / self.scale();
+        let room = (under + view / 3.) / self.scale();
         let place = Place {
             page: top.page,
             y: top.y - room,
@@ -209,17 +216,13 @@ impl Reader {
         })
     }
 
-    /// How far `place` is from the top of the first page's gap, in logical
+    /// How far `place` is from the top of the scrolling content, in logical
     /// pixels at the zoom now.
     fn offset(&self, place: Place) -> f32 {
-        let State::Open { sizes, .. } = &self.state else {
+        let tops = self.page_tops(self.device);
+        let Some(top) = tops.get(place.page) else {
             return 0.;
         };
-        let gap = f32::from(metrics::PAGE_GAP);
-        let above: f32 = sizes[..place.page.min(sizes.len())]
-            .iter()
-            .map(|size| gap + size.height * self.scale())
-            .sum();
-        above + gap + place.y * self.scale()
+        f32::from(*top + gap_above(place.page)) + place.y * self.scale()
     }
 }
