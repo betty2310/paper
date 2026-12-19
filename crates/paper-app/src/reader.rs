@@ -47,7 +47,9 @@ use paper_engine::{
     Annotation, AnnotationKind, AnnotationPatch, Engine, Identifier, NewAnnotation, PageRect,
     ReferenceSource, References,
 };
-use paper_pdf::{DocumentId, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, TextChar, text};
+use paper_pdf::{
+    Area, DocumentId, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, TextChar, text,
+};
 
 use self::history::{History, Place};
 pub use self::live::{Revision, Source};
@@ -105,9 +107,19 @@ const HIT_SLOP: f32 = 2.;
 const MAX_RENDERING: usize = 2;
 /// Pages this far outside the screen keep their bitmaps.
 const KEEP_AROUND: usize = 2;
-/// The most pixels one page bitmap gets (a letter page at 5 px per point
-/// is 3060 × 3960, 48 MB). Past it, the bitmap is stretched to the page.
+/// A page this many device pixels or fewer is one bitmap at one pixel per
+/// device pixel (a letter page at 5 px per point is 3060 × 3960, 48 MB).
 const MAX_PIXELS: f32 = 3060. * 3960.;
+/// A larger page gets a bitmap this many pixels, stretched to the page,
+/// and a sharp bitmap of the part on screen on top of it. Then memory
+/// follows the window's size, not the zoom.
+const LARGE_PAGE_PIXELS: f32 = MAX_PIXELS / 2.;
+/// How far the sharp part reaches past the screen, in logical pixels, so
+/// a short scroll stays sharp.
+const PART_MARGIN: f32 = 200.;
+/// Parts, and pages at a new zoom, render once scroll and zoom have
+/// stopped this long, so a zoom renders only its last size.
+const SETTLE: Duration = Duration::from_millis(100);
 
 /// How long the pointer rests on a DOI or a citation before its card
 /// shows; quicker when a card shows already. A card stays this long after
@@ -206,6 +218,28 @@ struct PageImage {
     image: Arc<RenderImage>,
 }
 
+/// The part of a large page on screen, one pixel per device pixel.
+struct PartImage {
+    /// The page's size in device pixels when the part was cut from it.
+    page: (u32, u32),
+    area: Area,
+    image: Arc<RenderImage>,
+}
+
+/// What the screen shows: where the list is scrolled to, how big the
+/// pages are, and where the list is in the window. A change restarts the
+/// wait for `SETTLE`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct View {
+    top: ListOffset,
+    x: f32,
+    scale: f32,
+    device: f32,
+    /// The list's bounds in the last frame. Read before the list lays out
+    /// its pages, which borrows its state.
+    bounds: Bounds<Pixels>,
+}
+
 /// Selected text on one page, between two caret positions in the page's
 /// characters. The anchor stays where the drag began.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -271,6 +305,12 @@ pub struct Reader {
     axis_lock: AxisLock,
     pages: HashMap<usize, PageImage>,
     rendering: HashSet<usize>,
+    /// The sharp part on screen of each large page.
+    parts: HashMap<usize, PartImage>,
+    rendering_parts: HashSet<usize>,
+    view: View,
+    /// True once the view has not changed for `SETTLE`.
+    settled: bool,
     visible: Range<usize>,
     /// The sidebar's Pages view.
     thumbnails: Thumbnails,
@@ -316,6 +356,7 @@ pub struct Reader {
     pub panel_entry: Option<(usize, CardTrail)>,
     _show: Option<Task<()>>,
     _hide: Option<Task<()>>,
+    _settle: Option<Task<()>>,
     _open: Task<()>,
     _references: Task<()>,
 }
@@ -445,6 +486,9 @@ impl Reader {
             for image in reader.pages.drain().map(|(_, page)| page.image) {
                 cx.drop_image(image, None);
             }
+            for image in reader.parts.drain().map(|(_, part)| part.image) {
+                cx.drop_image(image, None);
+            }
             reader.thumbnails.release(cx);
             if reader.revision.is_none()
                 && let (Some(pdf), State::Open { document, .. }) = (&reader.pdf, &reader.state)
@@ -473,6 +517,10 @@ impl Reader {
             axis_lock: AxisLock::default(),
             pages: HashMap::new(),
             rendering: HashSet::new(),
+            parts: HashMap::new(),
+            rendering_parts: HashSet::new(),
+            view: View::default(),
+            settled: false,
             visible: 0..0,
             thumbnails: Thumbnails::default(),
             texts: HashMap::new(),
@@ -500,6 +548,7 @@ impl Reader {
             panel_entry: None,
             _show: None,
             _hide: None,
+            _settle: None,
             _open: open,
             _references: references,
         }
@@ -832,7 +881,15 @@ impl Reader {
         }
     }
 
-    fn request(&mut self, page: usize, size: (u32, u32), cx: &mut Context<Self>) {
+    /// Renders a page at `size` pixels, or with `area`, only that part of
+    /// it.
+    fn request(
+        &mut self,
+        page: usize,
+        size: (u32, u32),
+        area: Option<Area>,
+        cx: &mut Context<Self>,
+    ) {
         let (
             Some(pdf),
             State::Open {
@@ -845,19 +902,26 @@ impl Reader {
         let page_size = sizes[page];
         let cached = self.texts.get(&page).cloned();
         let document = *document;
-        self.rendering.insert(page);
+        match area {
+            Some(_) => self.rendering_parts.insert(page),
+            None => self.rendering.insert(page),
+        };
         cx.spawn(async move |this, cx| {
             let (image, content) = cx
                 .background_executor()
                 .spawn(async move {
-                    let bitmap = pdf.render(document, page, size.0, size.1);
+                    let bitmap = match area {
+                        Some(area) => pdf.render_region(document, page, size.0, size.1, area),
+                        None => pdf.render(document, page, size.0, size.1),
+                    };
                     let content = cached.is_none().then(|| pdf.text(document, page));
                     let image = bitmap.map(|mut bitmap| {
                         if let Some(chars) = cached
                             .as_deref()
                             .or_else(|| content.as_ref()?.as_ref().ok())
                         {
-                            strengthen_ink(&mut bitmap, page_size, chars);
+                            let origin = area.map_or((0, 0), |area| (area.x, area.y));
+                            strengthen_ink(&mut bitmap, page_size, size, origin, chars);
                         }
                         to_image(bitmap)
                     });
@@ -866,26 +930,83 @@ impl Reader {
                 })
                 .await;
             this.update(cx, |reader, cx| {
-                reader.rendering.remove(&page);
                 if let Some((chars, links)) = content {
                     reader.cache_text(page, chars, links);
                 }
-                match image {
-                    Ok(image) => {
+                match area {
+                    Some(_) => reader.rendering_parts.remove(&page),
+                    None => reader.rendering.remove(&page),
+                };
+                let old = match (image, area) {
+                    (Ok(image), Some(area)) => {
+                        let part = PartImage {
+                            page: size,
+                            area,
+                            image,
+                        };
+                        reader.parts.insert(page, part).map(|old| old.image)
+                    }
+                    (Ok(image), None) => {
                         reader
                             .first_page_at
                             .get_or_insert_with(std::time::Instant::now);
-                        if let Some(old) = reader.pages.insert(page, PageImage { size, image }) {
-                            cx.drop_image(old.image, None);
-                        }
+                        let new = PageImage { size, image };
+                        reader.pages.insert(page, new).map(|old| old.image)
                     }
-                    Err(error) => eprintln!("paper-app: page {page}: {error}"),
+                    (Err(error), _) => {
+                        eprintln!("paper-app: page {page}: {error}");
+                        None
+                    }
+                };
+                if let Some(old) = old {
+                    cx.drop_image(old, None);
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// The part of a page to render sharp: what the view showed of it in
+    /// the last frame and `PART_MARGIN` around it, in the page's device
+    /// pixels. `None` when the page was off screen, or when the part drawn
+    /// already covers what shows.
+    fn wanted_part(&self, index: usize, page: (u32, u32), device: f32) -> Option<Area> {
+        let bounds = *self.page_bounds.borrow().get(&index)?;
+        let shown = bounds.intersect(&self.view.bounds);
+        let at = |x: Pixels, origin: Pixels| f32::from(x - origin) * device;
+        let (left, top) = (
+            at(shown.left(), bounds.left()),
+            at(shown.top(), bounds.top()),
+        );
+        let (right, bottom) = (
+            at(shown.right(), bounds.left()),
+            at(shown.bottom(), bounds.top()),
+        );
+        let area = |margin: f32| {
+            let margin = margin * device;
+            let x = (left - margin).max(0.).floor() as u32;
+            let y = (top - margin).max(0.).floor() as u32;
+            let right = (right + margin).min(page.0 as f32).ceil() as u32;
+            let bottom = (bottom + margin).min(page.1 as f32).ceil() as u32;
+            (right > x && bottom > y).then(|| Area {
+                x,
+                y,
+                width: right - x,
+                height: bottom - y,
+            })
+        };
+        let shown = area(0.)?;
+        let covered = self.parts.get(&index).is_some_and(|part| {
+            let drawn = part.area;
+            part.page == page
+                && drawn.x <= shown.x
+                && drawn.y <= shown.y
+                && drawn.x + drawn.width >= shown.x + shown.width
+                && drawn.y + drawn.height >= shown.y + shown.height
+        });
+        if covered { None } else { area(PART_MARGIN) }
     }
 
     fn cache_text(
@@ -1673,14 +1794,39 @@ impl Reader {
         let device = window.scale_factor();
         let (box_width, box_height) = page_box(size, self.scale(), device);
         let wanted = bitmap_size(box_width, box_height, device);
+        let exact = (
+            (box_width * device).round() as u32,
+            (box_height * device).round() as u32,
+        );
+        // A page that is not drawn yet renders at once. One drawn at
+        // another zoom waits until the zoom stops, and shows stretched.
         let current = self.pages.get(&index).map(|page| page.size);
         if current != Some(wanted)
+            && (current.is_none() || self.settled)
             && !self.rendering.contains(&index)
             && self.rendering.len() < MAX_RENDERING
         {
-            self.request(index, wanted, cx);
+            self.request(index, wanted, None, cx);
+        }
+        if let Some(old) = self.parts.remove(&index) {
+            if old.page == exact {
+                self.parts.insert(index, old);
+            } else {
+                cx.drop_image(old.image, Some(window));
+            }
+        }
+        if wanted != exact
+            && self.settled
+            && !self.rendering_parts.contains(&index)
+            && let Some(area) = self.wanted_part(index, exact, device)
+        {
+            self.request(index, exact, Some(area), cx);
         }
         let picture = self.pages.get(&index).map(|page| page.image.clone());
+        let part = self
+            .parts
+            .get(&index)
+            .map(|part| (part.area, part.image.clone()));
         let (marks, bar) = self.page_marks(index, size, (box_width, box_height), cx);
         let page_box = (box_width, box_height);
         let card = self.page_card(index, &|line| to_box(line, size, page_box), cx);
@@ -1766,9 +1912,14 @@ impl Reader {
                     // Under the bitmap, so the ink stays on top.
                     .children(marks)
                     .children(links)
-                    .when_some(picture, |page, picture| {
-                        page.child(img(picture).size_full().object_fit(ObjectFit::Fill))
-                    })
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| paint_page(bounds, picture, part, window),
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     .children(landing)
                     .children(pointers)
                     .when_some(card, |page, (target, card)| {
@@ -1839,6 +1990,47 @@ impl Reader {
         .size_full()
     }
 
+    /// Starts the wait for `SETTLE` again when the view changed since the
+    /// last frame. When it ends, the pages on screen get their parts, and
+    /// pages off screen give theirs back.
+    fn watch_view(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let view = View {
+            top: self.list.logical_scroll_top(),
+            x: self.scroll_x.get(),
+            scale: self.scale(),
+            device: window.scale_factor(),
+            bounds: self.list.viewport_bounds(),
+        };
+        if view == self.view {
+            return;
+        }
+        self.view = view;
+        self.settled = false;
+        self._settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            this.update(cx, |reader, cx| {
+                reader.settled = true;
+                let tops = reader.page_tops(reader.device);
+                let top = pan::content_y(&tops, reader.list.logical_scroll_top());
+                let height = reader.view.bounds.size.height;
+                let shown = pan::page_at(&tops, top)..=pan::page_at(&tops, top + height);
+                let far: Vec<usize> = reader
+                    .parts
+                    .keys()
+                    .copied()
+                    .filter(|page| !shown.contains(page))
+                    .collect();
+                for page in far {
+                    if let Some(old) = reader.parts.remove(&page) {
+                        cx.drop_image(old.image, None);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     /// Where each page's row starts in the scrolling content, and at the
     /// end the content's height: the gap above each page (taller above the
     /// first), the page, and the gap under the last page, as `render_page`
@@ -1882,6 +2074,7 @@ impl Render for Reader {
                 self.list.remeasure();
             }
         }
+        self.watch_view(window, cx);
         // A wider window or a lower zoom leaves less to scroll sideways.
         self.scroll_x
             .set(self.scroll_x.get().min(self.max_scroll_x()));
@@ -2045,11 +2238,16 @@ fn page_box(size: PageSize, scale: f32, device: f32) -> (f32, f32) {
     (whole(size.width), whole(size.height))
 }
 
-/// The bitmap for a page box: one pixel per device pixel, or fewer, in the
-/// same shape, when that would pass `MAX_PIXELS`.
+/// The bitmap for a page box: one pixel per device pixel up to
+/// `MAX_PIXELS`. A larger page gets `LARGE_PAGE_PIXELS` in the same shape,
+/// under the sharp part on screen.
 fn bitmap_size(box_width: f32, box_height: f32, device: f32) -> (u32, u32) {
     let (width, height) = (box_width * device, box_height * device);
-    let shrink = (MAX_PIXELS / (width * height)).sqrt().min(1.);
+    let shrink = if width * height <= MAX_PIXELS {
+        1.
+    } else {
+        (LARGE_PAGE_PIXELS / (width * height)).sqrt()
+    };
     (
         (width * shrink).round().max(1.) as u32,
         (height * shrink).round().max(1.) as u32,
@@ -2104,31 +2302,111 @@ fn landing_mark(landing: Landing, points: f32, cx: &App) -> impl IntoElement {
         )
 }
 
+/// Paints the page's bitmap stretched to the page, and the sharp part
+/// pixel for pixel on top. The page's bitmap is left out under the part:
+/// both are clear where the page has no ink, so ink on ink would draw the
+/// edges of the letters twice and make them bolder there.
+fn paint_page(
+    bounds: Bounds<Pixels>,
+    page: Option<Arc<RenderImage>>,
+    part: Option<(Area, Arc<RenderImage>)>,
+    window: &mut Window,
+) {
+    fn paint(image: Arc<RenderImage>, at: Bounds<Pixels>, window: &mut Window) {
+        if let Err(error) = window.paint_image(at, at, Corners::default(), image, 0, false) {
+            eprintln!("paper-app: cannot paint a page: {error}");
+        }
+    }
+    let Some((area, part)) = part else {
+        if let Some(page) = page {
+            paint(page, bounds, window);
+        }
+        return;
+    };
+    // GPUI puts an image's edges on whole device pixels, rounding halves
+    // toward zero. The part and the masks around it start from the page's
+    // corner rounded the same way, so they meet on the same pixel rows.
+    let device = window.scale_factor();
+    let snap = |x: Pixels| {
+        let x = f32::from(x) * device;
+        if (x - x.trunc()).abs() == 0.5 {
+            x.trunc()
+        } else {
+            x.round()
+        }
+    };
+    let (left, top) = (snap(bounds.left()), snap(bounds.top()));
+    let (right, bottom) = (snap(bounds.right()), snap(bounds.bottom()));
+    let (x0, y0) = (left + area.x as f32, top + area.y as f32);
+    let (x1, y1) = (x0 + area.width as f32, y0 + area.height as f32);
+    let rect = |l: f32, t: f32, r: f32, b: f32| {
+        Bounds::from_corners(
+            point(px(l / device), px(t / device)),
+            point(px(r / device), px(b / device)),
+        )
+    };
+    if let Some(page) = page {
+        let around = [
+            rect(left, top, right, y0),
+            rect(left, y1, right, bottom),
+            rect(left, y0, x0, y1),
+            rect(x1, y0, right, y1),
+        ];
+        for strip in around {
+            if strip.size.width > Pixels::ZERO && strip.size.height > Pixels::ZERO {
+                window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
+                    paint(page.clone(), bounds, window)
+                });
+            }
+        }
+    }
+    paint(part, rect(x0, y0, x1, y1), window);
+}
+
 /// PDFium draws on transparency so highlights can sit behind the ink.
 /// Only adjust coverage inside glyph boxes. Overlapping glyphs must not
 /// receive the adjustment twice, and ink outside text keeps its original alpha.
-fn strengthen_ink(bitmap: &mut paper_pdf::Bitmap, size: PageSize, chars: &[TextChar]) {
+/// The bitmap is the part of the page drawn at `page` pixels whose top
+/// left is at `origin`, or all of it.
+fn strengthen_ink(
+    bitmap: &mut paper_pdf::Bitmap,
+    size: PageSize,
+    page: (u32, u32),
+    origin: (u32, u32),
+    chars: &[TextChar],
+) {
     if chars.is_empty() {
         return;
     }
     let width = bitmap.width as usize;
     let height = bitmap.height as usize;
-    let pixels_per_point = bitmap.width as f32 / size.width;
-    let vertical = bitmap.height as f32 / size.height;
+    let pixels_per_point = page.0 as f32 / size.width;
+    let vertical = page.1 as f32 / size.height;
+    // The page's pixels from `from` to `to`, in the bitmap.
+    let span = |from: f32, to: f32, origin: u32, end: usize| {
+        let at = |x: i64| (x - i64::from(origin)).clamp(0, end as i64) as usize;
+        at(from.floor() as i64)..at(to.ceil() as i64)
+    };
     let mut mask = vec![false; width * height];
     for rect in chars
         .iter()
         .filter(|c| !c.ch.is_whitespace())
         .filter_map(|c| c.rect)
     {
-        let left = (rect.left * pixels_per_point).floor() as usize;
-        let right = ((rect.right * pixels_per_point).ceil() as usize).min(width);
-        let top = ((size.height - rect.top) * vertical).floor() as usize;
-        let bottom = (((size.height - rect.bottom) * vertical).ceil() as usize).min(height);
-        if left < right {
-            for row in top..bottom {
-                mask[row * width + left..row * width + right].fill(true);
-            }
+        let columns = span(
+            rect.left * pixels_per_point,
+            rect.right * pixels_per_point,
+            origin.0,
+            width,
+        );
+        let rows = span(
+            (size.height - rect.top) * vertical,
+            (size.height - rect.bottom) * vertical,
+            origin.1,
+            height,
+        );
+        for row in rows {
+            mask[row * width + columns.start..row * width + columns.end].fill(true);
         }
     }
     // A second coat at the same coverage adds a × (1 − a). Fade it out
@@ -2169,7 +2447,7 @@ mod tests {
     use gpui_kit::component::scroll::ScrollbarHandle as _;
     use gpui_kit::{ListAlignment, ListState, point, px};
 
-    use super::{MAX_PIXELS, PageScroll, bitmap_size, page_box};
+    use super::{LARGE_PAGE_PIXELS, PageScroll, bitmap_size, page_box};
 
     #[test]
     fn reader_strengthens_colored_text_once_and_leaves_graphics_alone() {
@@ -2198,12 +2476,67 @@ mod tests {
                 width: 1.,
                 height: 1.,
             },
+            (4, 2),
+            (0, 0),
             &[glyph, glyph],
         );
         assert_eq!(
             bitmap.bgra,
             [ink, solid, [255, 0, 0, 192], clear, ink, ink, solid, blue].concat()
         );
+    }
+
+    /// A part of a page gets the ink the whole page gets at the same
+    /// pixels, so the sharp part on screen has the weight of the page.
+    #[test]
+    fn a_part_of_a_page_is_strengthened_as_the_whole_page() {
+        use paper_pdf::{Rect, TextChar};
+        let (width, height) = (12u32, 8u32);
+        // Ink of every coverage, with clear pixels between, so the edge
+        // rule touches many of them.
+        let alpha = |x: u32, y: u32| {
+            if (x + y).is_multiple_of(3) {
+                0
+            } else {
+                (x * 20 + y * 7) as u8
+            }
+        };
+        let page = |x0: u32, y0: u32, w: u32, h: u32| paper_pdf::Bitmap {
+            width: w,
+            height: h,
+            bgra: (y0..y0 + h)
+                .flat_map(|y| (x0..x0 + w).flat_map(move |x| [0, 0, 0, alpha(x, y)]))
+                .collect(),
+        };
+        // 1 pt is 2 px; the glyph covers columns 2 to 9 and rows 2 to 5.
+        let size = PageSize {
+            width: 6.,
+            height: 4.,
+        };
+        let glyph = TextChar {
+            ch: 'x',
+            rect: Some(Rect {
+                left: 1.,
+                right: 4.5,
+                bottom: 1.,
+                top: 3.,
+            }),
+        };
+        let mut whole = page(0, 0, width, height);
+        super::strengthen_ink(&mut whole, size, (width, height), (0, 0), &[glyph]);
+        let (x0, y0, w, h) = (5, 3, 6, 4);
+        let mut part = page(x0, y0, w, h);
+        super::strengthen_ink(&mut part, size, (width, height), (x0, y0), &[glyph]);
+        // Pixels on the part's edge have neighbors the part cannot see.
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let at = |bitmap: &paper_pdf::Bitmap, x: u32, y: u32| {
+                    bitmap.bgra[((y * bitmap.width + x) * 4 + 3) as usize]
+                };
+                assert_eq!(at(&part, x, y), at(&whole, x0 + x, y0 + y), "at {x}, {y}");
+            }
+        }
+        assert_ne!(whole.bgra, page(0, 0, width, height).bgra);
     }
 
     /// The thumb's offset and the page under it map both ways, also over
@@ -2244,10 +2577,21 @@ mod tests {
         assert_eq!(bitmap_size(width, height, 2.), (1677, 2170));
     }
 
+    /// A letter page at 5 device pixels per point is the largest page that
+    /// stays one exact bitmap; past it the bitmap halves, and the part on
+    /// screen is drawn sharp instead.
+    #[test]
+    fn a_page_past_the_limit_gets_a_smaller_bitmap() {
+        assert_eq!(bitmap_size(1530., 1980., 2.), (3060, 3960));
+        let (width, height) = bitmap_size(1531., 1981.5, 2.);
+        assert!((width * height) as f32 <= LARGE_PAGE_PIXELS * 1.001);
+        assert!((width * height) as f32 >= LARGE_PAGE_PIXELS * 0.999);
+    }
+
     #[test]
     fn a_huge_page_keeps_its_shape_under_the_pixel_cap() {
         let (width, height) = bitmap_size(4000., 1000., 2.);
-        assert!((width * height) as f32 <= MAX_PIXELS * 1.001);
+        assert!((width * height) as f32 <= LARGE_PAGE_PIXELS * 1.001);
         assert!(
             (width as f32 / height as f32 - 4.).abs() < 0.01,
             "{width} × {height}"

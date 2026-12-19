@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use paper_pdf::{Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect};
+use paper_pdf::{Area, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect};
 
 /// Two pages. Page 0 is 300 × 400 pt with a black 100 pt square in its
 /// bottom left corner, a red 40 pt square from (250, 350), the word "Hi" in
@@ -92,10 +92,9 @@ fn reads_pages_links_and_outline() {
     let bitmap = pdf.render(document, 0, 600, 800).unwrap();
     assert_eq!((bitmap.width, bitmap.height), (600, 800));
     assert_eq!(bitmap.bgra.len(), 600 * 800 * 4);
-    // A page is transparent where it has no ink; a region is on white.
+    // A page is transparent where it has no ink.
     let black = [0, 0, 0, 255];
     let clear = [0, 0, 0, 0];
-    let white = [255, 255, 255, 255];
     assert_eq!(pixel(&bitmap, 10, 790), black);
     assert_eq!(pixel(&bitmap, 190, 610), black);
     assert_eq!(pixel(&bitmap, 210, 790), clear);
@@ -104,21 +103,44 @@ fn reads_pages_links_and_outline() {
     // Red is the third byte: PDFium must not reverse the order to RGBA.
     assert_eq!(pixel(&bitmap, 540, 40), [0, 0, 255, 255]);
 
-    // The bottom left 200 × 200 pt of page 0 at 100 × 100 px: the black
+    // The bottom left 100 × 100 px of the page at 150 × 200 px: the black
     // square fills its bottom left quarter. A flipped y axis would cut the
-    // region from the top of the page, which is white.
-    let region = Rect {
-        left: 0.0,
-        bottom: 0.0,
-        right: 200.0,
-        top: 200.0,
+    // area from the top of the page, which is clear.
+    let corner = Area {
+        x: 0,
+        y: 100,
+        width: 100,
+        height: 100,
     };
-    let corner = pdf.render_region(document, 0, region, 100, 100).unwrap();
+    let corner = pdf.render_region(document, 0, 150, 200, corner).unwrap();
     assert_eq!((corner.width, corner.height), (100, 100));
     assert_eq!(pixel(&corner, 10, 90), black);
     assert_eq!(pixel(&corner, 40, 60), black);
-    assert_eq!(pixel(&corner, 60, 40), white);
-    assert_eq!(pixel(&corner, 90, 10), white);
+    assert_eq!(pixel(&corner, 60, 40), clear);
+    assert_eq!(pixel(&corner, 90, 10), clear);
+
+    // An area across the square's edge and "Hi" has the same pixels as
+    // that part of the whole page, so the reader can put it on top
+    // without a seam.
+    let area = Area {
+        x: 190,
+        y: 640,
+        width: 150,
+        height: 100,
+    };
+    let part = pdf.render_region(document, 0, 600, 800, area).unwrap();
+    assert_eq!((part.width, part.height), (150, 100));
+    for y in 0..area.height {
+        for x in 0..area.width {
+            assert_eq!(
+                pixel(&part, x, y),
+                pixel(&bitmap, area.x + x, area.y + y),
+                "at {x}, {y}"
+            );
+        }
+    }
+    let outside = Area { x: 500, ..area };
+    assert!(pdf.render_region(document, 0, 600, 800, outside).is_err());
 
     let rect = |bottom, top| Rect {
         left: 150.0,

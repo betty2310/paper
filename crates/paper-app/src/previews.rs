@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use paper_engine::Engine;
-use paper_pdf::{Pdf, Rect};
+use paper_pdf::{Area, PageSize, Pdf, Rect};
 
 /// The shape (width to height) of a card whose picture is not made yet.
 pub const UNKNOWN_SHAPE: f32 = 1.6;
@@ -275,7 +275,10 @@ fn render_picture(
         .open(Path::new(&path))
         .map_err(|error| error.to_string())?;
     let picture = match (figure, sizes.first()) {
-        (Some((page, region)), _) => render_cached(pdf, document, page, region),
+        (Some((page, region)), _) => match sizes.get(page) {
+            Some(size) => render_cached(pdf, document, page, *size, region),
+            None => Err(format!("the PDF has no page {page}")),
+        },
         (None, Some(page)) => {
             let height = (page.width / PAGE_TOP_SHAPE).min(page.height);
             let region = Rect {
@@ -284,7 +287,7 @@ fn render_picture(
                 right: page.width,
                 top: page.height,
             };
-            render_cached(pdf, document, 0, region)
+            render_cached(pdf, document, 0, *page, region)
         }
         (None, None) => Err("the PDF has no pages".to_string()),
     };
@@ -292,11 +295,12 @@ fn render_picture(
     picture
 }
 
-/// Renders a region at the cache's size, as RGBA for the PNG.
+/// Renders a region at the cache's size, on white, as RGBA for the PNG.
 fn render_cached(
     pdf: &Pdf,
     document: paper_pdf::DocumentId,
     page: usize,
+    size: PageSize,
     region: Rect,
 ) -> Result<image::RgbaImage, String> {
     let (width, height) = (region.right - region.left, region.top - region.bottom);
@@ -304,16 +308,28 @@ fn render_cached(
         return Err(format!("empty figure region {region:?}"));
     }
     let scale = (CACHE_PIXELS / width.max(height)).min(CACHE_MAX_SCALE);
+    let pixels = |points: f32| (points * scale).round().max(0.) as u32;
+    let (page_width, page_height) = (pixels(size.width).max(1), pixels(size.height).max(1));
+    let (x, y) = (pixels(region.left), pixels(size.height - region.top));
+    let (x, y) = (x.min(page_width - 1), y.min(page_height - 1));
+    let area = Area {
+        x,
+        y,
+        width: pixels(width).clamp(1, page_width - x),
+        height: pixels(height).clamp(1, page_height - y),
+    };
     let bitmap = pdf
-        .render_region(
-            document,
-            page,
-            region,
-            (width * scale).round().max(1.) as u32,
-            (height * scale).round().max(1.) as u32,
-        )
+        .render_region(document, page, page_width, page_height, area)
         .map_err(|error| error.to_string())?;
     let mut rgba = bitmap.bgra;
+    // The page is transparent where it has no ink; a card shows it on white.
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = (255 - (255 - u32::from(*channel)) * alpha / 255) as u8;
+        }
+        pixel[3] = 255;
+    }
     swap_red_blue(&mut rgba);
     image::RgbaImage::from_raw(bitmap.width, bitmap.height, rgba)
         .ok_or_else(|| "PDFium returned a short bitmap".to_string())

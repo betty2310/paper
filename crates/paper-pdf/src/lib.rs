@@ -59,6 +59,15 @@ pub struct Bitmap {
     pub bgra: Vec<u8>,
 }
 
+/// A rectangle of pixels in a page bitmap, from its top left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// A rectangle in PDF user space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -120,14 +129,7 @@ enum Request {
         page: usize,
         width: u32,
         height: u32,
-        reply: mpsc::Sender<Result<Bitmap>>,
-    },
-    RenderRegion {
-        document: DocumentId,
-        page: usize,
-        region: Rect,
-        width: u32,
-        height: u32,
+        area: Option<Area>,
         reply: mpsc::Sender<Result<Bitmap>>,
     },
     Outline(DocumentId, mpsc::Sender<Result<Vec<OutlineItem>>>),
@@ -197,27 +199,30 @@ impl Pdf {
             page,
             width,
             height,
+            area: None,
             reply,
         })
     }
 
-    /// Renders the part of a page inside `region` (PDF user space) into a
-    /// bitmap of exactly `width` × `height` pixels, such as a paper's first
-    /// figure for its card.
+    /// Renders only the pixels in `area` of the page drawn at `width` ×
+    /// `height`, the same pixels as that part of [`Pdf::render`], and
+    /// transparent where there is no ink. The rest of the page costs
+    /// nothing, so the reader can draw the part of a huge page on screen,
+    /// and a card a paper's first figure.
     pub fn render_region(
         &self,
         document: DocumentId,
         page: usize,
-        region: Rect,
         width: u32,
         height: u32,
+        area: Area,
     ) -> Result<Bitmap> {
-        self.ask(|reply| Request::RenderRegion {
+        self.ask(|reply| Request::Render {
             document,
             page,
-            region,
             width,
             height,
+            area: Some(area),
             reply,
         })
     }
@@ -286,22 +291,11 @@ fn serve(pdfium: Pdfium, requests: mpsc::Receiver<Request>) {
                 page,
                 width,
                 height,
+                area,
                 reply,
             } => {
                 let _ = reply.send(with_page(&documents, document, page, |page| {
-                    render(page, width, height, PdfColor::new(0, 0, 0, 0))
-                }));
-            }
-            Request::RenderRegion {
-                document,
-                page,
-                region,
-                width,
-                height,
-                reply,
-            } => {
-                let _ = reply.send(with_page(&documents, document, page, |page| {
-                    render_region(page, region, width, height)
+                    render(page, width, height, area)
                 }));
             }
             Request::Outline(document, reply) => {
@@ -343,47 +337,43 @@ fn with_page<T>(
     f(&page)
 }
 
-fn render(page: &PdfPage<'_>, width: u32, height: u32, clear: PdfColor) -> Result<Bitmap> {
+/// Draws `area` of the page at `width` × `height` pixels, or all of it.
+/// PDFium draws the page shifted so that the area's top left is the
+/// bitmap's, and skips what falls outside, so a small area of a huge page
+/// is quick.
+fn render(page: &PdfPage<'_>, width: u32, height: u32, area: Option<Area>) -> Result<Bitmap> {
+    let (width, height) = (width.max(1), height.max(1));
+    let area = area.unwrap_or(Area {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    });
+    if area.width == 0
+        || area.height == 0
+        || area.x + area.width > width
+        || area.y + area.height > height
+    {
+        return Err(PdfError(format!(
+            "area {area:?} is not inside the page's {width} × {height} pixels"
+        )));
+    }
     let config = PdfRenderConfig::new()
-        .set_target_size(width.max(1) as i32, height.max(1) as i32)
+        .set_target_size(width as i32, height as i32)
+        .set_origin(-(area.x as i32), -(area.y as i32))
         .set_format(PdfBitmapFormat::BGRA)
         // pdfium-render asks PDFium for RGBA unless told not to.
         .set_reverse_byte_order(false)
-        .set_clear_color(clear)
+        .set_clear_color(PdfColor::new(0, 0, 0, 0))
         .render_form_data(true)
         .render_annotations(true);
-    let bitmap = page.render_with_config(&config)?;
+    let mut bitmap =
+        PdfBitmap::empty(area.width as i32, area.height as i32, PdfBitmapFormat::BGRA)?;
+    page.render_into_bitmap_with_config(&mut bitmap, &config)?;
     Ok(Bitmap {
-        width: bitmap.width() as u32,
-        height: bitmap.height() as u32,
+        width: area.width,
+        height: area.height,
         bgra: bitmap.as_raw_bytes(),
-    })
-}
-
-/// Renders the whole page at the scale that makes `region` `width` pixels
-/// wide, then cuts the region out. Pixel rows run from the top of the page.
-fn render_region(page: &PdfPage<'_>, region: Rect, width: u32, height: u32) -> Result<Bitmap> {
-    let (region_width, region_height) = (region.right - region.left, region.top - region.bottom);
-    if region_width <= 0. || region_height <= 0. || width == 0 || height == 0 {
-        return Err(PdfError(format!("empty region {region:?}")));
-    }
-    let (scale_x, scale_y) = (width as f32 / region_width, height as f32 / region_height);
-    let page_width = (page.width().value * scale_x).round() as u32;
-    let page_height = (page.height().value * scale_y).round() as u32;
-    let full = render(page, page_width, page_height, PdfColor::WHITE)?;
-    let left = ((region.left * scale_x).round() as u32).min(full.width.saturating_sub(width));
-    let top = (((page.height().value - region.top) * scale_y).round() as u32)
-        .min(full.height.saturating_sub(height));
-    let (width, height) = (width.min(full.width), height.min(full.height));
-    let mut bgra = Vec::with_capacity((width * height * 4) as usize);
-    for row in top..top + height {
-        let start = ((row * full.width + left) * 4) as usize;
-        bgra.extend_from_slice(&full.bgra[start..start + (width * 4) as usize]);
-    }
-    Ok(Bitmap {
-        width,
-        height,
-        bgra,
     })
 }
 
