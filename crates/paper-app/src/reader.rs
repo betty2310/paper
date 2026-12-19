@@ -48,7 +48,7 @@ use paper_engine::{
     ReferenceSource, References,
 };
 use paper_pdf::{
-    Area, DocumentId, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, TextChar, text,
+    Area, DocumentId, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, Renderer, TextChar, text,
 };
 
 use self::history::{History, Place};
@@ -916,9 +916,11 @@ impl Reader {
                     };
                     let content = cached.is_none().then(|| pdf.text(document, page));
                     let image = bitmap.map(|mut bitmap| {
-                        if let Some(chars) = cached
-                            .as_deref()
-                            .or_else(|| content.as_ref()?.as_ref().ok())
+                        // PDFKit's glyphs have their full weight already.
+                        if bitmap.renderer == Renderer::Pdfium
+                            && let Some(chars) = cached
+                                .as_deref()
+                                .or_else(|| content.as_ref()?.as_ref().ok())
                         {
                             let origin = area.map_or((0, 0), |area| (area.x, area.y));
                             strengthen_ink(&mut bitmap, page_size, size, origin, chars);
@@ -2460,6 +2462,7 @@ mod tests {
             width: 4,
             height: 2,
             bgra: [ink, solid, blue, clear, ink, ink, solid, blue].concat(),
+            renderer: paper_pdf::Renderer::Pdfium,
         };
         let glyph = TextChar {
             ch: 'x',
@@ -2507,6 +2510,7 @@ mod tests {
             bgra: (y0..y0 + h)
                 .flat_map(|y| (x0..x0 + w).flat_map(move |x| [0, 0, 0, alpha(x, y)]))
                 .collect(),
+            renderer: paper_pdf::Renderer::Pdfium,
         };
         // 1 pt is 2 px; the glyph covers columns 2 to 9 and rows 2 to 5.
         let size = PageSize {

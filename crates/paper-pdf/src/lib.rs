@@ -5,6 +5,8 @@
 //! sends a request to the worker and blocks until the answer comes back, so
 //! call it from a background task, never from the UI thread.
 //!
+//! On macOS, PDFKit draws the pages on its own worker thread (see `kit`).
+//!
 //! Geometry is in PDF user space (points, origin at the bottom left of the
 //! crop box), the space the annotation table stores. The UI converts points
 //! to pixels only when it paints.
@@ -16,6 +18,8 @@ use std::thread;
 
 use pdfium_render::prelude::*;
 
+#[cfg(target_os = "macos")]
+mod kit;
 pub mod text;
 
 /// A PDFium failure, or a request for a document or page that is not there.
@@ -57,6 +61,15 @@ pub struct Bitmap {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    pub renderer: Renderer,
+}
+
+/// What drew a bitmap. PDFium puts less ink on glyphs than PDFKit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renderer {
+    Pdfium,
+    /// macOS only.
+    PdfKit,
 }
 
 /// A rectangle of pixels in a page bitmap, from its top left.
@@ -117,6 +130,7 @@ pub struct OutlineItem {
     pub page: Option<usize>,
 }
 
+#[derive(Clone)]
 enum Source {
     File(PathBuf),
     Snapshot(Arc<[u8]>),
@@ -127,9 +141,8 @@ enum Request {
     Render {
         document: DocumentId,
         page: usize,
-        width: u32,
-        height: u32,
-        area: Option<Area>,
+        size: (u32, u32),
+        area: Area,
         reply: mpsc::Sender<Result<Bitmap>>,
     },
     Outline(DocumentId, mpsc::Sender<Result<Vec<OutlineItem>>>),
@@ -142,6 +155,8 @@ enum Request {
 #[derive(Clone)]
 pub struct Pdf {
     requests: mpsc::Sender<Request>,
+    #[cfg(target_os = "macos")]
+    kit: kit::Kit,
 }
 
 impl Pdf {
@@ -169,17 +184,30 @@ impl Pdf {
         started
             .recv()
             .map_err(|_| PdfError("the PDFium worker stopped".into()))??;
-        Ok(Pdf { requests })
+        Ok(Pdf {
+            requests,
+            #[cfg(target_os = "macos")]
+            kit: kit::Kit::start().map_err(|error| PdfError(error.to_string()))?,
+        })
     }
 
     /// Opens a PDF and returns its id and the size of each page.
     pub fn open(&self, path: &Path) -> Result<(DocumentId, Vec<PageSize>)> {
-        self.ask(|reply| Request::Open(Source::File(path.to_path_buf()), reply))
+        self.open_source(Source::File(path.to_path_buf()))
     }
 
     /// Keep a compiler's output stable while PDFium reads pages lazily.
     pub fn open_snapshot(&self, bytes: Arc<[u8]>) -> Result<(DocumentId, Vec<PageSize>)> {
-        self.ask(|reply| Request::Open(Source::Snapshot(bytes), reply))
+        self.open_source(Source::Snapshot(bytes))
+    }
+
+    fn open_source(&self, source: Source) -> Result<(DocumentId, Vec<PageSize>)> {
+        #[cfg(target_os = "macos")]
+        let copy = source.clone();
+        let (document, sizes) = self.ask(|reply| Request::Open(source, reply))?;
+        #[cfg(target_os = "macos")]
+        self.kit.open(document, copy, sizes.clone());
+        Ok((document, sizes))
     }
 
     /// Renders a whole page into a bitmap of exactly `width` × `height`
@@ -194,14 +222,7 @@ impl Pdf {
         width: u32,
         height: u32,
     ) -> Result<Bitmap> {
-        self.ask(|reply| Request::Render {
-            document,
-            page,
-            width,
-            height,
-            area: None,
-            reply,
-        })
+        self.draw(document, page, width, height, None)
     }
 
     /// Renders only the pixels in `area` of the page drawn at `width` ×
@@ -217,12 +238,44 @@ impl Pdf {
         height: u32,
         area: Area,
     ) -> Result<Bitmap> {
+        self.draw(document, page, width, height, Some(area))
+    }
+
+    /// PDFKit draws when it has the document, and PDFium otherwise.
+    fn draw(
+        &self,
+        document: DocumentId,
+        page: usize,
+        width: u32,
+        height: u32,
+        area: Option<Area>,
+    ) -> Result<Bitmap> {
+        let size = (width.max(1), height.max(1));
+        let area = area.unwrap_or(Area {
+            x: 0,
+            y: 0,
+            width: size.0,
+            height: size.1,
+        });
+        if area.width == 0
+            || area.height == 0
+            || area.x + area.width > size.0
+            || area.y + area.height > size.1
+        {
+            return Err(PdfError(format!(
+                "area {area:?} is not inside the page's {} × {} pixels",
+                size.0, size.1
+            )));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(bitmap) = self.kit.render(document, page, size, area) {
+            return Ok(bitmap);
+        }
         self.ask(|reply| Request::Render {
             document,
             page,
-            width,
-            height,
-            area: Some(area),
+            size,
+            area,
             reply,
         })
     }
@@ -242,6 +295,8 @@ impl Pdf {
 
     pub fn close(&self, document: DocumentId) {
         let _ = self.requests.send(Request::Close(document));
+        #[cfg(target_os = "macos")]
+        self.kit.close(document);
     }
 
     fn ask<T>(&self, request: impl FnOnce(mpsc::Sender<Result<T>>) -> Request) -> Result<T> {
@@ -289,13 +344,12 @@ fn serve(pdfium: Pdfium, requests: mpsc::Receiver<Request>) {
             Request::Render {
                 document,
                 page,
-                width,
-                height,
+                size,
                 area,
                 reply,
             } => {
                 let _ = reply.send(with_page(&documents, document, page, |page| {
-                    render(page, width, height, area)
+                    render(page, size, area)
                 }));
             }
             Request::Outline(document, reply) => {
@@ -337,29 +391,12 @@ fn with_page<T>(
     f(&page)
 }
 
-/// Draws `area` of the page at `width` × `height` pixels, or all of it.
-/// PDFium draws the page shifted so that the area's top left is the
-/// bitmap's, and skips what falls outside, so a small area of a huge page
-/// is quick.
-fn render(page: &PdfPage<'_>, width: u32, height: u32, area: Option<Area>) -> Result<Bitmap> {
-    let (width, height) = (width.max(1), height.max(1));
-    let area = area.unwrap_or(Area {
-        x: 0,
-        y: 0,
-        width,
-        height,
-    });
-    if area.width == 0
-        || area.height == 0
-        || area.x + area.width > width
-        || area.y + area.height > height
-    {
-        return Err(PdfError(format!(
-            "area {area:?} is not inside the page's {width} × {height} pixels"
-        )));
-    }
+/// Draws `area` of the page at `size` pixels. PDFium draws the page
+/// shifted so that the area's top left is the bitmap's, and skips what
+/// falls outside, so a small area of a huge page is quick.
+fn render(page: &PdfPage<'_>, size: (u32, u32), area: Area) -> Result<Bitmap> {
     let config = PdfRenderConfig::new()
-        .set_target_size(width as i32, height as i32)
+        .set_target_size(size.0 as i32, size.1 as i32)
         .set_origin(-(area.x as i32), -(area.y as i32))
         .set_format(PdfBitmapFormat::BGRA)
         // pdfium-render asks PDFium for RGBA unless told not to.
@@ -374,6 +411,7 @@ fn render(page: &PdfPage<'_>, width: u32, height: u32, area: Option<Area>) -> Re
         width: area.width,
         height: area.height,
         bgra: bitmap.as_raw_bytes(),
+        renderer: Renderer::Pdfium,
     })
 }
 
