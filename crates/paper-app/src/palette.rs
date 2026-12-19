@@ -361,6 +361,7 @@ impl Render for CommandPalette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.entity().downgrade();
         let window_height = window.viewport_size().height;
+        let height = metrics::popup_height(window_height);
         let input = self.input.clone();
         let mut command = Command::new(&self.state)
             .searchable(false)
@@ -372,15 +373,19 @@ impl Render for CommandPalette {
                     cx,
                 )
             })
-            .max_h(metrics::palette_list_height(window_height))
+            // The panel keeps one height, and the list fills it under the
+            // field: a long list scrolls, and a short one leaves space below.
+            .h(height)
+            .max_h(height)
             .on_confirm(move |path, _, cx| {
                 let _ = palette.update(cx, |palette, cx| palette.confirm(path, cx));
             })
             .empty(|_, _, cx| {
                 div()
-                    .py(px(20.))
-                    .w_full()
-                    .text_center()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .text_size(px(13.))
                     .text_color(cx.theme().muted_foreground)
                     .child("No papers or commands match.")
@@ -452,8 +457,12 @@ impl Render for CommandPalette {
 pub fn field(input: Input, icon: impl Into<Icon>, cx: &App) -> Div {
     let theme = cx.theme();
     let icon: Icon = icon.into();
+    // The row holds the height: `Input` keeps its own height for its size.
     div()
         .flex_none()
+        .h(metrics::POPUP_FIELD_HEIGHT)
+        .flex()
+        .items_center()
         .px(metrics::POPUP_INSET)
         .border_b_1()
         .border_color(theme.border)
@@ -462,7 +471,6 @@ pub fn field(input: Input, icon: impl Into<Icon>, cx: &App) -> Div {
                 .large()
                 .appearance(false)
                 .p_0()
-                .h(metrics::POPUP_FIELD_HEIGHT)
                 .text_size(metrics::POPUP_FIELD_TEXT)
                 .gap(metrics::PALETTE_ICON_GAP)
                 .prefix(

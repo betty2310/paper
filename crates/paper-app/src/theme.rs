@@ -145,22 +145,23 @@ pub mod metrics {
     /// Rendered headings by level, smaller than a page's for the sidebar.
     pub const NOTE_HEADING_SIZES: [f32; 3] = [17., 15., 13.];
     /// The command palette and the Add Paper by DOI popup: one panel with a
-    /// large field at its top, as in Spotlight and Raycast. Both share the
+    /// large field at its top, as in Raycast's launcher. Both share the
     /// width, the field, and the place in the window, so switching between
     /// them keeps the field still.
-    pub const POPUP_WIDTH: Pixels = px(680.);
+    /// Raycast's launcher is 750 × 475 with a 56 px search bar. The palette
+    /// keeps that size whatever it lists, so it never jumps; a small window
+    /// gets a smaller panel (see `popup_height`).
+    pub const POPUP_WIDTH: Pixels = px(750.);
+    pub const POPUP_HEIGHT: Pixels = px(475.);
     pub const POPUP_RADIUS: Pixels = px(12.);
-    pub const POPUP_FIELD_HEIGHT: Pixels = px(52.);
+    pub const POPUP_FIELD_HEIGHT: Pixels = px(56.);
     pub const POPUP_FIELD_TEXT: Pixels = px(18.);
-    /// The least space between a popup and the window's top or bottom.
-    pub const POPUP_MARGIN: Pixels = px(24.);
     /// Where the text of the field and of the body starts: the palette
     /// list's padding (a quarter rem) and its rows' (half a rem), so the
     /// field, the rows, and the DOI popup's card start at one edge.
     pub const POPUP_INSET: Rems = rems(0.75);
     /// Above and below the DOI popup's hint or card.
     pub const POPUP_BODY_PADDING: Pixels = px(12.);
-    pub const PALETTE_LIST_HEIGHT: Pixels = px(400.);
     /// The text of a palette row, and the authors line under a paper.
     pub const PALETTE_ROW_TEXT: Pixels = px(15.);
     pub const PALETTE_ROW_DETAIL: Pixels = px(12.);
@@ -190,22 +191,19 @@ pub mod metrics {
     pub const MAX_ZOOM: f32 = 4.;
     pub const ZOOM_STEP: f32 = 1.25;
 
-    /// Where a popup's top edge sits in a window this tall: a third of the
-    /// way down, as in Spotlight. A shorter window moves it up so the whole
-    /// list still fits, but not above a fifth of the way down; below that
-    /// the list gets shorter.
-    pub fn popup_top(window_height: Pixels) -> Pixels {
-        let tallest = POPUP_FIELD_HEIGHT + PALETTE_LIST_HEIGHT + POPUP_MARGIN;
-        (window_height - tallest)
-            .min(window_height / 3.)
-            .max(window_height / 5.)
+    /// The palette's height in a window this tall: Raycast's, but never more
+    /// than three fifths of the window, so a short window keeps space around
+    /// the panel and its list scrolls sooner.
+    pub fn popup_height(window_height: Pixels) -> Pixels {
+        POPUP_HEIGHT.min(window_height * 0.6)
     }
 
-    /// The palette's list height in a window this tall: shorter when the
-    /// window has no room for all of it under the field.
-    pub fn palette_list_height(window_height: Pixels) -> Pixels {
-        let room = window_height - popup_top(window_height) - POPUP_FIELD_HEIGHT - POPUP_MARGIN;
-        PALETTE_LIST_HEIGHT.min(room)
+    /// Where a popup's top edge sits in a window this tall: two fifths of
+    /// the height the palette leaves free are above it, so the panel sits a
+    /// little above the middle, as Raycast's does on a laptop's screen. The
+    /// DOI popup is shorter but starts here too.
+    pub fn popup_top(window_height: Pixels) -> Pixels {
+        (window_height - popup_height(window_height)) * 0.4
     }
 
     /// The width of the content in a window this wide. The open panels and
