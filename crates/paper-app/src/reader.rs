@@ -1,5 +1,6 @@
-//! A reader tab: a toolbar (back and forward, the page number, the zoom, and
-//! search) over the pages of one PDF in a scrolling column.
+//! A reader tab: the pages of one PDF in a scrolling column, under a
+//! floating capsule of controls (back and forward, the page number, the
+//! zoom, and Find).
 //!
 //! The list lays out every page at its size in points times the zoom, so the
 //! scroll bar is right before any page is drawn. A page is drawn only when
@@ -221,7 +222,7 @@ impl Selection {
 }
 
 /// Room left above a link's destination, in points, so the line it names
-/// is not flush with the toolbar.
+/// is not flush with the reader's controls.
 const LANDING_ROOM: f32 = 8.;
 /// The tint of a link's box, and of the link under the pointer, as the
 /// opacity of the theme's link color. Pages stay white in Dark Mode, where
@@ -296,6 +297,8 @@ pub struct Reader {
     landing: Option<Landing>,
     fields: Option<Fields>,
     search: Search,
+    /// True while Find is open in the controls.
+    finding: bool,
     /// When the first page bitmap arrived, for `--bench`.
     pub first_page_at: Option<std::time::Instant>,
     /// The DOIs and arXiv IDs printed on each page read so far, with the
@@ -485,6 +488,7 @@ impl Reader {
             landing: None,
             fields: None,
             search: Search::default(),
+            finding: false,
             first_page_at: None,
             printed: HashMap::new(),
             references: ReferenceList::Reading,
@@ -501,9 +505,12 @@ impl Reader {
         }
     }
 
-    /// The page at the top of the screen, 0 based.
+    /// The page just under the reader's controls, where reading starts, 0
+    /// based.
     pub fn current_page(&self) -> usize {
-        self.list.logical_scroll_top().item_ix
+        let tops = self.page_tops(self.device);
+        let top = pan::content_y(&tops, self.list.logical_scroll_top());
+        pan::page_at(&tops, top + metrics::CONTROLS_CLEARANCE)
     }
 
     pub fn page_count(&self) -> usize {
@@ -542,9 +549,16 @@ impl Reader {
     /// reader was. The table of contents, the page field, and the sidebar's
     /// lists all jump through here.
     pub fn go_to_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        // The gap above the page shows too.
+        // The gap above the page shows too, as above the first page.
         let y = -f32::from(metrics::PAGE_GAP) / self.scale();
-        self.jump_to(Place { page, y }, cx);
+        self.land_at(Place { page, y }, cx);
+    }
+
+    /// Jumps so that `place` sits just under the reader's controls.
+    fn land_at(&mut self, place: Place, cx: &mut Context<Self>) {
+        let under = f32::from(metrics::CONTROLS_CLEARANCE) / self.scale();
+        let y = place.y - under;
+        self.jump_to(Place { y, ..place }, cx);
     }
 
     /// Jumps to `place` and remembers where the reader was, for Back.
@@ -573,15 +587,20 @@ impl Reader {
         let top = self.list.logical_scroll_top();
         Place {
             page: top.item_ix,
-            y: f32::from(top.offset_in_item - metrics::PAGE_GAP) / self.scale(),
+            y: f32::from(top.offset_in_item - gap_above(top.item_ix)) / self.scale(),
         }
     }
 
+    /// Puts `place` at the top of the view. It may be above its page, even
+    /// on the page before.
     fn scroll_to(&self, place: Place) {
-        self.list.scroll_to(ListOffset {
-            item_ix: place.page.min(self.page_count().saturating_sub(1)),
-            offset_in_item: (metrics::PAGE_GAP + px(place.y * self.scale())).max(px(0.)),
-        });
+        let tops = self.page_tops(self.device);
+        let page = place.page.min(self.page_count().saturating_sub(1));
+        let y = tops.get(page).copied().unwrap_or_default()
+            + gap_above(page)
+            + px(place.y * self.scale());
+        self.list
+            .scroll_to(pan::list_offset(&tops, y.max(Pixels::ZERO)));
     }
 
     /// The link under a page point (PDF user space), the newest on top.
@@ -623,7 +642,7 @@ impl Reader {
                             .ok();
                         })
                         .detach();
-                        self.jump_to(
+                        self.land_at(
                             Place {
                                 page: to,
                                 y: y - LANDING_ROOM,
@@ -722,7 +741,7 @@ impl Reader {
         self.zoom = zoom;
         let after = self.page_tops(self.device);
         let new_page = self.page_columns(page);
-        let y = pan::rezoom_y(&before, &after, metrics::PAGE_GAP, y) - at.y;
+        let y = pan::rezoom_y(&before, &after, gap_above(0), metrics::PAGE_GAP, y) - at.y;
         let x = match (old_page, new_page) {
             (Some(old), Some(new)) => pan::rezoom_x(x, old, new),
             _ => x,
@@ -1703,21 +1722,25 @@ impl Reader {
         // resampled.
         let scrolled = (self.scroll_x.get() * device).round() / device;
         let left = self.page_left(box_width) - scrolled;
-        let gaps = if last { 2. } else { 1. };
+        let below = if last {
+            metrics::PAGE_GAP
+        } else {
+            Pixels::ZERO
+        };
         // The row is as tall as `page_tops` says, and the page is moved
         // into place from the row's top left, so it can be wider than the
         // list.
         div()
             .relative()
             .w_full()
-            .h(px(box_height) + metrics::PAGE_GAP * gaps)
+            .h(gap_above(index) + px(box_height) + below)
             .child(
                 div()
                     .id(("page", index))
                     .role(Role::Image)
                     .aria_label(format!("Page {}", index + 1))
                     .relative()
-                    .top(metrics::PAGE_GAP)
+                    .top(gap_above(index))
                     .left(px(left))
                     .w(px(box_width))
                     .h(px(box_height))
@@ -1817,21 +1840,22 @@ impl Reader {
     }
 
     /// Where each page's row starts in the scrolling content, and at the
-    /// end the content's height: the gap above each page, the page, and
-    /// the gap under the last page, as `render_page` lays them out.
+    /// end the content's height: the gap above each page (taller above the
+    /// first), the page, and the gap under the last page, as `render_page`
+    /// lays them out.
     fn page_tops(&self, device: f32) -> Rc<[Pixels]> {
         let State::Open { sizes, .. } = &self.state else {
             return Rc::new([Pixels::ZERO]);
         };
-        let (scale, gap) = (self.scale(), metrics::PAGE_GAP);
+        let scale = self.scale();
         let mut top = Pixels::ZERO;
         let mut tops = vec![top];
-        for size in sizes {
-            top += gap + px(page_box(*size, scale, device).1);
+        for (page, size) in sizes.iter().enumerate() {
+            top += gap_above(page) + px(page_box(*size, scale, device).1);
             tops.push(top);
         }
         if let Some(end) = tops.last_mut().filter(|_| !sizes.is_empty()) {
-            *end += gap;
+            *end += metrics::PAGE_GAP;
         }
         tops.into()
     }
@@ -1876,8 +1900,7 @@ impl Render for Reader {
                 .into_any_element(),
             State::Open { .. } => div()
                 .size_full()
-                .flex()
-                .flex_col()
+                .relative()
                 .key_context(KEY_CONTEXT)
                 .track_focus(&self.focus)
                 .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy(cx)))
@@ -1893,11 +1916,9 @@ impl Render for Reader {
                 .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
                 .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_next(false, cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
-                .child(self.toolbar(window, cx))
                 .child(
                     div()
-                        .flex_1()
-                        .min_h_0()
+                        .size_full()
                         .relative()
                         .bg(background)
                         .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
@@ -1936,6 +1957,7 @@ impl Render for Reader {
                             width: px(self.content_width()),
                         })),
                 )
+                .child(self.controls(window, cx))
                 .into_any_element(),
         };
         div().size_full().bg(background).child(content)
@@ -2005,6 +2027,15 @@ impl ScrollbarHandle for PageScroll {
 /// True when `(x, y)` is inside `area`, both in PDF user space.
 fn contains(area: Rect, x: f32, y: f32) -> bool {
     (area.left..=area.right).contains(&x) && (area.bottom..=area.top).contains(&y)
+}
+
+/// The gap above a page in the scrolling content. Above the first page it
+/// is a page gap under the reader's controls, so they never cover it.
+fn gap_above(page: usize) -> Pixels {
+    match page {
+        0 => metrics::CONTROLS_CLEARANCE + metrics::PAGE_GAP,
+        _ => metrics::PAGE_GAP,
+    }
 }
 
 /// A page's box on screen in logical pixels: its size in points at `scale`,

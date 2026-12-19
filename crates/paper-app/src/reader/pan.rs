@@ -3,7 +3,9 @@
 //! stays where it was.
 //!
 //! The scrolling content is the column of pages: each page's row is the gap
-//! above it and the page, and the last row also has the gap under it.
+//! above it and the page, and the last row also has the gap under it. Above
+//! the first page the gap is taller, so the reader's controls do not cover
+//! it.
 //! `tops` holds where each row starts and, at the end, the content's
 //! height (see `Reader::page_tops`).
 
@@ -97,14 +99,21 @@ pub fn content_y(tops: &[Pixels], offset: ListOffset) -> Pixels {
 
 /// Where content height `y` goes when the rows change from `before` to
 /// `after`: a point on a page keeps its place on the page, and the gaps
-/// between pages keep their size.
-pub fn rezoom_y(before: &[Pixels], after: &[Pixels], gap: Pixels, y: Pixels) -> Pixels {
+/// between pages keep their size. `first` is the room above the first page,
+/// and `gap` the gap above each other page and under the last.
+pub fn rezoom_y(
+    before: &[Pixels],
+    after: &[Pixels],
+    first: Pixels,
+    gap: Pixels,
+    y: Pixels,
+) -> Pixels {
     if before.len() < 2 || before.len() != after.len() {
         return y;
     }
     let page = page_at(before, y);
-    let (old_top, old_height) = page_span(before, gap, page);
-    let (new_top, new_height) = page_span(after, gap, page);
+    let (old_top, old_height) = page_span(before, first, gap, page);
+    let (new_top, new_height) = page_span(after, first, gap, page);
     let into = y - old_top;
     if into <= px(0.) {
         new_top + into
@@ -116,10 +125,10 @@ pub fn rezoom_y(before: &[Pixels], after: &[Pixels], gap: Pixels, y: Pixels) -> 
 }
 
 /// The top of a page and its height, from the rows.
-fn page_span(tops: &[Pixels], gap: Pixels, page: usize) -> (Pixels, Pixels) {
+fn page_span(tops: &[Pixels], first: Pixels, gap: Pixels, page: usize) -> (Pixels, Pixels) {
     let last = page + 2 == tops.len();
     let below = if last { gap } else { px(0.) };
-    let top = tops[page] + gap;
+    let top = tops[page] + if page == 0 { first } else { gap };
     (top, (tops[page + 1] - below - top).max(px(1.)))
 }
 
@@ -235,20 +244,24 @@ mod tests {
         );
     }
 
-    /// Rows of a 100 px page and a 200 px page with 10 px gaps, doubled.
+    /// Rows of a 100 px page and a 200 px page, with 30 px of room above
+    /// the first and 10 px gaps after it, doubled.
     #[test]
     fn a_point_keeps_its_place_on_its_page_across_a_zoom() {
-        let gap = px(10.);
-        let before = [px(0.), px(110.), px(330.)];
-        let after = [px(0.), px(210.), px(630.)];
+        let (first, gap) = (px(30.), px(10.));
+        let before = [px(0.), px(130.), px(350.)];
+        let after = [px(0.), px(230.), px(650.)];
+        let rezoom = |y: f32| rezoom_y(&before, &after, first, gap, px(y));
         // 30 px into the second page, 15 % of it, stays at 15 %.
-        assert_eq!(rezoom_y(&before, &after, gap, px(150.)), px(280.));
+        assert_eq!(rezoom(170.), px(300.));
         // In the gap above it, the gap keeps its size.
-        assert_eq!(rezoom_y(&before, &after, gap, px(115.)), px(215.));
+        assert_eq!(rezoom(135.), px(235.));
         // In the gap under the last page.
-        assert_eq!(rezoom_y(&before, &after, gap, px(325.)), px(625.));
+        assert_eq!(rezoom(345.), px(645.));
         // The middle of the first page.
-        assert_eq!(rezoom_y(&before, &after, gap, px(60.)), px(110.));
+        assert_eq!(rezoom(80.), px(130.));
+        // In the room above the first page, the room keeps its size.
+        assert_eq!(rezoom(20.), px(20.));
     }
 
     #[test]

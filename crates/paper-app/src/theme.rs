@@ -114,12 +114,25 @@ pub mod metrics {
     pub const CAPTION_SIZE: Pixels = px(11.);
     pub const TOPICS_WIDTH: Pixels = px(480.);
     pub const TOPICS_LIST_HEIGHT: Pixels = px(320.);
-    /// The reader: space beside and between pages, and its toolbar.
+    /// The reader: space beside and between pages.
     pub const PAGE_MARGIN: Pixels = px(24.);
     pub const PAGE_GAP: Pixels = px(12.);
-    pub const TOOLBAR_HEIGHT: Pixels = px(40.);
-    pub const PAGE_FIELD_WIDTH: Pixels = px(48.);
+    /// The reader's controls: a capsule floating over the pages, this far
+    /// below the reader's top edge, and its buttons.
+    pub const CONTROLS_INSET: Pixels = px(16.);
+    pub const CONTROLS_HEIGHT: Pixels = px(36.);
+    pub const CONTROLS_PADDING: Pixels = px(6.);
+    /// As tall as gpui-component's small buttons, so the fields' wells and
+    /// the buttons line up.
+    pub const CONTROL_SIZE: Rems = rems(1.5);
+    /// From the reader's top edge to the capsule's bottom edge: the first
+    /// page starts a page gap under it, and jumps land under it.
+    pub const CONTROLS_CLEARANCE: Pixels = px(52.);
+    pub const PAGE_FIELD_WIDTH: Pixels = px(40.);
     pub const SEARCH_FIELD_WIDTH: Pixels = px(240.);
+    /// The narrowest the search field gets when the reader is too narrow
+    /// for all of it.
+    pub const SEARCH_FIELD_MIN_WIDTH: Pixels = px(120.);
     /// The note in a PDF's sidebar: the same text size and line height to
     /// edit and rendered, so switching keeps the text in place.
     pub const NOTE_TEXT_SIZE: Pixels = px(13.);
