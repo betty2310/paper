@@ -80,6 +80,8 @@ impl Reader {
         }
         reader.zoom = self.zoom;
         reader.width = self.width;
+        reader.device = self.device;
+        reader.scroll_x.set(self.scroll_x.get());
         reader.annotations = self.annotations.clone();
         reader.list.reset(sizes.len());
         reader.list.scroll_to(top);
