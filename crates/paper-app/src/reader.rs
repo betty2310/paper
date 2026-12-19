@@ -24,16 +24,17 @@
 
 mod history;
 mod live;
+mod pan;
 mod search;
 mod thumbnails;
 mod toolbar;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -49,6 +50,7 @@ use paper_pdf::{DocumentId, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, 
 
 use self::history::{History, Place};
 pub use self::live::{Revision, Source};
+use self::pan::{AxisLock, Step};
 use self::search::Search;
 use self::thumbnails::Thumbnails;
 use self::toolbar::Fields;
@@ -116,6 +118,8 @@ const LINGER: Duration = Duration::from_millis(300);
 const CITATION_SLOP: f32 = 1.;
 /// Pages checked under the pointer, from the one at the top of the screen.
 const PAGES_ON_SCREEN: usize = 8;
+/// How much ⌘-scrolling zooms: e raised to this times the pixels scrolled.
+const ZOOM_PER_PIXEL: f32 = 0.005;
 
 /// The paper's reference list, read once per tab.
 pub enum ReferenceList {
@@ -255,7 +259,15 @@ pub struct Reader {
     zoom: Zoom,
     /// The reader's width the fit-width zoom was made for.
     width: f32,
+    /// Device pixels per logical pixel in the last frame.
+    device: f32,
     list: ListState,
+    /// How far the pages are scrolled sideways, in logical pixels, when
+    /// the zoom makes them wider than the reader. The list scrolls up and
+    /// down; the reader moves the pages sideways itself. The horizontal
+    /// scroll bar shares it.
+    scroll_x: Rc<Cell<f32>>,
+    axis_lock: AxisLock,
     pages: HashMap<usize, PageImage>,
     rendering: HashSet<usize>,
     visible: Range<usize>,
@@ -452,7 +464,10 @@ impl Reader {
             title,
             zoom: Zoom::FitWidth,
             width: 0.,
+            device: 1.,
             list,
+            scroll_x: Rc::default(),
+            axis_lock: AxisLock::default(),
             pages: HashMap::new(),
             rendering: HashSet::new(),
             visible: 0..0,
@@ -664,30 +679,121 @@ impl Reader {
         (self.scale() * 100.).round() as u32
     }
 
+    /// Zooms on the middle of the view: the keys, the menu, and the
+    /// toolbar.
     pub fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        self.zoom_at(factor, None, cx);
+    }
+
+    /// Zooms on `anchor`, a window position such as the pointer's, or on
+    /// the middle of the view.
+    fn zoom_at(&mut self, factor: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let scale = (self.scale() * factor).clamp(metrics::MIN_ZOOM, metrics::MAX_ZOOM);
-        self.set_zoom(Zoom::Scale(scale), cx);
+        self.set_zoom(Zoom::Scale(scale), anchor, cx);
     }
 
     pub fn fit_width(&mut self, cx: &mut Context<Self>) {
-        self.set_zoom(Zoom::FitWidth, cx);
+        self.set_zoom(Zoom::FitWidth, None, cx);
     }
 
-    fn set_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
+    /// Changes the zoom and keeps the spot of the page at `anchor` (a
+    /// window position, or the middle of the view) where it is, as far as
+    /// the content reaches. Pages narrower than the view come to its middle.
+    fn set_zoom(&mut self, zoom: Zoom, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         if zoom == self.zoom {
             return;
         }
-        // Keep the page at the top of the screen in place.
-        let top = self.list.logical_scroll_top();
-        let before = self.scale();
+        if self.page_count() == 0 {
+            self.zoom = zoom;
+            cx.notify();
+            return;
+        }
+        let view = self.list.viewport_bounds();
+        let center = point(px(self.width / 2.), view.size.height / 2.);
+        let at = anchor
+            .map(|position| position - view.origin)
+            .filter(|at| at.y >= Pixels::ZERO && at.y <= view.size.height)
+            .unwrap_or(center);
+        let before = self.page_tops(self.device);
+        let y = pan::content_y(&before, self.list.logical_scroll_top()) + at.y;
+        let page = pan::page_at(&before, y);
+        let x = self.scroll_x.get() + f32::from(at.x);
+        let old_page = self.page_columns(page);
         self.zoom = zoom;
-        let ratio = self.scale() / before;
-        self.list.remeasure();
-        self.list.scroll_to(ListOffset {
-            item_ix: top.item_ix,
-            offset_in_item: top.offset_in_item * ratio,
-        });
+        let after = self.page_tops(self.device);
+        let new_page = self.page_columns(page);
+        let y = pan::rezoom_y(&before, &after, metrics::PAGE_GAP, y) - at.y;
+        let x = match (old_page, new_page) {
+            (Some(old), Some(new)) => pan::rezoom_x(x, old, new),
+            _ => x,
+        } - f32::from(at.x);
+        // Not `remeasure`: it keeps the old offset as a fraction of the
+        // page and scales the new one again.
+        self.list.remeasure_items(0..self.page_count());
+        self.scroll_view(x, y, &after, view.size.height);
         cx.notify();
+    }
+
+    /// A page's left edge and width in the scrolling content.
+    fn page_columns(&self, page: usize) -> Option<(f32, f32)> {
+        let State::Open { sizes, .. } = &self.state else {
+            return None;
+        };
+        let width = page_box(*sizes.get(page)?, self.scale(), self.device).0;
+        Some((self.page_left(width), width))
+    }
+
+    /// The left edge of a page `width` wide in the scrolling content.
+    fn page_left(&self, width: f32) -> f32 {
+        let margin = f32::from(metrics::PAGE_MARGIN);
+        pan::page_left(self.content_width(), width, margin, self.device)
+    }
+
+    /// Puts the view's top left at `(x, y)` in the content, kept inside
+    /// the content. `tops` are the rows from `page_tops`.
+    fn scroll_view(&mut self, x: f32, y: Pixels, tops: &[Pixels], height: Pixels) {
+        let end = tops.last().copied().unwrap_or_default() - height;
+        let y = y.min(end).max(Pixels::ZERO);
+        self.list.scroll_to(pan::list_offset(tops, y));
+        self.scroll_x.set(x.clamp(0., self.max_scroll_x()));
+    }
+
+    /// How far the pages can scroll sideways.
+    fn max_scroll_x(&self) -> f32 {
+        (self.content_width() - self.width).max(0.)
+    }
+
+    /// A scroll over the pages, before the list sees it. ⌘ zooms on the
+    /// pointer. Otherwise the gesture keeps one axis: up and down go to the
+    /// list, and sideways moves the pages here. Returns whether the event
+    /// is used up, so the list does not scroll too.
+    fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+        // The list's own line height, so a wheel notch scrolls as far
+        // either way.
+        let delta = event.delta.pixel_delta(px(20.));
+        if event.modifiers.secondary(cx) {
+            // A notch of a wheel is about 10 %.
+            let factor = (f32::from(delta.y) * ZOOM_PER_PIXEL).exp();
+            if factor != 1. {
+                self.zoom_at(factor, Some(event.position), cx);
+            }
+            return true;
+        }
+        match self
+            .axis_lock
+            .step(delta, event.touch_phase, Instant::now())
+        {
+            Step::Vertical => false,
+            Step::Undecided => true,
+            Step::Horizontal(dx) => {
+                let x = (self.scroll_x.get() - f32::from(dx)).clamp(0., self.max_scroll_x());
+                if x != self.scroll_x.get() {
+                    self.scroll_x.set(x);
+                    cx.notify();
+                }
+                true
+            }
+        }
     }
 
     /// Gives back the bitmaps of pages far from the screen.
@@ -1593,20 +1699,26 @@ impl Reader {
             .filter(|landing| landing.page == index)
             .map(|landing| landing_mark(landing, box_height / size.height, cx));
         let page_bounds = self.page_bounds.clone();
-        // Centered on a whole device pixel, so the bitmap is not resampled.
-        let left = (((self.content_width() - box_width) / 2. * device).floor() / device)
-            .max(f32::from(metrics::PAGE_MARGIN));
+        // Moved sideways by whole device pixels, so the bitmap is not
+        // resampled.
+        let scrolled = (self.scroll_x.get() * device).round() / device;
+        let left = self.page_left(box_width) - scrolled;
+        let gaps = if last { 2. } else { 1. };
+        // The row is as tall as `page_tops` says, and the page is moved
+        // into place from the row's top left, so it can be wider than the
+        // list.
         div()
+            .relative()
             .w_full()
-            .pl(px(left))
-            .pt(metrics::PAGE_GAP)
-            .when(last, |page| page.pb(metrics::PAGE_GAP))
+            .h(px(box_height) + metrics::PAGE_GAP * gaps)
             .child(
                 div()
                     .id(("page", index))
                     .role(Role::Image)
                     .aria_label(format!("Page {}", index + 1))
                     .relative()
+                    .top(metrics::PAGE_GAP)
+                    .left(px(left))
                     .w(px(box_width))
                     .h(px(box_height))
                     .bg(white())
@@ -1676,6 +1788,34 @@ impl Reader {
             .into_any_element()
     }
 
+    /// Sees each scroll over the pages before the list does: its listener
+    /// is added after the list's, and the bubble phase runs the last added
+    /// first. Cards and bars drawn over the pages come later still, so they
+    /// scroll on their own.
+    fn scroll_listener(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let reader = cx.entity().downgrade();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || !hitbox.should_handle_scroll(window) {
+                        return;
+                    }
+                    let used = reader
+                        .update(cx, |reader, cx| reader.scroll(event, cx))
+                        .unwrap_or(false);
+                    if used {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     /// Where each page's row starts in the scrolling content, and at the
     /// end the content's height: the gap above each page, the page, and
     /// the gap under the last page, as `render_page` lays them out.
@@ -1710,12 +1850,17 @@ impl Reader {
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = metrics::center_width(window.viewport_size().width, cx);
-        if (width - self.width).abs() >= 0.5 {
+        let device = window.scale_factor();
+        if (width - self.width).abs() >= 0.5 || device != self.device {
             self.width = width;
+            self.device = device;
             if self.zoom == Zoom::FitWidth {
                 self.list.remeasure();
             }
         }
+        // A wider window or a lower zoom leaves less to scroll sideways.
+        self.scroll_x
+            .set(self.scroll_x.get().min(self.max_scroll_x()));
         let theme = cx.theme();
         let background = theme.muted;
         let muted = theme.muted_foreground;
@@ -1756,7 +1901,7 @@ impl Render for Reader {
                         .relative()
                         .bg(background)
                         .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
-                            this.zoom_by(1. + event.delta, cx);
+                            this.zoom_at(1. + event.delta, Some(event.position), cx);
                         }))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1775,21 +1920,20 @@ impl Render for Reader {
                         .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
                         .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
                         .child(
-                            // A page zoomed wider than the reader scrolls sideways.
-                            div().id("pages").size_full().overflow_x_scroll().child(
-                                list(
-                                    self.list.clone(),
-                                    cx.processor(|this, index, window, cx| {
-                                        this.render_page(index, window, cx)
-                                    }),
-                                )
-                                .h_full()
-                                .w(px(self.content_width())),
-                            ),
+                            list(
+                                self.list.clone(),
+                                cx.processor(|this, index, window, cx| {
+                                    this.render_page(index, window, cx)
+                                }),
+                            )
+                            .size_full(),
                         )
-                        .child(Scrollbar::vertical(&PageScroll {
+                        .child(self.scroll_listener(cx))
+                        .child(Scrollbar::new(&PageScroll {
                             list: self.list.clone(),
-                            tops: self.page_tops(window.scale_factor()),
+                            tops: self.page_tops(device),
+                            x: self.scroll_x.clone(),
+                            width: px(self.content_width()),
                         })),
                 )
                 .into_any_element(),
@@ -1798,15 +1942,20 @@ impl Render for Reader {
     }
 }
 
-/// The reader's scrollbar. GPUI's list counts a page it has not laid out
+/// The reader's scroll bars. GPUI's list counts a page it has not laid out
 /// yet as 0 px tall, so its own scrollbar knows only the pages drawn so far,
 /// and its thumb is too long and too low. The reader knows every page's
-/// height from its size and the zoom, so the thumb comes from those.
+/// height from its size and the zoom, so the thumb comes from those. The
+/// horizontal bar shows when the zoom makes the pages wider than the view.
 #[derive(Clone)]
 struct PageScroll {
     list: ListState,
     /// From `Reader::page_tops`.
     tops: Rc<[Pixels]>,
+    /// `Reader::scroll_x`.
+    x: Rc<Cell<f32>>,
+    /// From `Reader::content_width`.
+    width: Pixels,
 }
 
 impl PageScroll {
@@ -1821,28 +1970,27 @@ impl ScrollbarHandle for PageScroll {
     }
 
     fn offset(&self) -> Point<Pixels> {
-        let top = self.list.logical_scroll_top();
-        let start = self.tops.get(top.item_ix).copied().unwrap_or_default();
-        point(Pixels::ZERO, -(start + top.offset_in_item))
+        let y = pan::content_y(&self.tops, self.list.logical_scroll_top());
+        point(px(-self.x.get()), -y)
     }
 
     fn set_offset(&self, offset: Point<Pixels>) {
-        let pages = self.tops.len().saturating_sub(1);
-        if pages == 0 {
+        if self.tops.len() < 2 {
             return;
         }
-        let end = (self.height() - self.viewport_bounds().size.height).max(Pixels::ZERO);
+        let view = self.viewport_bounds().size;
+        let end = (self.width - view.width).max(Pixels::ZERO);
+        self.x.set(f32::from((-offset.x).clamp(Pixels::ZERO, end)));
+        let end = (self.height() - view.height).max(Pixels::ZERO);
         let y = (-offset.y).clamp(Pixels::ZERO, end);
-        // The last page whose row starts at or above `y`.
-        let page = (self.tops.partition_point(|top| *top <= y) - 1).min(pages - 1);
-        self.list.scroll_to(ListOffset {
-            item_ix: page,
-            offset_in_item: y - self.tops[page],
-        });
+        self.list.scroll_to(pan::list_offset(&self.tops, y));
     }
 
     fn content_size(&self) -> Size<Pixels> {
-        size(self.viewport_bounds().size.width, self.height())
+        size(
+            self.width.max(self.viewport_bounds().size.width),
+            self.height(),
+        )
     }
 
     fn start_drag(&self) {
@@ -2035,6 +2183,8 @@ mod tests {
             list: ListState::new(3, ListAlignment::Top, px(800.)),
             // Rows of 100, 200, and 50 px.
             tops: [px(0.), px(100.), px(300.), px(350.)].into(),
+            x: Default::default(),
+            width: px(0.),
         };
         for (y, page, in_page) in [(0., 0, 0.), (99., 0, 99.), (100., 1, 0.), (250., 1, 150.)] {
             scroll.set_offset(point(px(0.), px(-y)));
