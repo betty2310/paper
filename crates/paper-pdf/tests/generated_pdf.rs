@@ -6,13 +6,14 @@
 
 use std::path::{Path, PathBuf};
 
-use paper_pdf::{Area, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect};
+use paper_pdf::{Area, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, Renderer};
 
 /// Two pages. Page 0 is 300 × 400 pt with a black 100 pt square in its
 /// bottom left corner, a red 40 pt square from (250, 350), the word "Hi" in
 /// 20 pt Helvetica from (150, 50), and
 /// three links: a named destination, a URI, and a GoTo action. Page 1 is
-/// 200 × 100 pt, turned 90°. The outline has an entry with a child, then a
+/// 200 × 100 pt, turned 90°, with a black 20 pt square in its bottom left
+/// corner before the turn. The outline has an entry with a child, then a
 /// second top level entry.
 fn write_pdf(path: &Path) {
     let content = "0 0 0 rg 0 0 100 100 re f 1 0 0 rg 250 350 40 40 re f 0 0 0 rg BT /F1 20 Tf 150 50 Td (Hi) Tj ET";
@@ -26,7 +27,7 @@ fn write_pdf(path: &Path) {
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 5 0 R \
          /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> \
          /Annots [6 0 R 7 0 R 13 0 R] >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 90 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 90 /Contents 14 0 R >>",
         &stream,
         "<< /Type /Annot /Subtype /Link /Rect [150 300 250 320] /Dest (target) >>",
         "<< /Type /Annot /Subtype /Link /Rect [150 200 250 220] /A << /S /URI /URI (https://arxiv.org/) >> >>",
@@ -36,6 +37,7 @@ fn write_pdf(path: &Path) {
         "<< /Title (Second) /Parent 8 0 R /Prev 9 0 R /Dest [4 0 R /Fit] >>",
         "<< /Names [(target) [4 0 R /XYZ 0 100 0]] >>",
         "<< /Type /Annot /Subtype /Link /Rect [150 100 250 120] /A << /S /GoTo /D [4 0 R /Fit] >> >>",
+        "<< /Length 23 >>\nstream\n0 0 0 rg 0 0 20 20 re f\nendstream",
     ];
     let mut pdf = String::from("%PDF-1.7\n");
     let mut offsets = Vec::new();
@@ -102,6 +104,18 @@ fn reads_pages_links_and_outline() {
     assert_eq!(pixel(&bitmap, 590, 10), clear);
     // Red is the third byte: PDFium must not reverse the order to RGBA.
     assert_eq!(pixel(&bitmap, 540, 40), [0, 0, 255, 255]);
+    // macOS draws with PDFKit, as Preview does.
+    let renderer = match cfg!(target_os = "macos") {
+        true => Renderer::PdfKit,
+        false => Renderer::Pdfium,
+    };
+    assert_eq!(bitmap.renderer, renderer);
+
+    // Turned 90° clockwise, the square's corner is the top left.
+    let turned = pdf.render(document, 1, 100, 200).unwrap();
+    assert_eq!(pixel(&turned, 5, 5), black);
+    assert_eq!(pixel(&turned, 5, 195), clear);
+    assert_eq!(pixel(&turned, 95, 5), clear);
 
     // The bottom left 100 × 100 px of the page at 150 × 200 px: the black
     // square fills its bottom left quarter. A flipped y axis would cut the
