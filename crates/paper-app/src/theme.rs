@@ -91,6 +91,13 @@ pub mod metrics {
     pub const TITLE_FONT: &str = "DejaVu Serif";
     /// GPUI resolves this to each system's interface font.
     pub const INTERFACE_FONT: &str = ".SystemUIFont";
+    /// The interface's text, set at the root of each window.
+    pub const TEXT_SIZE: Pixels = px(13.);
+    /// gpui-component sizes its menus, buttons, fields, and dialogs in rems,
+    /// and draws them as designed, on whole pixels, at a 16 px rem: menus get
+    /// 14 px text on 26 px rows. A 13 px rem drew them at 81%, with 11.4 px
+    /// menu text. The rem is not the text size; see `TEXT_SIZE`.
+    pub const REM_SIZE: Pixels = px(16.);
     /// Room for the traffic lights on macOS at the start of the top row.
     /// Elsewhere the window controls sit at the end of the last column.
     #[cfg(target_os = "macos")]
@@ -111,7 +118,7 @@ pub mod metrics {
     pub const SECTION_GAP: Pixels = px(20.);
     pub const ROW_HEIGHT: Pixels = px(40.);
     pub const FIELD_WIDTH: Pixels = px(240.);
-    pub const CAPTION_SIZE: Pixels = px(11.);
+    pub const CAPTION_SIZE: Pixels = px(12.);
     pub const TOPICS_WIDTH: Pixels = px(480.);
     pub const TOPICS_LIST_HEIGHT: Pixels = px(320.);
     /// The reader: space beside and between pages.
@@ -501,7 +508,7 @@ fn apply(cx: &mut App) {
     let family = interface_font(cx);
     Theme::update(cx, |theme| {
         theme.font_family = family;
-        theme.font_size = px(13.);
+        theme.font_size = metrics::REM_SIZE;
     });
 }
 

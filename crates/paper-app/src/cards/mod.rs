@@ -165,9 +165,9 @@ pub fn card(
         .child(
             div()
                 .px(px(2.))
-                .h(px(15.))
-                .text_size(px(11.))
-                .line_height(px(15.))
+                .h(px(16.))
+                .text_size(px(12.))
+                .line_height(px(16.))
                 .text_color(theme.muted_foreground)
                 .truncate()
                 .child(meta),
@@ -175,17 +175,17 @@ pub fn card(
         .when_some(folder_line(item, cx), |card, line| {
             card.child(
                 line.px(px(2.))
-                    .h(px(15.))
-                    .text_size(px(11.))
-                    .line_height(px(15.)),
+                    .h(px(16.))
+                    .text_size(px(12.))
+                    .line_height(px(16.)),
             )
         })
         .when_some(labels_line(labels, cx), |card, line| {
             card.child(
                 line.px(px(2.))
-                    .h(px(15.))
-                    .text_size(px(11.))
-                    .line_height(px(15.)),
+                    .h(px(16.))
+                    .text_size(px(12.))
+                    .line_height(px(16.)),
             )
         })
 }

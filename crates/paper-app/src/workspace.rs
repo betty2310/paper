@@ -2275,7 +2275,7 @@ impl Workspace {
                             .child(div().text_size(px(12.)).line_clamp(3).child(text))
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .text_color(muted)
                                     .child(format!("Page {}", page + 1)),
                             ),
@@ -3567,6 +3567,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .text_color(foreground)
+            .text_size(metrics::TEXT_SIZE)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))

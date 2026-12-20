@@ -351,8 +351,10 @@ pub fn inspector(
             .children(detail.tags.iter().map(|tag| {
                 let color = tag.color.as_deref().and_then(parse_hex).unwrap_or(muted);
                 div()
-                    .px(px(8.))
-                    .py(px(2.))
+                    .h(px(24.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
                     .rounded_full()
                     .text_size(px(12.))
                     .bg(color.opacity(0.16))
@@ -485,7 +487,7 @@ fn file_entry(
         .gap(px(2.))
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(muted)
                 .child(caption),

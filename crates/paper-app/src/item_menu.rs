@@ -35,6 +35,11 @@ pub const REVEAL_PDF_COMMAND: &str = if cfg!(target_os = "macos") {
     "Show PDF in File Manager"
 };
 
+/// The Collections and Tags submenus list the user's names, which can be
+/// long. Past this width a name ends in an ellipsis, so the submenu opens
+/// beside the menu and does not cover the library.
+const NAMES_MAX_WIDTH: Pixels = px(320.);
+
 /// Whether the paper counts as read: its PDF was opened, the same rule as
 /// the Unread list.
 pub fn is_read(item: &ItemRow) -> bool {
@@ -228,7 +233,8 @@ pub fn build(
                     (node, member)
                 })
                 .collect();
-            move |mut menu, _, _| {
+            move |menu, _, _| {
+                let mut menu = menu.max_w(NAMES_MAX_WIDTH);
                 for (node, member) in &member {
                     let change = Membership::Collection {
                         id: node.id.clone(),
@@ -258,7 +264,8 @@ pub fn build(
                     (tag, tagged)
                 })
                 .collect();
-            move |mut menu, _, _| {
+            move |menu, _, _| {
+                let mut menu = menu.max_w(NAMES_MAX_WIDTH);
                 for (tag, tagged) in &tagged {
                     let change = Membership::Tag {
                         name: tag.name.clone(),

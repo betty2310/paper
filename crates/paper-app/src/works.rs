@@ -412,7 +412,7 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
         .items_center()
         .gap(px(6.))
         .h(px(18.))
-        .text_size(metrics::CAPTION_SIZE)
+        .text_size(px(11.))
         .text_color(muted)
         .when(card.can_back, |row| {
             let on = on.clone();

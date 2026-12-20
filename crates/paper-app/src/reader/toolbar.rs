@@ -346,7 +346,7 @@ impl Reader {
                         .id("matches")
                         .role(Role::Status)
                         .whitespace_nowrap()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(muted)
                         .child(count),
                 )

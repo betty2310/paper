@@ -516,7 +516,7 @@ impl Render for SettingsView {
             .flex_col()
             .bg(background)
             .text_color(foreground)
-            .text_size(px(13.))
+            .text_size(metrics::TEXT_SIZE)
             .child(
                 div()
                     .flex_none()
@@ -724,7 +724,7 @@ fn caption(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .px(px(10.))
         .py(px(8.))
         .text_size(metrics::CAPTION_SIZE)
-        .line_height(px(14.))
+        .line_height(px(16.))
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
         .into_any_element()
@@ -877,7 +877,7 @@ impl Render for TopicsEditor {
             .child(
                 div()
                     .text_size(metrics::CAPTION_SIZE)
-                    .line_height(px(14.))
+                    .line_height(px(16.))
                     .text_color(muted)
                     .child(TOPICS_HELP),
             )
