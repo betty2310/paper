@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepares an Amp orb (Debian 12) for work on the Rust engine.
+# Prepares an Amp orb (Debian 12 or 13) for work on the Rust engine.
 # Runs on a fresh orb and again on stale snapshots, so every step is idempotent.
 # The macOS package cannot build here; it builds on a Mac.
 set -euo pipefail
@@ -7,6 +7,21 @@ cd "$(dirname "$0")/.."
 
 step() { echo "==> $1"; SECONDS=0; }
 done_step() { echo "    (${SECONDS}s)"; }
+
+step "System packages"
+# GPUI links against xkbcommon on Linux. The orb has only the runtime
+# libraries, not the unversioned .so files that the linker needs.
+packages=(libxkbcommon-dev libxkbcommon-x11-dev)
+missing=()
+for package in "${packages[@]}"; do
+  dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "ok installed" \
+    || missing+=("$package")
+done
+if ((${#missing[@]})); then
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
+fi
+done_step
 
 step "Rust toolchain"
 if ! command -v rustup >/dev/null 2>&1 && [[ ! -x "$HOME/.cargo/bin/rustup" ]]; then
