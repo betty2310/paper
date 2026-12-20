@@ -8,8 +8,11 @@
 //! contents, its highlights, the paper's notes, and its references, and it
 //! has no inspector. Both side panels can be hidden.
 
+mod presentation;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -263,6 +266,8 @@ pub struct Workspace {
     live_files: HashMap<String, (PathBuf, Task<()>)>,
     /// The reader tab in front, or `None` for the library.
     front: Option<usize>,
+    presentation: Option<presentation::Presentation>,
+    platform: Rc<dyn Platform>,
     left_open: bool,
     /// Whether the Library tab shows the inspector. A reader tab has none.
     right_open: bool,
@@ -311,9 +316,12 @@ impl Workspace {
         engine: Arc<Engine>,
         pdf: Option<Pdf>,
         launch: crate::Launch,
+        platform: Rc<dyn Platform>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_window_bounds(window, Self::presentation_bounds_changed)
+            .detach();
         let (sender, receiver) = async_channel::unbounded();
         engine.set_observer(Arc::new(ChannelObserver(sender)));
         let events = cx.spawn_in(window, async move |this, cx| {
@@ -428,6 +436,8 @@ impl Workspace {
             readers: Vec::new(),
             live_files: HashMap::new(),
             front: None,
+            presentation: None,
+            platform,
             left_open: true,
             right_open: true,
             sidebar_width,
@@ -1259,14 +1269,14 @@ impl Workspace {
     /// The sidebar's top row: room for the traffic lights, the button that
     /// hides the sidebar, and at its end the buttons that add a paper by
     /// DOI and open the command palette.
-    fn sidebar_header(&self) -> impl IntoElement {
+    fn sidebar_header(&self, window: &Window) -> impl IntoElement {
         Self::top_row(false).child(
             div()
                 .flex_1()
                 .h_full()
                 .flex()
                 .items_center()
-                .pl(metrics::TITLE_BAR_START)
+                .pl(metrics::title_bar_start(window))
                 .pr(metrics::GAP)
                 .child(Self::panel_button(
                     "hide-sidebar",
@@ -1298,7 +1308,12 @@ impl Workspace {
     /// the others are quiet until hovered, with a thin line between them. On
     /// the Library tab, the sort menu and the Grid and List switch sit at
     /// the end.
-    fn tab_bar(&self, window_controls: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tab_bar(
+        &self,
+        window_controls: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let (bar, border, idle_fg, active_fg, hover) = (
             theme.background,
@@ -1449,12 +1464,13 @@ impl Workspace {
                     .gap(px(2.))
                     .px(metrics::GAP)
                     .when(!self.left_open, |row| {
-                        row.pl(metrics::TITLE_BAR_START).child(Self::panel_button(
-                            "show-sidebar",
-                            Lucide::PanelLeft,
-                            "Show Sidebar",
-                            ToggleLeftPanel,
-                        ))
+                        row.pl(metrics::title_bar_start(window))
+                            .child(Self::panel_button(
+                                "show-sidebar",
+                                Lucide::PanelLeft,
+                                "Show Sidebar",
+                                ToggleLeftPanel,
+                            ))
                     })
                     .child(
                         div()
@@ -1616,7 +1632,7 @@ impl Workspace {
             .flex_col()
             .bg(crate::theme::sidebar_background(cx))
             .text_color(cx.theme().sidebar_foreground)
-            .child(self.sidebar_header())
+            .child(self.sidebar_header(window))
             .child(body)
     }
 
@@ -3480,6 +3496,13 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(show) = &self.presentation {
+            // Keep even late library notifications behind the slides.
+            let stage = self.render_presentation(show, window, cx);
+            return div()
+                .size_full()
+                .child(deferred(stage).with_priority(usize::MAX));
+        }
         #[cfg(feature = "bench")]
         if let Some(bench) = &self.bench {
             use crate::bench::Scroll;
@@ -3572,6 +3595,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::fit_width))
+            .on_action(cx.listener(Self::present))
             .on_action(cx.listener(Self::close_front_tab))
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::next_tab))
@@ -3721,7 +3745,7 @@ impl Render for Workspace {
                             this.import(paths, window, cx)
                         }
                     }))
-                    .child(self.tab_bar(!right_visible, cx))
+                    .child(self.tab_bar(!right_visible, window, cx))
                     .child(div().flex_1().min_h_0().bg(content).child(center)),
             )
             .when(right_visible, |root| root.child(self.inspector_panel(cx)))

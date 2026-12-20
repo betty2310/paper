@@ -68,6 +68,7 @@ gpui_kit::assets::icon_assets!(
         Files,
         // Full screen.
         Fullscreen,
+        Presentation,
     ]
 );
 

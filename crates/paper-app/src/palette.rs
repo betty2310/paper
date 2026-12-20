@@ -515,6 +515,7 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
             action("Zoom In", IconName::Plus, ZoomIn),
             action("Zoom Out", IconName::Minus, ZoomOut),
             action("Fit Width", IconName::Maximize, FitWidth),
+            action("Present", Lucide::Presentation, crate::Present),
             action("Close Tab", IconName::Close, CloseTab),
         ]);
     }

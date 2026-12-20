@@ -100,10 +100,13 @@ pub mod metrics {
     pub const REM_SIZE: Pixels = px(16.);
     /// Room for the traffic lights on macOS at the start of the top row.
     /// Elsewhere the window controls sit at the end of the last column.
-    #[cfg(target_os = "macos")]
-    pub const TITLE_BAR_START: Pixels = px(84.);
-    #[cfg(not(target_os = "macos"))]
-    pub const TITLE_BAR_START: Pixels = px(8.);
+    pub fn title_bar_start(window: &gpui_kit::Window) -> Pixels {
+        if cfg!(target_os = "macos") && !window.is_fullscreen() {
+            px(84.)
+        } else {
+            GAP
+        }
+    }
     /// The Settings window.
     pub const SETTINGS_WIDTH: Pixels = px(520.);
     pub const SETTINGS_HEIGHT: Pixels = px(520.);

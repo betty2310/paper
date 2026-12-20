@@ -27,6 +27,7 @@ mod history;
 mod live;
 mod pan;
 mod search;
+mod slide;
 mod thumbnails;
 mod toolbar;
 
@@ -559,6 +560,12 @@ impl Reader {
     pub fn current_page(&self) -> usize {
         let tops = self.page_tops(self.device);
         let top = pan::content_y(&tops, self.list.logical_scroll_top());
+        // A short final slide cannot scroll as far as the controls. At the
+        // bottom, keep its number for the toolbar and the next presentation.
+        let bottom = top + self.list.viewport_bounds().size.height;
+        if top > Pixels::ZERO && tops.last().is_some_and(|end| bottom >= *end) {
+            return self.page_count().saturating_sub(1);
+        }
         pan::page_at(&tops, top + metrics::CONTROLS_CLEARANCE)
     }
 

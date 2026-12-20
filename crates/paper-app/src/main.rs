@@ -68,6 +68,7 @@ actions!(
         ZoomIn,
         ZoomOut,
         FitWidth,
+        Present,
         ToggleLeftPanel,
         ToggleRightPanel,
         /// Makes the window fill the screen, or ends that.
@@ -231,7 +232,9 @@ fn main() {
     #[cfg(windows)]
     std::thread::spawn(open_files::register_pdf_handler);
 
-    let app = gpui_kit::application().with_assets(icons::Assets);
+    // Only the platform exposes the idle pointer control for presentations.
+    let platform = gpui_kit::platform::current_platform(false);
+    let app = Application::with_platform(platform.clone()).with_assets(icons::Assets);
     // macOS sends PDFs opened from Finder or dropped on the Dock icon here,
     // at launch and while the app runs.
     app.on_open_urls(move |urls| {
@@ -289,7 +292,7 @@ fn main() {
             move |window, cx| {
                 theme::follow_system(window, cx);
                 window.defer(cx, theme::show_window_blur);
-                cx.new(|cx| workspace::Workspace::new(engine, pdf, launch, window, cx))
+                cx.new(|cx| workspace::Workspace::new(engine, pdf, launch, platform, window, cx))
             },
         )
         .detach_and_log_err(cx);
@@ -406,6 +409,7 @@ fn view_menu() -> Vec<MenuItem> {
         MenuItem::action("Zoom In", ZoomIn),
         MenuItem::action("Zoom Out", ZoomOut),
         MenuItem::action("Fit Width", FitWidth),
+        MenuItem::action("Present", Present),
         MenuItem::separator(),
         MenuItem::action("Toggle Sidebar", ToggleLeftPanel),
         MenuItem::action("Toggle Inspector", ToggleRightPanel),
@@ -441,6 +445,15 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("+"), ZoomIn, None),
         KeyBinding::new(primary!("-"), ZoomOut, None),
         KeyBinding::new(primary!("0"), FitWidth, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-f"
+            } else {
+                "f5"
+            },
+            Present,
+            None,
+        ),
         KeyBinding::new(primary!("b"), ToggleLeftPanel, None),
         KeyBinding::new(primary!("alt-b"), ToggleRightPanel, None),
         KeyBinding::new(primary!("c"), CopySelection, None),
