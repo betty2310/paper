@@ -26,8 +26,8 @@ use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, CheckForUpdates, CloseTab, CopyBibtex, CopyDoi,
     DeletePaper, EditPaper, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, MergeDuplicates,
     NewCollection, NewPaper, NextTab, OpenPdf, OpenSelected, OpenSettings, PreviousTab, Quit,
-    RenamePaper, RetryLookup, RevealPdf, TagWithTopics, ToggleFavorite, ToggleRead, ZoomIn,
-    ZoomOut,
+    RenamePaper, RetryLookup, RevealPdf, TagWithTopics, ToggleFavorite, ToggleFullScreen,
+    ToggleRead, ZoomIn, ZoomOut,
 };
 
 /// A query that starts with this lists only commands.
@@ -537,7 +537,10 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
             MergeDuplicates,
         ));
     }
-    commands.push(action("New Collection", Lucide::FolderPlus, NewCollection));
+    commands.extend([
+        action("New Collection", Lucide::FolderPlus, NewCollection),
+        action("Toggle Full Screen", Lucide::Fullscreen, ToggleFullScreen),
+    ]);
     let fixed: [(&str, Icon, Scope); 5] = [
         ("All Papers", IconName::BookOpen.into(), Scope::All),
         ("Unread", IconName::Eye.into(), Scope::Unread),

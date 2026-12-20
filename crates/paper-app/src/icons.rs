@@ -66,6 +66,8 @@ gpui_kit::assets::icon_assets!(
         TextCursorInput,
         // Duplicate PDFs.
         Files,
+        // Full screen.
+        Fullscreen,
     ]
 );
 

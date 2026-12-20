@@ -70,6 +70,8 @@ actions!(
         FitWidth,
         ToggleLeftPanel,
         ToggleRightPanel,
+        /// Makes the window fill the screen, or ends that.
+        ToggleFullScreen,
         CopySelection,
         HighlightSelection,
         OpenSettings,
@@ -383,17 +385,7 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Find Next", reader::FindNext),
             MenuItem::action("Find Previous", reader::FindPrevious),
         ]),
-        Menu::new("View").items([
-            MenuItem::action("Command Palette", ToggleCommandPalette),
-            MenuItem::separator(),
-            MenuItem::action("Zoom In", ZoomIn),
-            MenuItem::action("Zoom Out", ZoomOut),
-            MenuItem::action("Fit Width", FitWidth),
-            MenuItem::separator(),
-            MenuItem::action("Toggle Sidebar", ToggleLeftPanel),
-            MenuItem::action("Toggle Inspector", ToggleRightPanel),
-            MenuItem::action("Toggle Note Preview", ToggleNotePreview),
-        ]),
+        Menu::new("View").items(view_menu()),
         Menu::new("Go").items([
             MenuItem::action("Back", reader::GoBack),
             MenuItem::action("Forward", reader::GoForward),
@@ -405,6 +397,30 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Show Previous Tab", PreviousTab),
         ]),
     ]);
+}
+
+fn view_menu() -> Vec<MenuItem> {
+    let mut items = vec![
+        MenuItem::action("Command Palette", ToggleCommandPalette),
+        MenuItem::separator(),
+        MenuItem::action("Zoom In", ZoomIn),
+        MenuItem::action("Zoom Out", ZoomOut),
+        MenuItem::action("Fit Width", FitWidth),
+        MenuItem::separator(),
+        MenuItem::action("Toggle Sidebar", ToggleLeftPanel),
+        MenuItem::action("Toggle Inspector", ToggleRightPanel),
+        MenuItem::action("Toggle Note Preview", ToggleNotePreview),
+    ];
+    // AppKit adds its own Enter Full Screen item, with the system's
+    // shortcut, when no item calls `toggleFullScreen:`. A GPUI item cannot
+    // call it, so on macOS a Paper item would show beside AppKit's.
+    if !cfg!(target_os = "macos") {
+        items.extend([
+            MenuItem::separator(),
+            MenuItem::action("Toggle Full Screen", ToggleFullScreen),
+        ]);
+    }
+    items
 }
 
 /// Every shortcut, with the platform's main modifier.
@@ -450,6 +466,18 @@ fn key_bindings() -> Vec<KeyBinding> {
             Some("!Input"),
         ),
     ];
+    // F11 as in Windows and Linux readers. On macOS, AppKit's menu item
+    // (see `view_menu`) has Globe-F, but ⌃⌘F, the shortcut Apple documents,
+    // never reaches AppKit past GPUI's view.
+    bindings.push(KeyBinding::new(
+        if cfg!(target_os = "macos") {
+            "ctrl-cmd-f"
+        } else {
+            "f11"
+        },
+        ToggleFullScreen,
+        None,
+    ));
     bindings.extend(reader::key_bindings());
     bindings
 }

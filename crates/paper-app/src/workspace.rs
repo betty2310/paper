@@ -48,8 +48,8 @@ use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper,
     Find, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, MergeDuplicates, NewCollection, NewPaper,
     NextTab, OpenPdf, OpenSelected, PreviousTab, RenamePaper, RetryLookup, RevealPdf, ShowCommands,
-    TagWithTopics, ToggleCommandPalette, ToggleFavorite, ToggleLeftPanel, ToggleNotePreview,
-    ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
+    TagWithTopics, ToggleCommandPalette, ToggleFavorite, ToggleFullScreen, ToggleLeftPanel,
+    ToggleNotePreview, ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
 };
 
 /// What a reader tab's sidebar shows.
@@ -3578,6 +3578,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_left_panel))
             .on_action(cx.listener(Self::toggle_right_panel))
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::toggle_command_palette))
             .on_action(cx.listener(Self::show_commands))
