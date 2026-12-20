@@ -9,9 +9,11 @@
 //! Pages that leave the screen give their bitmaps back to the GPU.
 //!
 //! The user selects text on one page with the mouse and highlights it from
-//! the floating bar or with ⇧⌘H. The selection and the highlights paint
-//! between the white page and its bitmap, which is transparent where the
-//! page has no ink, so the text stays black on top of them.
+//! the floating bar or with ⇧⌘H. The highlights paint between the white
+//! page and its bitmap, which is transparent where the page has no ink, so
+//! the text stays black on top of them. The selection paints over the
+//! bitmap in a translucent tint, so a PDF that fills its page or a block
+//! (as Typst's `page(fill: ..)` does) cannot hide it.
 //!
 //! DOIs and arXiv IDs printed on a page get a thin underline. Resting the
 //! pointer on one, on an in-text citation, or on an entry of the reference
@@ -217,6 +219,17 @@ struct PageImage {
     /// The bitmap's size in pixels.
     size: (u32, u32),
     image: Arc<RenderImage>,
+}
+
+/// What a page paints besides its bitmap, as boxes in the page's logical
+/// pixels.
+struct PageMarks {
+    /// Highlights, search matches, and printed identifiers, under the ink.
+    under_ink: Vec<Div>,
+    /// The selection, over the ink.
+    selection: Vec<Div>,
+    /// The box and target of the floating bar, when it belongs to the page.
+    bar: Option<(Bounds<Pixels>, BarTarget)>,
 }
 
 /// The part of a large page on screen, one pixel per device pixel.
@@ -1630,16 +1643,9 @@ impl Reader {
         cx.notify();
     }
 
-    /// The highlights and the selection on a page, as boxes in the page's
-    /// logical pixels, and the box and target of the bar when it belongs to
-    /// this page.
-    fn page_marks(
-        &self,
-        page: usize,
-        size: PageSize,
-        page_box: (f32, f32),
-        cx: &App,
-    ) -> (Vec<Div>, Option<(Bounds<Pixels>, BarTarget)>) {
+    /// The highlights and the selection on a page, and the floating bar
+    /// when it belongs to this page.
+    fn page_marks(&self, page: usize, size: PageSize, page_box: (f32, f32), cx: &App) -> PageMarks {
         let to_box = |line: Rect| to_box(line, size, page_box);
         let mark = |bounds: Bounds<Pixels>, color: Hsla| {
             div()
@@ -1651,6 +1657,7 @@ impl Reader {
                 .bg(color)
         };
         let mut marks = Vec::new();
+        let mut selection = Vec::new();
         let mut bar = None;
         // A hairline under each printed DOI, so the reader sees it is live.
         let underline = cx.theme().link.opacity(0.55);
@@ -1727,12 +1734,16 @@ impl Reader {
                 .map(to_box)
                 .collect();
             let color = cx.theme().selection;
-            marks.extend(lines.iter().map(|line| mark(*line, color)));
+            selection.extend(lines.iter().map(|line| mark(*line, color)));
             if self.pressed.is_none() {
                 bar = union(&lines).map(|bounds| (bounds, BarTarget::Selection));
             }
         }
-        (marks, bar)
+        PageMarks {
+            under_ink: marks,
+            selection,
+            bar,
+        }
     }
 
     /// A tinted box for each link on a page, under the ink. Over a link the
@@ -1836,7 +1847,11 @@ impl Reader {
             .parts
             .get(&index)
             .map(|part| (part.area, part.image.clone()));
-        let (marks, bar) = self.page_marks(index, size, (box_width, box_height), cx);
+        let PageMarks {
+            under_ink,
+            selection,
+            bar,
+        } = self.page_marks(index, size, (box_width, box_height), cx);
         let page_box = (box_width, box_height);
         let card = self.page_card(index, &|line| to_box(line, size, page_box), cx);
         // The pointing hand over what has a card on click or hover.
@@ -1919,7 +1934,7 @@ impl Reader {
                         .size_full(),
                     )
                     // Under the bitmap, so the ink stays on top.
-                    .children(marks)
+                    .children(under_ink)
                     .children(links)
                     .child(
                         canvas(
@@ -1929,6 +1944,8 @@ impl Reader {
                         .absolute()
                         .size_full(),
                     )
+                    // Over the bitmap, so a fill in the PDF cannot hide it.
+                    .children(selection)
                     .children(landing)
                     .children(pointers)
                     .when_some(card, |page, (target, card)| {
