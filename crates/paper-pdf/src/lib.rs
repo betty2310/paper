@@ -383,12 +383,12 @@ fn with_page<T>(
     documents: &HashMap<DocumentId, PdfDocument<'_>>,
     document: DocumentId,
     index: usize,
-    f: impl FnOnce(&PdfPage<'_>) -> Result<T>,
+    f: impl FnOnce(&mut PdfPage<'_>) -> Result<T>,
 ) -> Result<T> {
     let document = documents.get(&document).ok_or_else(|| unknown(document))?;
     let index = PdfPageIndex::try_from(index).map_err(|_| PdfError(format!("no page {index}")))?;
-    let page = document.pages().get(index)?;
-    f(&page)
+    let mut page = document.pages().get(index)?;
+    f(&mut page)
 }
 
 /// Draws `area` of the page at `size` pixels. PDFium draws the page
@@ -460,7 +460,64 @@ fn place(destination: &PdfDestination<'_>) -> Option<LinkTarget> {
     Some(LinkTarget::Page { page, top })
 }
 
-fn text(page: &PdfPage<'_>) -> Result<Vec<TextChar>> {
+// PDFium 8179 compares each text object with the previous five. It can
+// discard an overlapping repeat before it decodes the text (Chromium
+// 556790374). That check requires exactly equal font sizes. Give distinct
+// positions the smallest possible size difference on the extraction page.
+fn distinguish_repeats(objects: PdfPageObjectsIterator<'_>) {
+    const LOOKBACK: usize = 5;
+    let mut recent = std::collections::VecDeque::<(Rect, f32, f32)>::with_capacity(LOOKBACK);
+    for object in objects {
+        let text = match object {
+            PdfPageObject::Text(text) => text,
+            PdfPageObject::XObjectForm(form) => {
+                distinguish_repeats(form.iter());
+                continue;
+            }
+            _ => continue,
+        };
+        let Ok(bounds) = text.bounds() else { continue };
+        let area = rect(bounds.to_rect());
+        let width = area.right - area.left;
+        let size = text.unscaled_font_size().value;
+        let mut adjusted = size;
+        for &(prev, original, used) in recent.iter().rev() {
+            let dx = (area.left - prev.left).abs();
+            if original != size
+                || area.bottom != prev.bottom
+                || area.top != prev.top
+                || dx > width / 2.0
+                || (width - (prev.right - prev.left)).abs() > 0.01
+            {
+                continue;
+            }
+            // Use PDFium's per-character tolerance (7% of an em) to keep
+            // near-coincident impressions together for simulated bold.
+            if dx <= 0.07 * (size * text.get_horizontal_scale()).abs() {
+                adjusted = used;
+                break;
+            }
+            adjusted = adjusted.max(used.next_up());
+        }
+        if adjusted != size
+            && text
+                .set_unscaled_font_size(PdfPoints::new(adjusted))
+                .is_err()
+        {
+            adjusted = size;
+        }
+        if recent.len() == LOOKBACK {
+            recent.pop_front();
+        }
+        recent.push_back((area, size, adjusted));
+    }
+}
+
+fn text(page: &mut PdfPage<'_>) -> Result<Vec<TextChar>> {
+    // Discard the temporary sizes when with_page closes this page. Never
+    // regenerate content in the document used for rendering.
+    page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+    distinguish_repeats(page.objects().iter());
     let text = page.text()?;
     let chars = text.chars();
     Ok(chars

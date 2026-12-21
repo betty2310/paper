@@ -8,15 +8,12 @@ use std::path::{Path, PathBuf};
 
 use paper_pdf::{Area, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, Renderer};
 
-/// Two pages. Page 0 is 300 × 400 pt with a black 100 pt square in its
-/// bottom left corner, a red 40 pt square from (250, 350), the word "Hi" in
-/// 20 pt Helvetica from (150, 50), and
+/// Two pages. Page 0 is 300 × 400 pt with the supplied drawing commands and
 /// three links: a named destination, a URI, and a GoTo action. Page 1 is
 /// 200 × 100 pt, turned 90°, with a black 20 pt square in its bottom left
 /// corner before the turn. The outline has an entry with a child, then a
 /// second top level entry.
-fn write_pdf(path: &Path) {
-    let content = "0 0 0 rg 0 0 100 100 re f 1 0 0 rg 250 350 40 40 re f 0 0 0 rg BT /F1 20 Tf 150 50 Td (Hi) Tj ET";
+fn pdf_bytes(content: &str) -> Vec<u8> {
     let stream = format!(
         "<< /Length {} >>\nstream\n{content}\nendstream",
         content.len()
@@ -25,7 +22,8 @@ fn write_pdf(path: &Path) {
         "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R /Names << /Dests 12 0 R >> >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 5 0 R \
-         /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> \
+         /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
+         /F2 << /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >> >> >> \
          /Annots [6 0 R 7 0 R 13 0 R] >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 90 /Contents 14 0 R >>",
         &stream,
@@ -54,7 +52,7 @@ fn write_pdf(path: &Path) {
         "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
         objects.len() + 1
     );
-    std::fs::write(path, pdf).unwrap();
+    pdf.into_bytes()
 }
 
 /// The BGRA value of the pixel at column `x`, row `y` (row 0 is the top).
@@ -70,7 +68,8 @@ fn reads_pages_links_and_outline() {
         return;
     };
     let path: PathBuf = std::env::temp_dir().join(format!("paper-pdf-{}.pdf", std::process::id()));
-    write_pdf(&path);
+    let content = "0 0 0 rg 0 0 100 100 re f 1 0 0 rg 250 350 40 40 re f 0 0 0 rg BT /F1 20 Tf 150 50 Td (Hi) Tj ET";
+    std::fs::write(&path, pdf_bytes(content)).unwrap();
     let pdf = Pdf::start(Path::new(&library)).unwrap();
     let (document, sizes) = pdf.open(&path).unwrap();
 
@@ -228,4 +227,55 @@ fn reads_pages_links_and_outline() {
     assert_eq!(pdf.render(snapshot, 0, 600, 800).unwrap().bgra, bitmap.bgra);
     pdf.close(snapshot);
     assert!(pdf.text(snapshot, 0).is_err());
+
+    repeated_characters(&pdf);
+}
+
+fn repeated_characters(pdf: &Pdf) {
+    use paper_pdf::text::{find, line_rects, text_in};
+
+    // Each Tj draws a separate text object. The slashes overlap and the
+    // right slash is drawn first. PDFium 8179 returns a space for the left one.
+    let content = "BT /F1 20 Tf 10 100 Td (http:) Tj 41.978 0 Td (/) Tj -3.058 0 Td (/) Tj 8.618 0 Td (nct.soict.hust.edu.vn/mmt/lab05/) Tj ET";
+    let (id, _) = pdf.open_snapshot(pdf_bytes(content).into()).unwrap();
+    let before = pdf.render(id, 0, 600, 800).unwrap();
+    let chars = pdf.text(id, 0).unwrap();
+    assert_eq!(
+        text_in(&chars, 0..chars.len()),
+        "http://nct.soict.hust.edu.vn/mmt/lab05/"
+    );
+    let matches = find(&chars, "//");
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0], 5..7);
+    assert_eq!(line_rects(&chars, matches[0].clone()).len(), 1);
+    assert!(chars[5].rect.unwrap().left < chars[6].rect.unwrap().left);
+    assert_eq!(pdf.text(id, 0).unwrap(), chars);
+    assert_eq!(pdf.render(id, 0, 600, 800).unwrap().bgra, before.bgra);
+    pdf.close(id);
+
+    for (objects, expected) in [
+        ("(sta) Tj 23.34 0 Td (f) Tj 5 0 Td (f) Tj", "staff"),
+        (
+            "(o) Tj 10 0 Td (f) Tj 5 0 Td (f) Tj 5.56 0 Td (icials) Tj",
+            "officials",
+        ),
+        ("(f) Tj 5 0 Td (f) Tj 5 0 Td (f) Tj", "fff"),
+        ("(0) Tj 4 0 Td (0) Tj", "00"),
+        ("(+) Tj 4 0 Td (+) Tj", "++"),
+        ("(/) Tj 3 0 Td (/) Tj 5.56 0 Td (x) Tj", "//x"),
+        // Two impressions of one glyph simulate bold text.
+        ("(f) Tj 0.3 0 Td (f) Tj", "f"),
+        (
+            "(f) Tj 0.3 0 Td (f) Tj 4.7 0 Td (f) Tj 0.3 0 Td (f) Tj",
+            "ff",
+        ),
+        ("(http:) Tj 46 0 Td (/example.org) Tj", "http: /example.org"),
+        ("(http: /example.org) Tj", "http: /example.org"),
+    ] {
+        let content = format!("BT /F2 20 Tf 10 100 Td {objects} ET");
+        let (id, _) = pdf.open_snapshot(pdf_bytes(&content).into()).unwrap();
+        let chars = pdf.text(id, 0).unwrap();
+        assert_eq!(text_in(&chars, 0..chars.len()), expected, "{objects}");
+        pdf.close(id);
+    }
 }
