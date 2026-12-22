@@ -1470,6 +1470,68 @@ impl Library {
         read_live_attachment(&conn, &id)
     }
 
+    /// Puts new bytes in the library's copy of a PDF, such as a draft that
+    /// was compiled again. The attachment keeps its id, so its highlights,
+    /// notes, and reading position stay. The bytes go to a temporary name and
+    /// are renamed over the copy, so a reader never sees half a PDF. Returns
+    /// false when the copy has these bytes already.
+    pub fn replace_pdf(&self, attachment_id: &str, bytes: &[u8]) -> Result<bool> {
+        if self.read_only {
+            return Err(PaperError::Library {
+                message: "The library is open for reading only.".to_string(),
+            });
+        }
+        let sha256 = sha256_hex(bytes);
+        let (relative_path, current): (String, Option<String>) = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT relative_path, sha256 FROM attachments WHERE id = ?1 AND deleted_at IS NULL",
+                params![attachment_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| PaperError::NotFound {
+                id: attachment_id.to_string(),
+            })?
+        };
+        if current.as_deref() == Some(sha256.as_str()) {
+            return Ok(false);
+        }
+        let copy = self.files_dir().join(&relative_path);
+        let name = copy.file_name().unwrap_or_default().to_string_lossy();
+        let partial = copy.with_file_name(format!(".{name}.part"));
+        std::fs::write(&partial, bytes)?;
+        std::fs::rename(&partial, &copy)?;
+
+        let now = time::now();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE attachments SET sha256 = ?2, byte_size = ?3, modified_at = ?4 WHERE id = ?1",
+            params![attachment_id, sha256, bytes.len() as i64, now],
+        )?;
+        conn.execute(
+            "UPDATE items SET modified_at = ?2
+             WHERE id = (SELECT item_id FROM attachments WHERE id = ?1)",
+            params![attachment_id, now],
+        )?;
+        Ok(true)
+    }
+
+    /// The live PDFs of live documents that were copied from a file on this
+    /// computer: the copies to keep in step with their originals.
+    pub fn document_pdfs(&self) -> Result<Vec<AttachmentRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut statement = conn.prepare_cached(&format!(
+            "{ATTACHMENT_SELECT}
+             WHERE deleted_at IS NULL AND mime = 'application/pdf' AND source_url LIKE 'file:%'
+               AND item_id IN (SELECT id FROM items WHERE kind = '{}' AND deleted_at IS NULL)
+             ORDER BY created_at, id",
+            ItemKind::Document.as_str()
+        ))?;
+        let rows = statement.query_map([], read_attachment)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn attachment(&self, id: &str) -> Result<AttachmentRow> {
         let conn = self.conn.lock().unwrap();
         read_live_attachment(&conn, id)

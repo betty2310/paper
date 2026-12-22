@@ -59,6 +59,10 @@ type UndoBatches = Arc<Mutex<Vec<Vec<String>>>>;
 /// holds the lock while it matches a file and makes its item, so two opens
 /// or drops of one file at once make one item.
 type Adding = Arc<Mutex<HashMap<String, String>>>;
+/// The size and modified time of each document's original file when its
+/// copy was last checked, by attachment id. Held during a refresh, so two
+/// refreshes never write one copy at once.
+type Originals = Arc<Mutex<HashMap<String, (std::time::SystemTime, u64)>>>;
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// Events from the engine. An event caused by a synchronous call arrives on
@@ -116,6 +120,7 @@ pub struct Engine {
     undo: UndoBatches,
     pdf_searches: PdfSearches,
     adding: Adding,
+    originals: Originals,
     manual_pdf_search: bool,
     /// Held while the library is open, so other processes can tell the app
     /// has it open. `None` for a read-only engine.
@@ -182,6 +187,7 @@ impl Engine {
             undo: Arc::new(Mutex::new(Vec::new())),
             pdf_searches: Arc::new(Mutex::new(HashSet::new())),
             adding: Arc::new(Mutex::new(HashMap::new())),
+            originals: Arc::new(Mutex::new(HashMap::new())),
             manual_pdf_search: options.manual_pdf_search,
             app_lock: Mutex::new(app_lock),
             closed: AtomicBool::new(false),
@@ -430,6 +436,7 @@ impl Engine {
         let library = Arc::clone(&self.library);
         let observer = Arc::clone(&self.observer);
         let adding = Arc::clone(&self.adding);
+        let originals = Arc::clone(&self.originals);
         let path = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
         let outcome = self
             .run(move || {
@@ -442,10 +449,15 @@ impl Engine {
                 let adding = adding.lock().unwrap();
                 if let Some(found) = library.find_pdf(&path, &bytes)? {
                     library.link_original(&found.attachment_id, &path)?;
+                    // Only a document matches by path with other bytes: a
+                    // draft compiled again since its copy was made.
+                    let changed = found.same_path
+                        && !found.same_bytes
+                        && refresh_copy(&library, &originals, &found.attachment_id, &path)?;
                     return Ok(OpenedPdf {
                         item: library.item_row(&found.item_id)?,
                         added: false,
-                        changed: !found.same_bytes,
+                        changed,
                     });
                 }
                 if let Some(id) = adding.get(&paper_core::sha256_hex(&bytes)) {
@@ -713,6 +725,67 @@ impl Engine {
                     observer.items_changed(vec![item_id.clone()])
                 });
                 Ok(row)
+            })
+            .await;
+        match outcome {
+            Ok(outcome) => outcome,
+            Err(PoolError::Closed) => Err(PaperError::Closed),
+            Err(PoolError::Panicked(message)) => Err(PaperError::Io { message }),
+        }
+    }
+
+    /// Copies a document's original file into the library again when it
+    /// changed since the last check, as a draft does each time it is
+    /// compiled. See `refresh_documents`. Returns true when the copy changed.
+    pub async fn refresh_document(&self, attachment_id: &str) -> Result<bool> {
+        let only = Some(attachment_id.to_string());
+        Ok(!self.refresh_copies(only).await?.is_empty())
+    }
+
+    /// Keeps the library's copy of each document in step with the file it
+    /// was copied from. A check costs one look at the file's size and
+    /// modified time; only a file that changed is read. A copy changes only
+    /// to a complete PDF, and keeps its highlights and notes. A missing
+    /// original leaves the copy as it is, and the original is never
+    /// written. Papers keep their copy: a path such as Downloads/paper.pdf
+    /// may hold another paper later. Returns the ids of the attachments whose
+    /// copy changed.
+    pub async fn refresh_documents(&self) -> Result<Vec<String>> {
+        self.refresh_copies(None).await
+    }
+
+    async fn refresh_copies(&self, only: Option<String>) -> Result<Vec<String>> {
+        self.ensure_open()?;
+        let library = Arc::clone(&self.library);
+        let observer = Arc::clone(&self.observer);
+        let originals = Arc::clone(&self.originals);
+        let outcome = self
+            .run(move || {
+                let mut changed = Vec::new();
+                let mut items = Vec::new();
+                for pdf in library.document_pdfs()? {
+                    if only.as_ref().is_some_and(|only| *only != pdf.id) {
+                        continue;
+                    }
+                    let Some(original) = &pdf.original_path else {
+                        continue;
+                    };
+                    match refresh_copy(&library, &originals, &pdf.id, Path::new(original)) {
+                        Ok(true) => {
+                            items.push(pdf.item_id.clone());
+                            changed.push(pdf.id);
+                        }
+                        Ok(false) => {}
+                        Err(error) if only.is_some() => return Err(error),
+                        Err(error) => {
+                            tracing::warn!(%error, original, "could not refresh a document's copy")
+                        }
+                    }
+                }
+                if !items.is_empty() {
+                    notify(&observer, |observer| observer.items_changed(items));
+                }
+                Ok(changed)
             })
             .await;
         match outcome {
@@ -1657,6 +1730,42 @@ impl PdfJob {
 pub fn pdf_title(path: impl AsRef<Path>) -> String {
     let path = path.as_ref();
     document_title(&std::fs::read(path).unwrap_or_default(), path)
+}
+
+/// Puts the bytes of `original` in the attachment's library copy when the
+/// file changed since the last check and holds a complete PDF. A compiler
+/// that is still writing leaves a file without its end, or one that changes
+/// during the read; the next check reads it again. Returns true when the
+/// copy changed.
+fn refresh_copy(
+    library: &Library,
+    originals: &Originals,
+    attachment_id: &str,
+    original: &Path,
+) -> Result<bool> {
+    let stamp = |path: &Path| {
+        let meta = path.metadata().ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    };
+    let mut checked = originals.lock().unwrap();
+    let Some(before) = stamp(original) else {
+        return Ok(false);
+    };
+    if checked.get(attachment_id) == Some(&before) {
+        return Ok(false);
+    }
+    let Ok(bytes) = std::fs::read(original) else {
+        return Ok(false);
+    };
+    let complete = paper_fetch::is_pdf(&bytes)
+        && bytes.trim_ascii_end().ends_with(b"%%EOF")
+        && paper_identify::PdfFile::open(bytes.clone()).is_ok();
+    if !complete || stamp(original) != Some(before) {
+        return Ok(false);
+    }
+    let changed = library.replace_pdf(attachment_id, &bytes)?;
+    checked.insert(attachment_id.to_string(), before);
+    Ok(changed)
 }
 
 fn document_title(bytes: &[u8], path: &Path) -> String {

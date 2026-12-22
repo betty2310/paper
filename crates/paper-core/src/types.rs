@@ -298,8 +298,8 @@ pub struct ImportedPdf {
 pub struct OpenedPdf {
     pub item: ItemRow,
     pub added: bool,
-    /// The file differs from the library's copy, as a draft does after it
-    /// was compiled again, so the reader should show the file.
+    /// The library's copy took the file's new bytes, as it does for a
+    /// draft compiled again, so pictures made from the old copy are stale.
     pub changed: bool,
 }
 

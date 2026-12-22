@@ -1270,7 +1270,7 @@ fn one_file_makes_one_document_even_after_it_is_compiled_again() {
     assert_eq!(again.item.id, id, "the draft opens its document");
     assert!(
         !again.added && again.changed,
-        "and the reader shows the file"
+        "and the library's copy takes the new bytes"
     );
 
     // Importing or dropping it on the library finds it too.
@@ -1285,6 +1285,108 @@ fn one_file_makes_one_document_even_after_it_is_compiled_again() {
     assert_eq!(h.engine.list_items(&documents).unwrap().len(), 1);
     assert_eq!(h.engine.list_items(&ItemQuery::default()).unwrap().len(), 1);
     assert!(h.http.requests().is_empty(), "nothing was looked up");
+}
+
+#[test]
+fn a_document_copy_follows_its_original_and_keeps_its_highlights() {
+    let h = harness();
+    let path = write_pdf(h._dir.path(), "Draft.pdf", "# Draft\n\nFirst version.");
+    let file = path.to_str().unwrap().to_string();
+    let item = block_on(h.engine.open_pdf(&file)).unwrap().item;
+    let pdf = item.pdf_id.clone().unwrap();
+    let copy = std::path::PathBuf::from(h.engine.attachment_file(&pdf).unwrap().path);
+    h.engine
+        .create_annotation(&paper_engine::NewAnnotation {
+            attachment_id: pdf.clone(),
+            kind: paper_engine::AnnotationKind::Note,
+            page_index: 0,
+            quads: Vec::new(),
+            rect: Some(paper_engine::PageRect {
+                x0: 10.,
+                y0: 10.,
+                x1: 30.,
+                y1: 30.,
+            }),
+            color: "#FFE58A".into(),
+            selected_text: None,
+            comment: Some("Fix this".into()),
+            text_before: None,
+            text_after: None,
+        })
+        .unwrap();
+    // A paper copied from a file keeps its copy when the file changes.
+    let paper = h
+        .engine
+        .create_item(&ItemFields {
+            kind: Some(ItemKind::JournalArticle),
+            title: "A paper".into(),
+            ..ItemFields::default()
+        })
+        .unwrap();
+    let download = write_pdf(h._dir.path(), "paper.pdf", "# A paper\n\nPublished.");
+    block_on(h.engine.attach_file(&paper.id, download.to_str().unwrap())).unwrap();
+    let paper_copy = std::fs::read(
+        h.engine
+            .attachment_file(&h.engine.item_detail(&paper.id).unwrap().attachments[0].id)
+            .unwrap()
+            .path,
+    )
+    .unwrap();
+    assert!(block_on(h.engine.refresh_documents()).unwrap().is_empty());
+
+    write_pdf(
+        h._dir.path(),
+        "Draft.pdf",
+        "# Draft\n\nSecond version, much longer.",
+    );
+    write_pdf(
+        h._dir.path(),
+        "paper.pdf",
+        "# Another paper\n\nSaved over it.",
+    );
+    assert_eq!(
+        block_on(h.engine.refresh_documents()).unwrap(),
+        std::slice::from_ref(&pdf)
+    );
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&path).unwrap());
+    let text = block_on(h.engine.pdf_text(&pdf, 0, 10_000)).unwrap();
+    assert!(text.pages[0].text.contains("Second version"));
+    assert_eq!(
+        h.engine.annotations(&pdf).unwrap()[0].comment.as_deref(),
+        Some("Fix this")
+    );
+    assert_eq!(
+        h.engine.item_detail(&item.id).unwrap().attachments[0].id,
+        pdf,
+        "the highlights stay on the same attachment"
+    );
+    let paper_pdf = &h.engine.item_detail(&paper.id).unwrap().attachments[0];
+    assert_eq!(
+        std::fs::read(h.engine.attachment_file(&paper_pdf.id).unwrap().path).unwrap(),
+        paper_copy,
+        "a paper's copy stays"
+    );
+    assert!(
+        !block_on(h.engine.refresh_document(&pdf)).unwrap(),
+        "nothing changed since"
+    );
+
+    // A compiler still writing leaves a PDF without its end.
+    let second = std::fs::read(&path).unwrap();
+    let third = write_pdf(h._dir.path(), "Third.pdf", "# Draft\n\nThird version.");
+    let third = std::fs::read(third).unwrap();
+    std::fs::write(&path, &third[..third.len() / 2]).unwrap();
+    assert!(!block_on(h.engine.refresh_document(&pdf)).unwrap());
+    assert_eq!(std::fs::read(&copy).unwrap(), second);
+    std::fs::write(&path, &third).unwrap();
+    assert!(block_on(h.engine.refresh_document(&pdf)).unwrap());
+    assert_eq!(std::fs::read(&copy).unwrap(), third);
+
+    // An original that is gone leaves the copy as it is.
+    std::fs::remove_file(&path).unwrap();
+    assert!(block_on(h.engine.refresh_documents()).unwrap().is_empty());
+    assert_eq!(std::fs::read(&copy).unwrap(), third);
+    assert_eq!(h.engine.list_items(&ItemQuery::default()).unwrap().len(), 2);
 }
 
 #[test]
