@@ -396,9 +396,10 @@ impl Reader {
             this.update(cx, |reader, cx| reader.release_far_pages(range, window, cx))
                 .ok();
         });
-        let (path, revision) = match source {
-            Source::File(path) => (Some(path), None),
-            Source::Live(revision) => (None, Some(revision)),
+        let (path, in_memory, revision) = match source {
+            Source::File(path) => (Some(path), false, None),
+            Source::Copy(path) => (Some(path), true, None),
+            Source::Live(revision) => (None, false, Some(revision)),
         };
         let (library, attachment) = (engine.clone(), attachment_id.clone());
         let open = match (pdf.clone(), path) {
@@ -411,12 +412,18 @@ impl Reader {
                                 eprintln!("paper-app: cannot read the highlights: {error}");
                                 Vec::new()
                             });
-                        let opened =
-                            pdf.open(std::path::Path::new(&path))
-                                .map(|(document, sizes)| {
-                                    let outline = pdf.outline(document).unwrap_or_default();
-                                    (document, sizes, outline)
-                                });
+                        let path = std::path::Path::new(&path);
+                        let opened = if in_memory {
+                            std::fs::read(path)
+                                .map_err(|error| paper_pdf::PdfError(error.to_string()))
+                                .and_then(|bytes| pdf.open_snapshot(bytes.into()))
+                        } else {
+                            pdf.open(path)
+                        }
+                        .map(|(document, sizes)| {
+                            let outline = pdf.outline(document).unwrap_or_default();
+                            (document, sizes, outline)
+                        });
                         (opened, annotations)
                     })
                     .await;

@@ -474,6 +474,15 @@ impl Workspace {
             EngineEvent::Tags,
         ]);
         workspace.count_scopes();
+        // Drafts compiled while Paper was closed or in the background show
+        // their latest build.
+        workspace.refresh_documents(cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.refresh_documents(cx);
+            }
+        })
+        .detach();
         workspace
     }
 
@@ -583,13 +592,49 @@ impl Workspace {
     }
 
     /// Opens any paper of the library, also one the library does not list now.
+    /// A document's copy first takes the latest build of its original.
     fn open_item(&mut self, item: &ItemRow, cx: &mut Context<Self>) {
-        if let Some(tab) = self
+        if self.bring_tab_to_front(&item.id, cx) {
+            return;
+        }
+        let (Some(attachment), Some(original)) = (item.pdf_id.clone(), item.pdf_original.clone())
+        else {
+            return self.open_reader(item, None, cx);
+        };
+        if item.kind != ItemKind::Document {
+            return self.open_reader(item, None, cx);
+        }
+        let (engine, item) = (self.engine.clone(), item.clone());
+        cx.spawn(async move |this, cx| {
+            let id = attachment.clone();
+            let refreshed = cx
+                .background_executor()
+                .spawn(async move { engine.refresh_document(&id).await })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                this.copy_refreshed(&attachment, refreshed, cx);
+                this.open_reader(&item, Some(PathBuf::from(original)), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Brings the paper's tab to the front. False when it has none.
+    fn bring_tab_to_front(&mut self, item_id: &str, cx: &mut Context<Self>) -> bool {
+        let tab = self
             .readers
             .iter()
-            .position(|reader| reader.read(cx).item_id == item.id)
-        {
-            self.bring_to_front(Some(tab), cx);
+            .position(|reader| reader.read(cx).item_id == item_id);
+        if tab.is_some() {
+            self.bring_to_front(tab, cx);
+        }
+        tab.is_some()
+    }
+
+    /// Opens the paper's PDF in a new tab. A document's tab, which has its
+    /// `original`, follows the original as it is compiled again.
+    fn open_reader(&mut self, item: &ItemRow, original: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.bring_tab_to_front(&item.id, cx) {
             return;
         }
         let Some(file) = item
@@ -599,23 +644,21 @@ impl Workspace {
         else {
             return;
         };
+        let source = match original {
+            Some(original) => {
+                let copy = PathBuf::from(&file.path);
+                self.watch_document(item.id.clone(), file.id.clone(), copy, original, cx);
+                Source::Copy(file.path)
+            }
+            None => Source::File(file.path),
+        };
         let start = file
             .last_page
             .map(|page| (page.max(0) as usize, file.last_zoom.unwrap_or(0.) as f32));
         let (pdf, engine) = (self.pdf.clone(), self.engine.clone());
         let (item_id, title) = (item.id.clone(), SharedString::from(item.title.clone()));
-        let reader = cx.new(|cx| {
-            Reader::new(
-                pdf,
-                engine,
-                item_id,
-                file.id,
-                title,
-                Source::File(file.path),
-                start,
-                cx,
-            )
-        });
+        let reader =
+            cx.new(|cx| Reader::new(pdf, engine, item_id, file.id, title, source, start, cx));
         // The sidebar shows the outline, which arrives after the PDF opens.
         cx.observe(&reader, |_, _, cx| cx.notify()).detach();
         self.readers.push(reader);
@@ -2609,9 +2652,11 @@ impl Workspace {
                     })
                     .await;
                 _ = this.update_in(cx, |this, window, cx| {
-                    if let Ok(result) = &opened {
-                        // A draft compiled since its copy shows as it is now.
-                        let stamp = stamp.filter(|_| !result.changed);
+                    // A document's tab follows its original from the library
+                    // copy; see `watch_document`.
+                    if let Ok(result) = &opened
+                        && result.item.kind != ItemKind::Document
+                    {
                         this.watch_pdf(result.item.id.clone(), path.clone(), stamp, cx);
                     }
                     this.pdf_opened(&path, opened, window, cx)
@@ -2657,17 +2702,7 @@ impl Workspace {
                 let Some(revision) = revision else { continue };
                 if this
                     .update(cx, |workspace, cx| {
-                        let Some(tab) = workspace
-                            .readers
-                            .iter_mut()
-                            .find(|r| r.read(cx).item_id == item)
-                        else {
-                            return;
-                        };
-                        let next = tab.update(cx, |old, cx| cx.new(|cx| old.revised(revision, cx)));
-                        cx.observe(&next, |_, _, cx| cx.notify()).detach();
-                        *tab = next;
-                        cx.notify();
+                        workspace.show_revision(&item, revision, cx)
                     })
                     .is_err()
                 {
@@ -2676,6 +2711,111 @@ impl Workspace {
             }
         });
         self.live_files.insert(id, (path, task));
+    }
+
+    /// Keeps a document's library copy, and the tab that shows it, in step
+    /// with the original as it is compiled again. Each check costs the
+    /// engine one look at the original; see `Engine::refresh_documents`.
+    /// The tab also takes a copy that a check from elsewhere refreshed.
+    fn watch_document(
+        &mut self,
+        item: String,
+        attachment: String,
+        copy: PathBuf,
+        original: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pdf) = self.pdf.clone() else { return };
+        let engine = self.engine.clone();
+        let mut shown = Revision::stamp(&copy);
+        let id = item.clone();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                let (engine, pdf, copy, checked) = (
+                    engine.clone(),
+                    pdf.clone(),
+                    copy.clone(),
+                    attachment.clone(),
+                );
+                let (refreshed, stamp, revision) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let refreshed = engine.refresh_document(&checked).await;
+                        let stamp = Revision::stamp(&copy);
+                        let revision = (stamp != shown)
+                            .then(|| Revision::read(&copy, pdf))
+                            .flatten();
+                        (refreshed, stamp, revision)
+                    })
+                    .await;
+                let shows = this.update(cx, |workspace, cx| {
+                    workspace.copy_refreshed(&attachment, refreshed, cx);
+                    let Some(revision) = revision else {
+                        return false;
+                    };
+                    workspace.show_revision(&id, revision, cx);
+                    true
+                });
+                match shows {
+                    Ok(true) => shown = stamp,
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        self.live_files.insert(item, (original, task));
+    }
+
+    /// Replaces the paper's tab with one that shows `revision` at the same
+    /// place.
+    fn show_revision(&mut self, item: &str, revision: Revision, cx: &mut Context<Self>) {
+        let Some(tab) = self.readers.iter_mut().find(|r| r.read(cx).item_id == item) else {
+            return;
+        };
+        let next = tab.update(cx, |old, cx| cx.new(|cx| old.revised(revision, cx)));
+        cx.observe(&next, |_, _, cx| cx.notify()).detach();
+        *tab = next;
+        cx.notify();
+    }
+
+    /// Checks every document's original, as at launch and when the window
+    /// comes to the front, so cards show the latest builds.
+    fn refresh_documents(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let refreshed = cx
+                .background_executor()
+                .spawn(async move { engine.refresh_documents().await })
+                .await;
+            _ = this.update(cx, |this, cx| match refreshed {
+                Ok(ids) => {
+                    for id in ids {
+                        this.copy_refreshed(&id, Ok(true), cx);
+                    }
+                }
+                Err(error) => eprintln!("paper-app: cannot check the documents: {error}"),
+            });
+        })
+        .detach();
+    }
+
+    /// A copy that took new bytes needs a new card picture.
+    fn copy_refreshed(
+        &mut self,
+        attachment: &str,
+        refreshed: Result<bool, PaperError>,
+        cx: &mut Context<Self>,
+    ) {
+        match refreshed {
+            Ok(true) => self
+                .previews
+                .update(cx, |previews, cx| previews.forget(attachment, cx)),
+            Ok(false) => {}
+            Err(error) => eprintln!("paper-app: cannot refresh the copy of {attachment}: {error}"),
+        }
     }
 
     fn pdf_opened(
@@ -2700,6 +2840,11 @@ impl Workspace {
                 return;
             }
         };
+        if opened.changed
+            && let Some(pdf) = &opened.item.pdf_id
+        {
+            self.copy_refreshed(pdf, Ok(true), cx);
+        }
         if opened.added {
             let toast = Toast::new(Tone::Done, "Added as a document")
                 .action("Rename\u{2026}", ToastAction::Rename);

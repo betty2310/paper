@@ -117,6 +117,20 @@ impl Previews {
         None
     }
 
+    /// Drops the picture of a PDF whose copy changed, such as a draft
+    /// compiled again, so the card shows the new one. The card keeps its
+    /// shape until the new picture is made.
+    pub fn forget(&mut self, attachment_id: &str, cx: &mut Context<Self>) {
+        for name in [".png", ".top.png", ".none"] {
+            std::fs::remove_file(self.dir.join(format!("{attachment_id}{name}"))).ok();
+        }
+        self.failed.remove(attachment_id);
+        if let Some((image, _)) = self.images.remove(attachment_id) {
+            cx.drop_image(image, None);
+        }
+        cx.notify();
+    }
+
     fn load(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(pdf) = self.pdf.clone() else {
             return;

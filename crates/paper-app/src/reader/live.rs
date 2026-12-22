@@ -12,6 +12,10 @@ use super::{Reader, State};
 
 pub enum Source {
     File(String),
+    /// A document's library copy, read into memory: a refresh renames a new
+    /// copy over the file while the tab shows it, which Windows refuses for
+    /// a file PDFium holds open.
+    Copy(String),
     Live(Revision),
 }
 
