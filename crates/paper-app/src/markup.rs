@@ -92,6 +92,200 @@ pub fn quad_rect(quad: &Quad) -> Rect {
     }
 }
 
+/// Random numbers for a stroke's shape, the same ones every time for the
+/// same highlight, so a stroke does not change as the page scrolls or zooms.
+struct Hand(u32);
+
+impl Hand {
+    fn new(id: &str, line: usize) -> Self {
+        let seed = id.bytes().fold(0x811C_9DC5, |hash: u32, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        // Xorshift stays at zero once there.
+        Self((seed ^ (line as u32 + 1).wrapping_mul(0x9E37_79B9)).max(1))
+    }
+
+    fn between(&mut self, from: f32, to: f32) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        from + (to - from) * (self.0 >> 8) as f32 / (1 << 24) as f32
+    }
+
+    /// The outline of one pass of the pen over `area`: slanted ends, and
+    /// long edges that waver. `unit` is the size of a small slip.
+    fn pass(&mut self, area: Bounds<Pixels>, unit: f32) -> Option<Path> {
+        let (left, right) = (f32::from(area.left()), f32::from(area.right()));
+        let (top, bottom) = (f32::from(area.top()), f32::from(area.bottom()));
+        let slant = self.between(2., 4.) * unit;
+        let tilt = self.between(-1.2, 1.2) * unit;
+        let steps = ((right - left) / (26. * unit)).round().clamp(2., 60.) as usize;
+        let mut edge = |y: f32, from: f32, to: f32| -> Vec<(f32, f32)> {
+            (0..=steps)
+                .map(|step| {
+                    let along = step as f32 / steps as f32;
+                    let waver = self.between(-0.8, 0.8) * unit;
+                    (from + (to - from) * along, y + tilt * (along - 0.5) + waver)
+                })
+                .collect()
+        };
+        let over = edge(top, left + slant, right);
+        let back = edge(bottom, right - slant, left);
+        let at = |(x, y): (f32, f32)| point(px(x), px(y));
+        // Through the middle of each step, so the edge has no corners.
+        let along = |path: &mut PathBuilder, edge: &[(f32, f32)]| {
+            for pair in edge[1..].windows(2) {
+                let middle = ((pair[0].0 + pair[1].0) / 2., (pair[0].1 + pair[1].1) / 2.);
+                path.curve_to(at(middle), at(pair[0]));
+            }
+            path.line_to(at(edge[edge.len() - 1]));
+        };
+        let middle = (top + bottom) / 2.;
+        let mut path = PathBuilder::fill();
+        path.move_to(at(over[0]));
+        along(&mut path, &over);
+        path.curve_to(at(back[0]), at((right + 1.5 * unit, middle)));
+        along(&mut path, &back);
+        path.curve_to(at(over[0]), at((left - 1.5 * unit, middle)));
+        path.close();
+        path.build().ok()
+    }
+
+    /// Thin level lines between the points `ends` picks.
+    fn hairs(
+        &mut self,
+        count: usize,
+        width: f32,
+        mut ends: impl FnMut(&mut Self, f32) -> [(f32, f32); 2],
+    ) -> Option<Path> {
+        let mut path = PathBuilder::stroke(px(width));
+        for hair in 0..count {
+            let along = (hair as f32 + self.between(0.1, 0.9)) / count as f32;
+            let [from, to] = ends(self, along);
+            path.move_to(point(px(from.0), px(from.1)));
+            path.line_to(point(px(to.0), px(to.1)));
+        }
+        path.build().ok()
+    }
+}
+
+/// One line of a highlight, as a felt tip draws it: ink that wavers along
+/// the line and slants at its ends, pools where the pen was put down and
+/// lifted, and runs dry at the right. `line` is in the page's logical
+/// pixels. Over the ink the stroke lets the text through.
+pub fn stroke(
+    line: Bounds<Pixels>,
+    id: &str,
+    index: usize,
+    color: Hsla,
+    over_ink: bool,
+) -> impl IntoElement + use<> {
+    let mut hand = Hand::new(id, index);
+    let ink = canvas(
+        |_, _, _| {},
+        move |page, _, window, _| {
+            let line = Bounds::new(page.origin + line.origin, line.size);
+            // A line of 22 px has slips of about a pixel.
+            let unit = f32::from(line.size.height) / 22.;
+            let spread = px(4. * unit);
+            if !window
+                .content_mask()
+                .bounds
+                .intersects(&line.dilate(spread))
+            {
+                return;
+            }
+            paint_stroke(line, unit, color, over_ink, &mut hand, window)
+        },
+    )
+    .size_full();
+    div()
+        .absolute()
+        .size_full()
+        .when(over_ink, |stroke| stroke.opacity(metrics::OVER_INK))
+        .child(ink)
+}
+
+fn paint_stroke(
+    line: Bounds<Pixels>,
+    unit: f32,
+    color: Hsla,
+    over_ink: bool,
+    hand: &mut Hand,
+    window: &mut Window,
+) {
+    let (left, right) = (f32::from(line.left()), f32::from(line.right()));
+    let (top, height) = (f32::from(line.top()), f32::from(line.size.height));
+    let width = right - left;
+    let pool = Hsla {
+        l: color.l - 0.14,
+        ..color
+    };
+    let area = |left: f32, top: f32, right: f32, bottom: f32| {
+        Bounds::from_corners(point(px(left), px(top)), point(px(right), px(bottom)))
+    };
+    let mut paint = |path: Option<Path>, ink: Background| {
+        if let Some(path) = path {
+            window.paint_path(path, ink);
+        }
+    };
+    let first = hand.pass(
+        area(
+            left - 2. * unit,
+            top - unit,
+            right + 2. * unit,
+            top + height + 1.5 * unit,
+        ),
+        unit,
+    );
+    paint(first.clone(), color.opacity(0.85).into());
+    // The pen went back over the lower part of the line.
+    let second = area(
+        left + hand.between(0., 4.) * unit,
+        top + height * hand.between(0.4, 0.55),
+        right - hand.between(2., 1. + (width / unit * 0.2).clamp(1., 25.)) * unit,
+        top + height * hand.between(0.92, 1.),
+    );
+    paint(hand.pass(second, unit), color.opacity(0.4).into());
+    // The fibers of the tip.
+    let fibers = hand.hairs(5, 1.2 * unit, |hand, along| {
+        let y = top + height * along;
+        [
+            (left + hand.between(0., 6.) * unit, y),
+            (
+                right - hand.between(0., 6.) * unit,
+                y + hand.between(-0.6, 0.6) * unit,
+            ),
+        ]
+    });
+    paint(fibers, pool.opacity(0.14).into());
+    for (angle, strength, reach) in [(90., 0.55, 9.), (270., 0.45, 7.)] {
+        let reach = (reach * unit / width).min(0.3);
+        let ink = linear_gradient(
+            angle,
+            linear_color_stop(pool.opacity(strength), 0.),
+            linear_color_stop(pool.opacity(0.), reach),
+        );
+        paint(first.clone(), ink);
+    }
+    if !over_ink {
+        // The paper shows where the ink ran out.
+        let dry = hand.hairs(4, 0.8 * unit, |hand, along| {
+            let y = top + height * along;
+            let start = right - hand.between(5., (width / unit * 0.3).clamp(6., 38.)) * unit;
+            [(start, y), (right, y + hand.between(-0.4, 0.4) * unit)]
+        });
+        paint(dry, white().opacity(0.5).into());
+    }
+    // A few fibers slide on past the end.
+    let bristles = hand.hairs(4, 1.4 * unit, |hand, along| {
+        let y = top + height * along;
+        let past = right + hand.between(0.5, 2.4).powi(2) * unit;
+        [(right - 4. * unit, y), (past, y)]
+    });
+    paint(bristles, color.opacity(0.6).into());
+}
+
 /// What the bar edits.
 #[derive(Clone, PartialEq)]
 pub enum BarTarget {
@@ -208,4 +402,6 @@ pub mod metrics {
     pub const DOT: Pixels = px(16.);
     pub const DOT_TARGET: Pixels = px(24.);
     pub const RING: Pixels = px(2.);
+    /// A highlight over a dark fill: enough to see, and the text shows.
+    pub const OVER_INK: f32 = 0.45;
 }

@@ -1831,14 +1831,10 @@ impl Reader {
                 .map(|quad| to_box(markup::quad_rect(quad)))
                 .collect();
             let color = markup::color(&annotation.color);
-            for line in &lines {
+            for (at, line) in lines.iter().enumerate() {
                 let over = covered(line);
-                let color = if over {
-                    color.opacity(MAX_OVER_INK)
-                } else {
-                    color
-                };
-                place(over, mark(*line, color).into_any_element());
+                let stroke = markup::stroke(*line, &annotation.id, at, color, over);
+                place(over, stroke.into_any_element());
             }
             if self.active.as_deref() == Some(annotation.id.as_str()) {
                 let target = BarTarget::Highlight {
