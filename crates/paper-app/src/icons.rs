@@ -72,6 +72,8 @@ gpui_kit::assets::icon_assets!(
         Columns2,
         ArrowLeftRight,
         Presentation,
+        // The reader's pinned boxes.
+        Pin,
     ]
 );
 

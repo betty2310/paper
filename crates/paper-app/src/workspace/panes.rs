@@ -171,6 +171,14 @@ impl Workspace {
         cx.subscribe(reader, Self::on_reader_event).detach();
     }
 
+    /// The tab and the pane that show `reader`.
+    fn pane_of(&self, reader: &Entity<Reader>) -> Option<(usize, usize)> {
+        self.tabs.iter().enumerate().find_map(|(tab, panes)| {
+            let pane = panes.panes.iter().position(|other| other == reader)?;
+            Some((tab, pane))
+        })
+    }
+
     fn on_reader_event(
         &mut self,
         reader: Entity<Reader>,
@@ -195,11 +203,13 @@ impl Workspace {
                     });
                 }
             }
+            ReaderEvent::Used => {
+                if let Some((tab, pane)) = self.pane_of(&reader) {
+                    self.activate_pane(tab, pane, cx);
+                }
+            }
             ReaderEvent::ShowBeside { page, top } => {
-                let Some((tab, pane)) = self.tabs.iter().enumerate().find_map(|(tab, panes)| {
-                    let pane = panes.panes.iter().position(|other| *other == reader)?;
-                    Some((tab, pane))
-                }) else {
+                let Some((tab, pane)) = self.pane_of(&reader) else {
                     return;
                 };
                 let attachment = &reader.read(cx).attachment_id;

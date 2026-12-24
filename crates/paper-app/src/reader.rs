@@ -24,10 +24,14 @@
 //! on an internal link (a section, an equation, a table, a figure, or a
 //! citation) jumps to its destination and marks the line it lands on; a
 //! click on a web link opens it. Jumps of every kind feed Back and Forward.
+//!
+//! A box dragged around a figure stays over the pages in a small panel (see
+//! `pins.rs`).
 
 mod history;
 mod live;
 mod pan;
+mod pins;
 mod search;
 mod slide;
 mod thumbnails;
@@ -58,6 +62,7 @@ use self::history::{History, Place};
 use self::live::OpenDocument;
 pub use self::live::{Revision, Source};
 use self::pan::{AxisLock, Step};
+use self::pins::{Gesture, Pin};
 use self::search::Search;
 use self::thumbnails::Thumbnails;
 use self::toolbar::Fields;
@@ -74,8 +79,10 @@ actions!(
         GoToPage,
         FindNext,
         FindPrevious,
-        /// Escape: ends the page number edit, clears the search, or clears
-        /// the selection.
+        /// The next drag on a page draws a box that stays over the pages.
+        PinBox,
+        /// Escape: ends Pin a Box or the page number edit, clears the
+        /// search, or clears the selection.
         Dismiss
     ]
 );
@@ -95,6 +102,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(pick("cmd-alt-g", "ctrl-alt-g"), GoToPage, None),
         KeyBinding::new(pick("cmd-g", "ctrl-g"), FindNext, None),
         KeyBinding::new(pick("cmd-shift-g", "ctrl-shift-g"), FindPrevious, None),
+        KeyBinding::new(pick("cmd-shift-b", "ctrl-shift-b"), PinBox, None),
         KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
     ]
 }
@@ -243,6 +251,16 @@ struct PartImage {
     image: Arc<RenderImage>,
 }
 
+/// What a bitmap is for.
+#[derive(Clone, Copy)]
+enum Target {
+    Page,
+    /// The sharp part on screen of a large page.
+    Part(Area),
+    /// The box of the pin with this id.
+    Pin(usize, Area),
+}
+
 /// What the screen shows: where the list is scrolled to, how big the
 /// pages are, and where the list is in the window. A change restarts the
 /// wait for `SETTLE`.
@@ -334,6 +352,9 @@ pub enum ReaderEvent {
     /// A link was clicked with ⌘: its destination goes in the other pane.
     /// `top` is as in `LinkTarget::Page`.
     ShowBeside { page: usize, top: Option<f32> },
+    /// The user works with this reader's pins, which take the click that
+    /// would put its pane in use.
+    Used,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -382,6 +403,16 @@ pub struct Reader {
     /// This PDF's highlights in the library, oldest first.
     annotations: Vec<Annotation>,
     selection: Option<Selection>,
+    /// The boxes pinned over the pages, the front one last.
+    pins: Vec<Pin>,
+    /// The page and box of each pin as saved last.
+    saved_pins: Vec<(usize, Rect)>,
+    /// The id of the newest pin.
+    next_pin: usize,
+    /// True while the next drag on a page draws a box to pin.
+    pinning: bool,
+    /// The drag of a box or its panel, until the button comes up.
+    gesture: Option<Gesture>,
     /// The page the left button went down on, until it comes up.
     pressed: Option<usize>,
     /// Focused when the user clicks a page, so ⌘C and ⇧⌘H reach the reader.
@@ -420,6 +451,8 @@ pub struct Reader {
     _show: Option<Task<()>>,
     _hide: Option<Task<()>>,
     _settle: Option<Task<()>>,
+    /// Runs while a panel changes size or zoom.
+    _pins_settle: Option<Task<()>>,
     _open: Task<()>,
     _references: Task<()>,
 }
@@ -453,7 +486,7 @@ impl Reader {
         let (library, attachment) = (engine.clone(), attachment_id.clone());
         let open = match (pdf.clone(), path) {
             (Some(pdf), Some(path)) => cx.spawn(async move |this, cx| {
-                let (opened, annotations) = cx
+                let (opened, annotations, pinned) = cx
                     .background_executor()
                     .spawn(async move {
                         let annotations =
@@ -461,6 +494,7 @@ impl Reader {
                                 eprintln!("paper-app: cannot read the highlights: {error}");
                                 Vec::new()
                             });
+                        let pinned = library.pinned_boxes(&attachment);
                         let path = std::path::Path::new(&path);
                         let opened = if in_memory {
                             std::fs::read(path)
@@ -473,11 +507,12 @@ impl Reader {
                             let outline = pdf.outline(document).unwrap_or_default();
                             (OpenDocument::new(pdf, document), sizes, outline)
                         });
-                        (opened, annotations)
+                        (opened, annotations, pinned)
                     })
                     .await;
                 this.update(cx, |reader, cx| {
                     reader.annotations = annotations;
+                    reader.load_pins(pinned);
                     reader.state = match opened {
                         Ok((document, sizes, outline)) => {
                             reader.list.reset(sizes.len());
@@ -563,6 +598,9 @@ impl Reader {
             for image in reader.parts.drain().map(|(_, part)| part.image) {
                 cx.drop_image(image, None);
             }
+            for image in reader.pins.iter_mut().filter_map(Pin::take_image) {
+                cx.drop_image(image, None);
+            }
             reader.thumbnails.release(cx);
         })
         .detach();
@@ -598,6 +636,11 @@ impl Reader {
             texts: HashMap::new(),
             annotations: Vec::new(),
             selection: None,
+            pins: Vec::new(),
+            saved_pins: Vec::new(),
+            next_pin: 0,
+            pinning: false,
+            gesture: None,
             pressed: None,
             focus: cx.focus_handle(),
             active: None,
@@ -621,6 +664,7 @@ impl Reader {
             _show: None,
             _hide: None,
             _settle: None,
+            _pins_settle: None,
             _open: open,
             _references: references,
         }
@@ -1018,15 +1062,9 @@ impl Reader {
         }
     }
 
-    /// Renders a page at `size` pixels, or with `area`, only that part of
-    /// it.
-    fn request(
-        &mut self,
-        page: usize,
-        size: (u32, u32),
-        area: Option<Area>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Renders a page at `size` pixels, or for a part or a pin, only its
+    /// area.
+    fn request(&mut self, page: usize, size: (u32, u32), target: Target, cx: &mut Context<Self>) {
         let (
             Some(pdf),
             State::Open {
@@ -1039,9 +1077,16 @@ impl Reader {
         let page_size = sizes[page];
         let cached = self.texts.get(&page).cloned();
         let document = *document;
-        match area {
-            Some(_) => self.rendering_parts.insert(page),
-            None => self.rendering.insert(page),
+        let area = match target {
+            Target::Page => {
+                self.rendering.insert(page);
+                None
+            }
+            Target::Part(area) => {
+                self.rendering_parts.insert(page);
+                Some(area)
+            }
+            Target::Pin(_, area) => Some(area),
         };
         cx.spawn(async move |this, cx| {
             let (image, content) = cx
@@ -1073,12 +1118,16 @@ impl Reader {
                 if let Some((chars, links)) = content {
                     reader.cache_text(page, chars, links);
                 }
-                match area {
-                    Some(_) => reader.rendering_parts.remove(&page),
-                    None => reader.rendering.remove(&page),
-                };
-                let old = match (image, area) {
-                    (Ok(image), Some(area)) => {
+                match target {
+                    Target::Page => _ = reader.rendering.remove(&page),
+                    Target::Part(_) => _ = reader.rendering_parts.remove(&page),
+                    Target::Pin(..) => {}
+                }
+                let old = match (image, target) {
+                    (Ok(image), Target::Pin(id, area)) => {
+                        reader.set_pin_image(id, size, area, image)
+                    }
+                    (Ok(image), Target::Part(area)) => {
                         let part = PartImage {
                             page: size,
                             area,
@@ -1086,7 +1135,7 @@ impl Reader {
                         };
                         reader.parts.insert(page, part).map(|old| old.image)
                     }
-                    (Ok(image), None) => {
+                    (Ok(image), Target::Page) => {
                         reader
                             .first_page_at
                             .get_or_insert_with(std::time::Instant::now);
@@ -1228,6 +1277,11 @@ impl Reader {
             anchor: range.start,
             focus: range.end,
         });
+        // With ⌘, a drag draws a box to pin. A click does what it always
+        // does.
+        if event.click_count == 1 && event.modifiers.secondary(cx) {
+            self.draw_box(page, event.position, cx);
+        }
         cx.notify();
     }
 
@@ -1770,8 +1824,16 @@ impl Reader {
     }
 
     /// The highlights and the selection on a page, and the floating bar
-    /// when it belongs to this page.
-    fn page_marks(&self, page: usize, size: PageSize, page_box: (f32, f32), cx: &App) -> PageMarks {
+    /// when it belongs to this page. `ink` is the bitmap they are drawn
+    /// with.
+    fn page_marks(
+        &self,
+        page: usize,
+        size: PageSize,
+        page_box: (f32, f32),
+        ink: Option<Ink>,
+        cx: &App,
+    ) -> PageMarks {
         let to_box = |line: Rect| to_box(line, size, page_box);
         let mark = |bounds: Bounds<Pixels>, color: Hsla| {
             div()
@@ -1782,8 +1844,7 @@ impl Reader {
                 .h(bounds.size.height)
                 .bg(color)
         };
-        let picture = self.pages.get(&page).map(|page| &*page.image);
-        let covered = |line: &Bounds<Pixels>| is_covered(picture, page_box, *line);
+        let covered = |line: &Bounds<Pixels>| is_covered(ink, *line);
         let (mut under_ink, mut over_ink) = (Vec::new(), Vec::new());
         let mut place = |over: bool, mark: AnyElement| {
             let layer = if over { &mut over_ink } else { &mut under_ink };
@@ -1889,6 +1950,16 @@ impl Reader {
         }
     }
 
+    /// The bitmap of a whole page drawn `page_box` logical pixels big.
+    fn page_ink(&self, page: usize, page_box: (f32, f32)) -> Option<Ink<'_>> {
+        let place = Bounds::new(
+            Point::default(),
+            gpui_kit::size(px(page_box.0), px(page_box.1)),
+        );
+        let picture = &self.pages.get(&page)?.image;
+        Some(Ink { picture, place })
+    }
+
     /// A tinted box for each link on a page, and whether it goes over the
     /// ink because a dark fill would hide it. Over a link the pointer is a
     /// hand and a tooltip names where it goes.
@@ -1904,13 +1975,13 @@ impl Reader {
         };
         let theme = cx.theme();
         let (tint, dark) = (theme.link, usize::from(theme.mode.is_dark()));
-        let picture = self.pages.get(&page).map(|page| &*page.image);
+        let ink = self.page_ink(page, page_box);
         links
             .iter()
             .enumerate()
             .map(|(at, link)| {
                 let area = to_box(link.rect, size, page_box);
-                let over = is_covered(picture, page_box, area);
+                let over = is_covered(ink, area);
                 let (tint, dark) = if over { (pale(tint), 1) } else { (tint, dark) };
                 let (rest, hover) = (LINK_TINT[dark], LINK_TINT_HOVER[dark]);
                 // A DOI or arXiv link gets the work's card on click, so no
@@ -1987,7 +2058,7 @@ impl Reader {
             && !self.rendering.contains(&index)
             && self.rendering.len() < MAX_RENDERING
         {
-            self.request(index, wanted, None, cx);
+            self.request(index, wanted, Target::Page, cx);
         }
         if let Some(old) = self.parts.remove(&index) {
             if old.page == exact {
@@ -2001,22 +2072,22 @@ impl Reader {
             && !self.rendering_parts.contains(&index)
             && let Some(area) = self.wanted_part(index, exact, device)
         {
-            self.request(index, exact, Some(area), cx);
+            self.request(index, exact, Target::Part(area), cx);
         }
         let picture = self.pages.get(&index).map(|page| page.image.clone());
         let part = self
             .parts
             .get(&index)
             .map(|part| (part.area, part.image.clone()));
+        let page_box = (box_width, box_height);
         let PageMarks {
             under_ink,
             over_ink,
             selection,
             bar,
-        } = self.page_marks(index, size, (box_width, box_height), cx);
+        } = self.page_marks(index, size, page_box, self.page_ink(index, page_box), cx);
         // The bar acts on the pane in use, as its keys do.
         let bar = bar.filter(|_| self.pane.active);
-        let page_box = (box_width, box_height);
         let card = self.page_card(index, &|line| to_box(line, size, page_box), cx);
         // The pointing hand over what has a card on click or hover.
         let citations = match &self.references {
@@ -2054,6 +2125,7 @@ impl Reader {
             .landing
             .filter(|landing| landing.page == index)
             .map(|landing| landing_mark(landing, box_height / size.height, cx));
+        let drawn_box = self.drawn_box(index, size, page_box, cx);
         let page_bounds = self.page_bounds.clone();
         // Moved sideways by whole device pixels, so the bitmap is not
         // resampled.
@@ -2116,6 +2188,7 @@ impl Reader {
                     .children(links_over.into_iter().map(|(_, link)| link))
                     .children(selection)
                     .children(landing)
+                    .children(drawn_box)
                     .children(pointers)
                     .when_some(card, |page, (target, card)| {
                         // Below the DOI or citation, so the sentence stays
@@ -2305,6 +2378,9 @@ impl Render for Reader {
                 .on_action(
                     cx.listener(|this, _: &GoToPage, window, cx| this.focus_page_field(window, cx)),
                 )
+                .on_action(
+                    cx.listener(|this, _: &PinBox, window, cx| this.toggle_pinning(window, cx)),
+                )
                 .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
                 .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_next(false, cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
@@ -2349,7 +2425,10 @@ impl Render for Reader {
                             width: px(self.content_width()),
                         })),
                 )
+                .children(self.pin_canvas(cx))
+                .child(self.pin_panels(window, cx))
                 .child(self.controls(window, cx))
+                .child(self.gesture_listener(cx))
                 .into_any_element(),
         };
         div().size_full().bg(background).child(content)
@@ -2659,30 +2738,41 @@ fn clear_white(bitmap: &mut paper_pdf::Bitmap) {
     }
 }
 
+/// A bitmap of a page, or of a part of it, and where it lies on the page in
+/// logical pixels.
+#[derive(Clone, Copy)]
+struct Ink<'a> {
+    picture: &'a RenderImage,
+    place: Bounds<Pixels>,
+}
+
 /// Whether a dark or strongly colored fill lies behind the text in `area`,
-/// a box in a page drawn `page_box` logical pixels big: a mark under it
-/// would not show. Looks just above and below the text, because the letters
-/// of a bold heading cover more than half of their own box.
-fn is_covered(picture: Option<&RenderImage>, page_box: (f32, f32), area: Bounds<Pixels>) -> bool {
+/// a box on the page: a mark under it would not show. Looks just above and
+/// below the text, because the letters of a bold heading cover more than
+/// half of their own box. Only what the bitmap shows counts.
+fn is_covered(ink: Option<Ink>, area: Bounds<Pixels>) -> bool {
     const SAMPLES: usize = 24;
-    let Some((picture, bytes)) = picture.and_then(|p| Some((p, p.as_bytes(0)?))) else {
+    let Some((Ink { picture, place }, bytes)) =
+        ink.and_then(|ink| Some((ink, ink.picture.as_bytes(0)?)))
+    else {
         return false;
     };
     let size = picture.size(0);
     let (width, height) = (i32::from(size.width), i32::from(size.height));
     let inked = |x: Pixels, y: Pixels| {
-        let x = (f32::from(x) / page_box.0 * width as f32) as i32;
-        let y = (f32::from(y) / page_box.1 * height as f32) as i32;
-        let pixel = y.clamp(0, height - 1) * width + x.clamp(0, width - 1);
-        bytes[pixel as usize * 4 + 3] > 127
+        let x = ((x - place.left()) / place.size.width * width as f32).floor() as i32;
+        let y = ((y - place.top()) / place.size.height * height as f32).floor() as i32;
+        let shown = (0..width).contains(&x) && (0..height).contains(&y);
+        shown.then(|| bytes[(y * width + x) as usize * 4 + 3] > 127)
     };
     let room = area.size.height * 0.08;
-    let covered = (0..SAMPLES)
+    let covered: i32 = (0..SAMPLES)
         .map(|at| area.left() + area.size.width * ((at as f32 + 0.5) / SAMPLES as f32))
         .flat_map(|x| [(x, area.top() - room), (x, area.bottom() + room)])
-        .filter(|(x, y)| inked(*x, *y))
-        .count();
-    covered > SAMPLES
+        .filter_map(|(x, y)| inked(x, y))
+        .map(|inked| if inked { 1 } else { -1 })
+        .sum();
+    covered > 0
 }
 
 /// A mark's color over a dark fill, light enough to stand out from it in
@@ -2804,7 +2894,16 @@ mod tests {
             super::clear_white(&mut page);
             // The middle fifth of the page is the line.
             let line = super::Bounds::new(point(px(2.), px(8.)), super::size(px(6.), px(4.)));
-            super::is_covered(Some(&super::to_image(page)), (10., 20.), line)
+            let picture = &super::to_image(page);
+            // The bitmap shows the page from `x` on.
+            let from = |x: f32| {
+                let place = super::Bounds::new(point(px(x), px(0.)), super::size(px(10.), px(20.)));
+                super::is_covered(Some(super::Ink { picture, place }), line)
+            };
+            // A bitmap of a part of the page finds the same fill, also when
+            // the line begins outside it.
+            assert_eq!(from(0.), from(6.));
+            from(0.)
         };
         assert!(!covered([white; 5]));
         assert!(!covered([white, white, black, white, white]));

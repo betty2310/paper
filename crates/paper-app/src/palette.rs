@@ -555,6 +555,7 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
             action("Zoom In", IconName::Plus, ZoomIn),
             action("Zoom Out", IconName::Minus, ZoomOut),
             action("Fit Width", IconName::Maximize, FitWidth),
+            action("Pin a Box", Lucide::Pin, crate::reader::PinBox),
             action("Present", Lucide::Presentation, crate::Present),
         ]);
         match context.split {

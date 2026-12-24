@@ -1,22 +1,25 @@
 //! The reader's controls: one capsule floating over the top of the pages, so
 //! the pages keep the whole height of the tab. It holds Back and Forward once
 //! there is somewhere to go, the page number (a field: type a page and press
-//! Return), the zoom, and Find.
+//! Return), the zoom, Pin a Box, and Find.
 //!
 //! Find is a magnifier until ⌘F or a click opens it. Then the capsule grows,
 //! and the magnifier's square widens into the search field's well, followed
 //! by the match count, Previous, Next, and Done. Escape, Done, or leaving
 //! the field empty shrinks the capsule back; the text stays for next time.
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{FindNext, FindPrevious, GoBack, GoForward, Reader};
+use super::{FindNext, FindPrevious, GoBack, GoForward, PinBox, Reader};
 use crate::Find;
 use crate::theme::metrics;
 
@@ -26,10 +29,12 @@ use crate::theme::metrics;
 const GROW: SpringConfig = SpringConfig::new(1200., 69.3, 1.);
 
 /// The capsule's widest parts, rounded up: when the reader less the margins
-/// beside the capsule is narrower, the zoom steps aside, and with Find open
-/// in a narrower reader still, so do the history and the page.
-const CLOSED_WIDTH: f32 = 300.;
-const OPEN_WIDTH: f32 = 590.;
+/// beside the capsule is narrower, the zoom steps aside, then Pin a Box.
+/// With Find open both go at once, and in a narrower reader still the
+/// history and the page.
+const CLOSED_WIDTH: f32 = 340.;
+const CLOSED_WIDTH_WITHOUT_ZOOM: f32 = 230.;
+const OPEN_WIDTH: f32 = 616.;
 const OPEN_WIDTH_WITHOUT_ZOOM: f32 = 480.;
 /// What Find takes besides its field: the capsule's padding and border,
 /// and Previous, Next, and Done.
@@ -147,9 +152,12 @@ impl Reader {
         }
     }
 
-    /// Escape in the reader: leaves the page field, then closes Find, then
-    /// clears the selection.
+    /// Escape in the reader: ends Pin a Box, then leaves the page field,
+    /// then closes Find, then clears the selection.
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stop_pinning(cx) {
+            return;
+        }
         let (page, _) = self.fields(window, cx);
         if page.read(cx).focus_handle(cx).is_focused(window) {
             window.focus(&self.focus, cx);
@@ -181,6 +189,10 @@ impl Reader {
                 room >= OPEN_WIDTH,
                 room >= OPEN_WIDTH_WITHOUT_ZOOM || page_focused,
             ),
+        };
+        let show_pin = match self.finding {
+            false => room >= CLOSED_WIDTH_WITHOUT_ZOOM,
+            true => show_zoom,
         };
         let field_width = px((room - FIND_CHROME).min(f32::from(metrics::SEARCH_FIELD_WIDTH)))
             .max(metrics::SEARCH_FIELD_MIN_WIDTH);
@@ -285,6 +297,28 @@ impl Reader {
                             ),
                     )
                     .child(divider())
+            })
+            .when(show_pin, |capsule| {
+                let main_key = if cfg!(target_os = "macos") {
+                    "⌘"
+                } else {
+                    "Ctrl"
+                };
+                capsule.child(
+                    Button::new("pin-box")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Lucide::Pin))
+                        .selected(self.pinning)
+                        .tooltip_with_action(
+                            format!("Pin a Box (or {main_key}-drag on a page)"),
+                            &PinBox,
+                            None,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_pinning(window, cx)),
+                        ),
+                )
             })
             .child(self.find(&search, search_focused, field_width, window, cx));
         div()

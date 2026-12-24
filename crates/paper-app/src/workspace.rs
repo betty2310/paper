@@ -46,7 +46,7 @@ use crate::palette::{COMMAND_PREFIX, CommandPalette, Membership, PaletteContext,
 use crate::previews::Previews;
 use crate::progress::{PaperToast, PdfSearch, Toast, ToastAction, Tone};
 use crate::reader::{
-    FindNext, FindPrevious, GoBack, GoForward, GoToPage, Reader, Revision, Source,
+    FindNext, FindPrevious, GoBack, GoForward, GoToPage, PinBox, Reader, Revision, Source,
 };
 use crate::sidebar_menu::{self, SidebarCommand};
 use crate::theme::metrics;
@@ -3920,6 +3920,11 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| {
                 this.with_front_reader(cx, |reader, cx| reader.find_next(false, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PinBox, window, cx| {
+                if let Some(reader) = this.front_reader() {
+                    reader.update(cx, |reader, cx| reader.toggle_pinning(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &GoToPage, window, cx| {
                 if let Some(reader) = this.front_reader() {

@@ -198,6 +198,13 @@ pub mod metrics {
     /// collection or tag.
     pub const CONFIRM_WIDTH: Pixels = px(400.);
     pub const NAME_DIALOG_WIDTH: Pixels = px(360.);
+    /// A pinned box over the pages. A drag within `PIN_CORNER / 2` of a
+    /// corner resizes it. Its buttons sit clear of that.
+    pub const PIN_RADIUS: Pixels = px(6.);
+    pub const PIN_BORDER: Pixels = px(1.);
+    pub const PIN_MIN_WIDTH: Pixels = px(48.);
+    pub const PIN_TOOLS_INSET: Pixels = px(6.);
+    pub const PIN_CORNER: Pixels = px(16.);
     /// Between a DOI or citation and its card.
     pub const CARD_OFFSET: Pixels = px(6.);
     /// Reader zoom limits and step.

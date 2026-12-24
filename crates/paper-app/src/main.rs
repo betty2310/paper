@@ -396,6 +396,7 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Copy", CopySelection),
             MenuItem::separator(),
             MenuItem::action("Highlight Selection", HighlightSelection),
+            MenuItem::action("Pin a Box", reader::PinBox),
             MenuItem::separator(),
             MenuItem::action("Find", Find),
             MenuItem::action("Find Next", reader::FindNext),

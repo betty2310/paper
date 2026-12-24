@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use gpui_kit::*;
 use paper_pdf::{DocumentId, OutlineItem, PageSize, Pdf};
 
-use super::{Pane, Reader, State};
+use super::{Pane, Pin, Reader, State};
 
 pub enum Source {
     File(String),
@@ -103,6 +103,9 @@ impl Reader {
         reader.device = self.device;
         reader.scroll_x.set(self.scroll_x.get());
         reader.annotations = self.annotations.clone();
+        reader.pins = self.pins.iter().map(Pin::revised).collect();
+        reader.saved_pins = self.saved_pins.clone();
+        reader.next_pin = self.next_pin;
         reader.list.reset(sizes.len());
         reader.list.scroll_to(top);
         reader.state = State::Open {

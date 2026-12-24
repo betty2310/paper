@@ -1,6 +1,6 @@
 //! A slide shares the reader's bitmaps, but never changes the scrolling layout.
 
-use super::{MAX_RENDERING, Reader, State, bitmap_size, page_box, paint_page};
+use super::{MAX_RENDERING, Reader, State, Target, bitmap_size, page_box, paint_page};
 use gpui_kit::*;
 use paper_pdf::PageSize;
 
@@ -34,7 +34,7 @@ impl Reader {
             if self.pages.get(&index).map(|p| p.size) != Some(wanted)
                 && !self.rendering.contains(&index)
             {
-                self.request(index, wanted, None, cx);
+                self.request(index, wanted, Target::Page, cx);
             }
         }
         let image = self.pages.get(&page).map(|p| p.image.clone());
