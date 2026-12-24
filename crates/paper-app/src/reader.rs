@@ -226,7 +226,9 @@ struct PageImage {
 /// pixels.
 struct PageMarks {
     /// Highlights, search matches, and printed identifiers, under the ink.
-    under_ink: Vec<Div>,
+    under_ink: Vec<AnyElement>,
+    /// Those of them that a dark fill in the PDF would hide, over the ink.
+    over_ink: Vec<AnyElement>,
     /// The selection, over the ink.
     selection: Vec<Div>,
     /// The box and target of the floating bar, when it belongs to the page.
@@ -288,6 +290,8 @@ const BESIDE_HINT: &str = if cfg!(target_os = "macos") {
 /// opacity of the theme's warning color, for light and dark.
 const MATCH_TINT: [f32; 2] = [0.30, 0.40];
 const CURRENT_MATCH_TINT: [f32; 2] = [0.60, 0.80];
+/// The strongest tint over the ink that still lets the text through.
+const MAX_OVER_INK: f32 = 0.55;
 /// How long the mark beside a link's destination shows.
 const LANDING_MARK: Duration = Duration::from_millis(1800);
 /// The landing mark's distance from the page's left edge, and its height,
@@ -1058,6 +1062,7 @@ impl Reader {
                             let origin = area.map_or((0, 0), |area| (area.x, area.y));
                             strengthen_ink(&mut bitmap, page_size, size, origin, chars);
                         }
+                        clear_white(&mut bitmap);
                         to_image(bitmap)
                     });
                     let content = content.map(|chars| (chars, pdf.links(document, page)));
@@ -1777,7 +1782,13 @@ impl Reader {
                 .h(bounds.size.height)
                 .bg(color)
         };
-        let mut marks = Vec::new();
+        let picture = self.pages.get(&page).map(|page| &*page.image);
+        let covered = |line: &Bounds<Pixels>| is_covered(picture, page_box, *line);
+        let (mut under_ink, mut over_ink) = (Vec::new(), Vec::new());
+        let mut place = |over: bool, mark: AnyElement| {
+            let layer = if over { &mut over_ink } else { &mut under_ink };
+            layer.push(mark);
+        };
         let mut selection = Vec::new();
         let mut bar = None;
         // A hairline under each printed DOI, so the reader sees it is live.
@@ -1785,26 +1796,28 @@ impl Reader {
         for (lines, _) in self.printed.get(&page).into_iter().flatten() {
             for line in lines {
                 let line = to_box(*line);
-                marks.push(
+                let over = covered(&line);
+                let color = if over { pale(underline) } else { underline };
+                place(
+                    over,
                     div()
                         .absolute()
                         .left(line.origin.x)
                         .top(line.bottom() - px(1.))
                         .w(line.size.width)
                         .h(px(1.))
-                        .bg(underline),
+                        .bg(color)
+                        .into_any_element(),
                 );
             }
         }
         if let Some(popover) = self.popover.as_ref().filter(|p| p.spot.page == page) {
             let tint = cx.theme().link.opacity(0.14);
-            marks.extend(
-                popover
-                    .spot
-                    .lines
-                    .iter()
-                    .map(|line| mark(to_box(*line), tint)),
-            );
+            for line in popover.spot.lines.iter().map(|line| to_box(*line)) {
+                let over = covered(&line);
+                let tint = if over { pale(tint) } else { tint };
+                place(over, mark(line, tint).into_any_element());
+            }
         }
         for annotation in &self.annotations {
             if annotation.kind != AnnotationKind::Highlight
@@ -1818,7 +1831,15 @@ impl Reader {
                 .map(|quad| to_box(markup::quad_rect(quad)))
                 .collect();
             let color = markup::color(&annotation.color);
-            marks.extend(lines.iter().map(|line| mark(*line, color)));
+            for line in &lines {
+                let over = covered(line);
+                let color = if over {
+                    color.opacity(MAX_OVER_INK)
+                } else {
+                    color
+                };
+                place(over, mark(*line, color).into_any_element());
+            }
             if self.active.as_deref() == Some(annotation.id.as_str()) {
                 let target = BarTarget::Highlight {
                     color: annotation.color.clone(),
@@ -1839,12 +1860,16 @@ impl Reader {
                 } else {
                     MATCH_TINT
                 };
-                let color = warning.opacity(tint[dark]);
-                marks.extend(
-                    text::line_rects(chars, found.range.clone())
-                        .into_iter()
-                        .map(|line| mark(to_box(line), color).rounded(px(2.))),
-                );
+                for line in text::line_rects(chars, found.range.clone()) {
+                    let line = to_box(line);
+                    let over = covered(&line);
+                    let color = if over {
+                        pale(warning).opacity(tint[1].min(MAX_OVER_INK))
+                    } else {
+                        warning.opacity(tint[dark])
+                    };
+                    place(over, mark(line, color).rounded(px(2.)).into_any_element());
+                }
             }
         }
         if let Some((selected_page, chars, range)) = self.selected()
@@ -1861,33 +1886,37 @@ impl Reader {
             }
         }
         PageMarks {
-            under_ink: marks,
+            under_ink,
+            over_ink,
             selection,
             bar,
         }
     }
 
-    /// A tinted box for each link on a page, under the ink. Over a link the
-    /// pointer is a hand and a tooltip names where it goes.
+    /// A tinted box for each link on a page, and whether it goes over the
+    /// ink because a dark fill would hide it. Over a link the pointer is a
+    /// hand and a tooltip names where it goes.
     fn link_boxes(
         &self,
         page: usize,
         size: PageSize,
         page_box: (f32, f32),
         cx: &App,
-    ) -> Vec<Stateful<Div>> {
+    ) -> Vec<(bool, Stateful<Div>)> {
         let Some(links) = self.links.get(&page) else {
             return Vec::new();
         };
         let theme = cx.theme();
         let (tint, dark) = (theme.link, usize::from(theme.mode.is_dark()));
-        let (rest, hover) = (LINK_TINT[dark], LINK_TINT_HOVER[dark]);
-        let (x, y) = (page_box.0 / size.width, page_box.1 / size.height);
+        let picture = self.pages.get(&page).map(|page| &*page.image);
         links
             .iter()
             .enumerate()
             .map(|(at, link)| {
-                let area = link.rect;
+                let area = to_box(link.rect, size, page_box);
+                let over = is_covered(picture, page_box, area);
+                let (tint, dark) = if over { (pale(tint), 1) } else { (tint, dark) };
+                let (rest, hover) = (LINK_TINT[dark], LINK_TINT_HOVER[dark]);
                 // A DOI or arXiv link gets the work's card on click, so no
                 // tooltip covers it.
                 let label: Option<SharedString> = match &link.target {
@@ -1898,7 +1927,7 @@ impl Reader {
                     LinkTarget::Uri(uri) => Some(uri.clone().into()),
                 };
                 let internal = matches!(link.target, LinkTarget::Page { .. });
-                div()
+                let link = div()
                     .id(ElementId::NamedInteger(
                         "link".into(),
                         (page * 10_000 + at) as u64,
@@ -1906,10 +1935,10 @@ impl Reader {
                     .role(Role::Link)
                     .when_some(label.clone(), |link, label| link.aria_label(label))
                     .absolute()
-                    .left(px(area.left * x))
-                    .top(px((size.height - area.top) * y))
-                    .w(px((area.right - area.left) * x))
-                    .h(px((area.top - area.bottom) * y))
+                    .left(area.origin.x)
+                    .top(area.origin.y)
+                    .w(area.size.width)
+                    .h(area.size.height)
                     .rounded(px(2.))
                     .bg(tint.opacity(rest))
                     .hover(move |link| link.bg(tint.opacity(hover)))
@@ -1931,7 +1960,8 @@ impl Reader {
                             })
                             .build(window, cx)
                         })
-                    })
+                    });
+                (over, link)
             })
             .collect()
     }
@@ -1984,6 +2014,7 @@ impl Reader {
             .map(|part| (part.area, part.image.clone()));
         let PageMarks {
             under_ink,
+            over_ink,
             selection,
             bar,
         } = self.page_marks(index, size, (box_width, box_height), cx);
@@ -2019,7 +2050,10 @@ impl Reader {
                     .cursor_pointer()
             })
             .collect();
-        let links = self.link_boxes(index, size, (box_width, box_height), cx);
+        let (links_over, links): (Vec<_>, Vec<_>) = self
+            .link_boxes(index, size, (box_width, box_height), cx)
+            .into_iter()
+            .partition(|(over, _)| *over);
         let landing = self
             .landing
             .filter(|landing| landing.page == index)
@@ -2072,7 +2106,7 @@ impl Reader {
                     )
                     // Under the bitmap, so the ink stays on top.
                     .children(under_ink)
-                    .children(links)
+                    .children(links.into_iter().map(|(_, link)| link))
                     .child(
                         canvas(
                             |_, _, _| {},
@@ -2082,6 +2116,8 @@ impl Reader {
                         .size_full(),
                     )
                     // Over the bitmap, so a fill in the PDF cannot hide it.
+                    .children(over_ink)
+                    .children(links_over.into_iter().map(|(_, link)| link))
                     .children(selection)
                     .children(landing)
                     .children(pointers)
@@ -2600,6 +2636,68 @@ fn strengthen_ink(
     }
 }
 
+/// Takes the white out of a page's colors and into their transparency: the
+/// page looks the same on the white it is drawn on, and marks under it show
+/// through as if multiplied with it. A page filled with white, a scan, or a
+/// shaded block would otherwise be opaque and hide them.
+fn clear_white(bitmap: &mut paper_pdf::Bitmap) {
+    for pixel in bitmap.bgra.as_chunks_mut::<4>().0 {
+        if *pixel == [255; 4] {
+            *pixel = [0; 4];
+            continue;
+        }
+        let [b, g, r, alpha] = pixel.map(u32::from);
+        // No ink, or black ink, which has no white in it.
+        if alpha == 0 || b | g | r == 0 {
+            continue;
+        }
+        let on_white = [b, g, r].map(|c| (c * alpha + 127) / 255 + 255 - alpha);
+        let white = on_white.into_iter().min().unwrap_or(0);
+        let ink = 255 - white;
+        for (channel, color) in pixel.iter_mut().zip(on_white) {
+            *channel = ((color - white) * 255 + ink / 2)
+                .checked_div(ink)
+                .unwrap_or(0) as u8;
+        }
+        pixel[3] = ink as u8;
+    }
+}
+
+/// Whether a dark or strongly colored fill lies behind the text in `area`,
+/// a box in a page drawn `page_box` logical pixels big: a mark under it
+/// would not show. Looks just above and below the text, because the letters
+/// of a bold heading cover more than half of their own box.
+fn is_covered(picture: Option<&RenderImage>, page_box: (f32, f32), area: Bounds<Pixels>) -> bool {
+    const SAMPLES: usize = 24;
+    let Some((picture, bytes)) = picture.and_then(|p| Some((p, p.as_bytes(0)?))) else {
+        return false;
+    };
+    let size = picture.size(0);
+    let (width, height) = (i32::from(size.width), i32::from(size.height));
+    let inked = |x: Pixels, y: Pixels| {
+        let x = (f32::from(x) / page_box.0 * width as f32) as i32;
+        let y = (f32::from(y) / page_box.1 * height as f32) as i32;
+        let pixel = y.clamp(0, height - 1) * width + x.clamp(0, width - 1);
+        bytes[pixel as usize * 4 + 3] > 127
+    };
+    let room = area.size.height * 0.08;
+    let covered = (0..SAMPLES)
+        .map(|at| area.left() + area.size.width * ((at as f32 + 0.5) / SAMPLES as f32))
+        .flat_map(|x| [(x, area.top() - room), (x, area.bottom() + room)])
+        .filter(|(x, y)| inked(*x, *y))
+        .count();
+    covered > SAMPLES
+}
+
+/// A mark's color over a dark fill, light enough to stand out from it in
+/// either theme.
+fn pale(color: Hsla) -> Hsla {
+    Hsla {
+        l: color.l.max(0.75),
+        ..color
+    }
+}
+
 /// GPUI keeps images as BGRA in an RGBA buffer, which is PDFium's order.
 fn to_image(bitmap: paper_pdf::Bitmap) -> Arc<RenderImage> {
     let buffer = image::RgbaImage::from_raw(bitmap.width, bitmap.height, bitmap.bgra)
@@ -2652,6 +2750,70 @@ mod tests {
             bitmap.bgra,
             [ink, solid, [255, 0, 0, 192], clear, ink, ink, solid, blue].concat()
         );
+    }
+
+    /// A bitmap with one color on each row.
+    fn bitmap(width: u32, rows: &[[u8; 4]]) -> paper_pdf::Bitmap {
+        paper_pdf::Bitmap {
+            width,
+            height: rows.len() as u32,
+            bgra: rows
+                .iter()
+                .flat_map(|pixel| pixel.repeat(width as usize))
+                .collect(),
+            renderer: paper_pdf::Renderer::Pdfium,
+        }
+    }
+
+    /// Marks under the page show through its white, and the page looks as
+    /// it did on the white it is drawn on.
+    #[test]
+    fn a_filled_page_lets_marks_through_and_looks_the_same() {
+        let colors = [
+            [255, 255, 255, 255],
+            [255, 255, 255, 90],
+            [0, 0, 0, 255],
+            [0, 0, 0, 128],
+            [128, 128, 128, 255],
+            [227, 246, 253, 255],
+            [44, 30, 200, 160],
+        ];
+        let mut page = bitmap(1, &colors);
+        super::clear_white(&mut page);
+        let pixels = page.bgra.as_chunks::<4>().0;
+        let over = |pixel: &[u8; 4], channel: usize, under: f32| {
+            let alpha = f32::from(pixel[3]) / 255.;
+            f32::from(pixel[channel]) * alpha + under * (1. - alpha)
+        };
+        for (old, new) in colors.iter().zip(pixels) {
+            for channel in 0..3 {
+                let (old, new) = (over(old, channel, 255.), over(new, channel, 255.));
+                assert!((old - new).abs() <= 1., "{old} became {new}");
+            }
+        }
+        // On a mark of level 100, white shows the mark, black stays black,
+        // and gray darkens it by half.
+        for (at, seen) in [(0, 100.), (1, 100.), (2, 0.), (4, 50.)] {
+            assert!((over(&pixels[at], 0, 100.) - seen).abs() <= 1., "at {at}");
+        }
+    }
+
+    /// Marks go over the ink only on a dark fill. Black letters that fill
+    /// a heading's box do not count as one.
+    #[test]
+    fn only_a_dark_fill_covers_a_mark() {
+        let (white, black, blue) = ([255; 4], [0, 0, 0, 255], [61, 33, 20, 255]);
+        let covered = |rows: [[u8; 4]; 5]| {
+            let mut page = bitmap(10, &rows.map(|row| [row; 4]).concat());
+            super::clear_white(&mut page);
+            // The middle fifth of the page is the line.
+            let line = super::Bounds::new(point(px(2.), px(8.)), super::size(px(6.), px(4.)));
+            super::is_covered(Some(&super::to_image(page)), (10., 20.), line)
+        };
+        assert!(!covered([white; 5]));
+        assert!(!covered([white, white, black, white, white]));
+        assert!(covered([blue, blue, blue, blue, blue]));
+        assert!(covered([blue, blue, white, blue, blue]));
     }
 
     /// A part of a page gets the ink the whole page gets at the same
