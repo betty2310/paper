@@ -6,6 +6,8 @@
 
 use std::time::SystemTime;
 
+use serde::{Deserialize, Serialize};
+
 /// What kind of publication an item is. Closed set, stored as snake_case text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
@@ -457,7 +459,8 @@ pub struct Quad {
 }
 
 /// A rectangle in PDF user space. `x0, y0` is the bottom left corner.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PageRect {
     pub x0: f64,
     pub y0: f64,

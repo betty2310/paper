@@ -28,7 +28,7 @@ pub use paper_core::{
     CollectionNode, Creator, CreatorRole, Figure, FigureSource, Identification, ImportedPdf,
     ItemDetail, ItemFields, ItemKind, ItemQuery, ItemRow, LookupStatus, MAX_RECENT_LIBRARIES,
     MetadataPatch, NewAnnotation, OpenedPdf, PagePoint, PageRect, PaperError, PdfPageText,
-    PdfStatus, PdfStep, PdfText, Quad, RECENTLY_ADDED_DAYS, Reference, ReferencePart,
+    PdfStatus, PdfStep, PdfText, PinnedBox, Quad, RECENTLY_ADDED_DAYS, Reference, ReferencePart,
     ReferenceSource, References, Scope, Settings, SortColumn, SourceRecord, Tag, Topic,
     WindowState, WorkPreview,
 };
@@ -1423,6 +1423,17 @@ impl Engine {
 
     pub fn set_pinned_tabs(&self, item_ids: Vec<String>) -> Result<()> {
         self.settings.set_pinned_tabs(self.library.dir(), item_ids)
+    }
+
+    /// The boxes pinned over an attachment's PDF, the front one last. They
+    /// are machine settings like the window layout: the library and the PDF
+    /// do not change.
+    pub fn pinned_boxes(&self, attachment_id: &str) -> Vec<PinnedBox> {
+        self.settings.pinned_boxes(attachment_id)
+    }
+
+    pub fn set_pinned_boxes(&self, attachment_id: &str, boxes: Vec<PinnedBox>) -> Result<()> {
+        self.settings.set_pinned_boxes(attachment_id, boxes)
     }
 
     // ----- internals -----

@@ -15,5 +15,5 @@ pub use library::{
     DoiMatch, LIBRARY_DB_NAME, LIBRARY_FILES_DIR, Library, PdfMatch, RECENTLY_ADDED_DAYS, file_url,
     format_authors, sha256_hex,
 };
-pub use settings::{MAX_RECENT_LIBRARIES, Settings, SettingsStore, WindowState};
+pub use settings::{MAX_RECENT_LIBRARIES, PinnedBox, Settings, SettingsStore, WindowState};
 pub use types::*;

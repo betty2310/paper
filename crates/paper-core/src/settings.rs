@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::PaperError;
+use crate::types::PageRect;
 
 /// How many libraries `recent_libraries` remembers.
 pub const MAX_RECENT_LIBRARIES: usize = 10;
@@ -68,8 +69,26 @@ pub struct Settings {
     pub skipped_update: Option<String>,
 }
 
+/// A box of a PDF page that the user pinned, and where its panel floats
+/// over the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinnedBox {
+    /// 0 based.
+    pub page_index: i32,
+    pub rect: PageRect,
+    /// The panel's place in the room the reader has for it: 0 is the left
+    /// or top edge and 1 the right or bottom one, so it stays in a reader
+    /// of another size.
+    pub x: f64,
+    pub y: f64,
+    /// The width of the panel's picture in logical pixels.
+    pub width: f64,
+}
+
 /// What is written to disk: the settings plus the lists the engine
-/// maintains itself, the recent libraries and each library's pinned tabs.
+/// maintains itself: the recent libraries, each library's pinned tabs, and
+/// each PDF's pinned boxes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct SettingsFile {
@@ -78,6 +97,8 @@ struct SettingsFile {
     recent_libraries: Vec<String>,
     /// Library path to the item ids of its pinned reader tabs, in tab order.
     pinned_tabs: BTreeMap<String, Vec<String>>,
+    /// Attachment id to the boxes pinned over its PDF, the front one last.
+    pinned_boxes: BTreeMap<String, Vec<PinnedBox>>,
 }
 
 /// Reads and writes `settings.json`. Every write goes to disk at once.
@@ -165,6 +186,30 @@ impl SettingsStore {
             file.pinned_tabs.remove(&key);
         } else {
             file.pinned_tabs.insert(key, item_ids);
+        }
+        self.write(&file)
+    }
+
+    /// The boxes pinned over an attachment's PDF, the front one last.
+    pub fn pinned_boxes(&self, attachment_id: &str) -> Vec<PinnedBox> {
+        let file = self.fresh();
+        file.pinned_boxes
+            .get(attachment_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Replaces the attachment's pinned boxes. An empty list forgets it.
+    pub fn set_pinned_boxes(
+        &self,
+        attachment_id: &str,
+        boxes: Vec<PinnedBox>,
+    ) -> Result<(), PaperError> {
+        let mut file = self.fresh();
+        if boxes.is_empty() {
+            file.pinned_boxes.remove(attachment_id);
+        } else {
+            file.pinned_boxes.insert(attachment_id.to_string(), boxes);
         }
         self.write(&file)
     }
@@ -285,6 +330,37 @@ mod tests {
         reopened.set_pinned_tabs(a, Vec::new()).unwrap();
         assert!(SettingsStore::open(dir.path()).pinned_tabs(a).is_empty());
         assert_eq!(SettingsStore::open(dir.path()).pinned_tabs(b), ["z"]);
+    }
+
+    #[test]
+    fn pinned_boxes_are_kept_per_attachment_across_stores() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        let figure = PinnedBox {
+            page_index: 3,
+            rect: PageRect {
+                x0: 72.,
+                y0: 400.5,
+                x1: 540.,
+                y1: 712.,
+            },
+            x: 1.,
+            y: 0.25,
+            width: 320.,
+        };
+        let table = PinnedBox {
+            page_index: 6,
+            ..figure
+        };
+        store.set_pinned_boxes("a", vec![figure, table]).unwrap();
+        store.set_pinned_boxes("b", vec![table]).unwrap();
+        store.update_settings(Settings::default()).unwrap();
+
+        let reopened = SettingsStore::open(dir.path());
+        assert_eq!(reopened.pinned_boxes("a"), [figure, table]);
+        reopened.set_pinned_boxes("a", Vec::new()).unwrap();
+        assert!(store.pinned_boxes("a").is_empty());
+        assert_eq!(store.pinned_boxes("b"), [table]);
     }
 
     #[test]
