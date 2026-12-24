@@ -13,8 +13,8 @@ use paper_engine::{CollectionNode, ItemKind, ItemRow, LookupStatus, Tag};
 use crate::palette::Membership;
 use crate::workspace::Workspace;
 use crate::{
-    AddDoiToPaper, AttachPdf, DeletePaper, EditPaper, FindPdf, KeepAsDocument, OpenSelected,
-    RenamePaper, RetryLookup,
+    AddDoiToPaper, AttachPdf, DeletePaper, EditPaper, FindPdf, KeepAsDocument, OpenBeside,
+    OpenSelected, RenamePaper, RetryLookup,
 };
 
 /// The item that shows the PDF in the system's file manager.
@@ -53,6 +53,8 @@ pub struct Facts {
     pub tags: Vec<Tag>,
     /// Whether Paper is looking for the paper's PDF now.
     pub searching: bool,
+    /// The item that opens it beside the PDF read last, if any.
+    pub beside: Option<String>,
 }
 
 /// The menu of one paper.
@@ -68,23 +70,35 @@ pub fn build(
         collections,
         tags,
         searching,
+        beside,
     } = facts;
     let id: SharedString = item.id.clone().into();
     let mut menu = menu;
 
     if item.has_pdf {
-        menu = menu
-            .item(
-                PopupMenuItem::new("Open")
-                    .icon(IconName::BookOpen)
-                    // Return opens the selected paper, and the right click
-                    // selected this one.
-                    .action(Box::new(OpenSelected))
+        menu = menu.item(
+            PopupMenuItem::new("Open")
+                .icon(IconName::BookOpen)
+                // Return opens the selected paper, and the right click
+                // selected this one.
+                .action(Box::new(OpenSelected))
+                .on_click(run(workspace, {
+                    let id = id.clone();
+                    move |this, _, cx| this.show_item(&id, cx)
+                })),
+        );
+        if let Some(label) = beside {
+            menu = menu.item(
+                PopupMenuItem::new(label)
+                    .icon(Lucide::Columns2)
+                    .action(Box::new(OpenBeside))
                     .on_click(run(workspace, {
                         let id = id.clone();
-                        move |this, _, cx| this.show_item(&id, cx)
+                        move |this, _, cx| this.open_beside(&id, cx)
                     })),
-            )
+            );
+        }
+        menu = menu
             .item(
                 PopupMenuItem::new(REVEAL_LABEL)
                     .icon(Lucide::FolderSearch)

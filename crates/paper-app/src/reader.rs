@@ -55,6 +55,7 @@ use paper_pdf::{
 };
 
 use self::history::{History, Place};
+use self::live::OpenDocument;
 pub use self::live::{Revision, Source};
 use self::pan::{AxisLock, Step};
 use self::search::Search;
@@ -277,6 +278,12 @@ const LANDING_ROOM: f32 = 8.;
 /// the link color is pale, so it needs more.
 const LINK_TINT: [f32; 2] = [0.10, 0.24];
 const LINK_TINT_HOVER: [f32; 2] = [0.22, 0.45];
+/// What ⌘ does on a link in the PDF, in its tooltip.
+const BESIDE_HINT: &str = if cfg!(target_os = "macos") {
+    "\u{2318}-click to open beside"
+} else {
+    "Ctrl-click to open beside"
+};
 /// The tint of search matches, and of the match the user is on, as the
 /// opacity of the theme's warning color, for light and dark.
 const MATCH_TINT: [f32; 2] = [0.30, 0.40];
@@ -297,15 +304,53 @@ struct Landing {
     count: usize,
 }
 
+/// The reader's place in its tab. The workspace sets it before each frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pane {
+    pub width: f32,
+    /// Another PDF, or another place in this one, shows beside it.
+    pub split: bool,
+    /// The keys, the menus, and the sidebar act on this pane.
+    pub active: bool,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Self {
+            width: 0.,
+            split: false,
+            active: true,
+        }
+    }
+}
+
+pub enum ReaderEvent {
+    /// The user made, recolored, or removed a highlight.
+    AnnotationsChanged,
+    /// A link was clicked with ⌘: its destination goes in the other pane.
+    /// `top` is as in `LinkTarget::Page`.
+    ShowBeside { page: usize, top: Option<f32> },
+}
+
+impl EventEmitter<ReaderEvent> for Reader {}
+
 pub struct Reader {
     pdf: Option<Pdf>,
-    revision: Option<Revision>,
+    /// The PDF PDFium holds open, which the other pane may show too.
+    document: Option<Arc<OpenDocument>>,
+    /// Its bytes, when it is not read from the library's file.
+    bytes: Option<Arc<[u8]>>,
     engine: Arc<Engine>,
     pub item_id: String,
     pub attachment_id: String,
     pub title: SharedString,
     state: State,
     zoom: Zoom,
+    /// The zoom to go back to when the split ends, and the pages' sideways
+    /// scroll at it. The panes of a split start at fit width, since half the
+    /// room would cut the pages.
+    zoom_alone: Option<(Zoom, f32)>,
+    pane: Pane,
     /// The reader's width the fit-width zoom was made for.
     width: f32,
     /// Device pixels per logical pixel in the last frame.
@@ -396,10 +441,10 @@ impl Reader {
             this.update(cx, |reader, cx| reader.release_far_pages(range, window, cx))
                 .ok();
         });
-        let (path, in_memory, revision) = match source {
-            Source::File(path) => (Some(path), false, None),
-            Source::Copy(path) => (Some(path), true, None),
-            Source::Live(revision) => (None, false, Some(revision)),
+        let (path, in_memory, document, bytes) = match source {
+            Source::File(path) => (Some(path), false, None, None),
+            Source::Copy(path) => (Some(path), true, None, None),
+            Source::Live(shown) => (None, false, Some(shown.document), shown.bytes),
         };
         let (library, attachment) = (engine.clone(), attachment_id.clone());
         let open = match (pdf.clone(), path) {
@@ -422,7 +467,7 @@ impl Reader {
                         }
                         .map(|(document, sizes)| {
                             let outline = pdf.outline(document).unwrap_or_default();
-                            (document, sizes, outline)
+                            (OpenDocument::new(pdf, document), sizes, outline)
                         });
                         (opened, annotations)
                     })
@@ -433,7 +478,9 @@ impl Reader {
                         Ok((document, sizes, outline)) => {
                             reader.list.reset(sizes.len());
                             if let Some((page, zoom)) = start {
-                                if zoom > 0. {
+                                if zoom > 0. && reader.pane.split {
+                                    reader.zoom_alone = Some((Zoom::Scale(zoom), 0.));
+                                } else if zoom > 0. {
                                     reader.zoom = Zoom::Scale(zoom);
                                 }
                                 reader.list.scroll_to(ListOffset {
@@ -441,8 +488,10 @@ impl Reader {
                                     offset_in_item: px(0.),
                                 });
                             }
+                            let id = document.id;
+                            reader.document = Some(document);
                             State::Open {
-                                document,
+                                document: id,
                                 sizes,
                                 outline,
                             }
@@ -456,7 +505,7 @@ impl Reader {
             _ => Task::ready(()),
         };
         let (library, attachment) = (engine.clone(), attachment_id.clone());
-        let snapshot = revision.as_ref().map(|r| r.bytes.clone());
+        let snapshot = bytes.clone();
         let references = cx.spawn(async move |this, cx| {
             // First what the file and the stored records say, then again
             // after the engine matched the works OpenAlex lists as cited.
@@ -511,11 +560,6 @@ impl Reader {
                 cx.drop_image(image, None);
             }
             reader.thumbnails.release(cx);
-            if reader.revision.is_none()
-                && let (Some(pdf), State::Open { document, .. }) = (&reader.pdf, &reader.state)
-            {
-                pdf.close(*document);
-            }
         })
         .detach();
         Self {
@@ -525,12 +569,15 @@ impl Reader {
                 State::Failed("PDFium is missing. Set PAPER_PDFIUM_DIR to its folder.".into())
             },
             pdf,
-            revision,
+            document,
+            bytes,
             engine,
             item_id,
             attachment_id,
             title,
             zoom: Zoom::FitWidth,
+            zoom_alone: None,
+            pane: Pane::default(),
             width: 0.,
             device: 1.,
             list,
@@ -598,10 +645,58 @@ impl Reader {
 
     /// The zoom to remember for the paper: 0 means fit width.
     pub fn saved_zoom(&self) -> f32 {
-        match self.zoom {
-            Zoom::FitWidth => 0.,
-            Zoom::Scale(scale) => scale,
+        match (self.zoom, self.zoom_alone) {
+            (Zoom::Scale(scale), _) | (Zoom::FitWidth, Some((Zoom::Scale(scale), _))) => scale,
+            _ => 0.,
         }
+    }
+
+    /// Puts the reader in `pane`. A split starts at fit width, and the zoom
+    /// from before comes back when it ends, unless the user zoomed since.
+    pub fn set_pane(&mut self, pane: Pane) {
+        let was = std::mem::replace(&mut self.pane, pane);
+        if was.active && !pane.active {
+            self.close_card();
+        }
+        let zoom = match (was.split, pane.split) {
+            (false, true) if self.zoom != Zoom::FitWidth => {
+                self.zoom_alone = Some((self.zoom, self.scroll_x.get()));
+                Zoom::FitWidth
+            }
+            (true, false) => match self.zoom_alone.take() {
+                Some((alone, x)) if self.zoom == Zoom::FitWidth => {
+                    self.scroll_x.set(x);
+                    alone
+                }
+                _ => return,
+            },
+            _ => return,
+        };
+        self.keep_line(|reader| reader.zoom = zoom);
+    }
+
+    /// Runs `change`, which gives the pages another size, and keeps the line
+    /// under the reader's controls there.
+    fn keep_line(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.page_tops(self.device);
+        let top = pan::content_y(&before, self.list.logical_scroll_top());
+        change(self);
+        if self.page_count() == 0 {
+            return;
+        }
+        let after = self.page_tops(self.device);
+        // `remeasure_items` keeps the offset, which `scroll_to` then sets.
+        self.list.remeasure_items(0..self.page_count());
+        // The top of the first page stays the top.
+        let y = if top <= Pixels::ZERO {
+            Pixels::ZERO
+        } else {
+            let line = top + metrics::CONTROLS_CLEARANCE;
+            pan::rezoom_y(&before, &after, gap_above(0), metrics::PAGE_GAP, line)
+                - metrics::CONTROLS_CLEARANCE
+        };
+        self.list
+            .scroll_to(pan::list_offset(&after, y.max(Pixels::ZERO)));
     }
 
     pub fn outline(&self) -> &[OutlineItem] {
@@ -614,6 +709,21 @@ impl Reader {
     /// This PDF's highlights and notes, oldest first.
     pub fn annotations(&self) -> &[Annotation] {
         &self.annotations
+    }
+
+    /// Takes the highlights the user changed in the other pane.
+    pub fn set_annotations(&mut self, annotations: Vec<Annotation>, cx: &mut Context<Self>) {
+        self.annotations = annotations;
+        if let Some(id) = &self.active
+            && !self.annotations.iter().any(|a| &a.id == id)
+        {
+            self.active = None;
+        }
+        cx.notify();
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
     }
 
     #[cfg_attr(not(feature = "bench"), allow(dead_code))]
@@ -693,44 +803,40 @@ impl Reader {
     /// opens.
     fn follow(&mut self, page: usize, link: Link, window: &mut Window, cx: &mut Context<Self>) {
         match link.target {
-            LinkTarget::Page { page: to, top } => {
-                let State::Open { sizes, .. } = &self.state else {
-                    return;
-                };
-                let Some(size) = sizes.get(to) else {
-                    return;
-                };
-                match top {
-                    Some(top) => {
-                        let y = size.height - top;
-                        let count = self.landing.map_or(0, |landing| landing.count + 1);
-                        self.landing = Some(Landing { page: to, y, count });
-                        // Gone after its fade, so it does not flash again
-                        // when the page scrolls back into view.
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(LANDING_MARK).await;
-                            this.update(cx, |reader, cx| {
-                                if reader.landing.is_some_and(|landing| landing.count == count) {
-                                    reader.landing = None;
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                        })
-                        .detach();
-                        self.land_at(
-                            Place {
-                                page: to,
-                                y: y - LANDING_ROOM,
-                            },
-                            cx,
-                        );
-                    }
-                    None => self.go_to_page(to, cx),
-                }
-            }
+            LinkTarget::Page { page, top } => self.show_destination(page, top, cx),
             LinkTarget::Uri(uri) => self.open_uri(&uri, page, link.rect, window, cx),
         }
+    }
+
+    /// Jumps to a link's destination and marks the line it names.
+    pub fn show_destination(&mut self, page: usize, top: Option<f32>, cx: &mut Context<Self>) {
+        let State::Open { sizes, .. } = &self.state else {
+            return;
+        };
+        let Some(size) = sizes.get(page) else {
+            return;
+        };
+        let Some(top) = top else {
+            return self.go_to_page(page, cx);
+        };
+        let y = size.height - top;
+        let count = self.landing.map_or(0, |landing| landing.count + 1);
+        self.landing = Some(Landing { page, y, count });
+        // Gone after its fade, so it does not flash again when the page
+        // scrolls back into view.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LANDING_MARK).await;
+            this.update(cx, |reader, cx| {
+                if reader.landing.is_some_and(|landing| landing.count == count) {
+                    reader.landing = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        let y = y - LANDING_ROOM;
+        self.land_at(Place { page, y }, cx);
     }
 
     /// Every web link the user clicks opens through here, with the page and
@@ -1170,7 +1276,12 @@ impl Reader {
                 .page_point(page, event.position)
                 .is_some_and(|(x, y)| contains(link.rect, x, y))
         {
-            self.follow(page, link, window, cx);
+            match link.target {
+                LinkTarget::Page { page, top } if event.modifiers.secondary(cx) => {
+                    cx.emit(ReaderEvent::ShowBeside { page, top })
+                }
+                _ => self.follow(page, link, window, cx),
+            }
         } else if let Some(page) = pressed {
             self.active = self
                 .page_point(page, event.position)
@@ -1450,7 +1561,7 @@ impl Reader {
         }
         self.searching.insert(index);
         let (engine, attachment) = (self.engine.clone(), self.attachment_id.clone());
-        let snapshot = self.revision.as_ref().map(|r| r.bytes.clone());
+        let snapshot = self.bytes.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
@@ -1590,6 +1701,7 @@ impl Reader {
             }
             Err(error) => eprintln!("paper-app: cannot change the highlight: {error}"),
         }
+        cx.emit(ReaderEvent::AnnotationsChanged);
         cx.notify();
     }
 
@@ -1636,6 +1748,7 @@ impl Reader {
             }
             Err(error) => eprintln!("paper-app: cannot save the highlight: {error}"),
         }
+        cx.emit(ReaderEvent::AnnotationsChanged);
         cx.notify();
     }
 
@@ -1647,6 +1760,7 @@ impl Reader {
             Ok(()) => self.annotations.retain(|annotation| annotation.id != id),
             Err(error) => eprintln!("paper-app: cannot remove the highlight: {error}"),
         }
+        cx.emit(ReaderEvent::AnnotationsChanged);
         cx.notify();
     }
 
@@ -1783,6 +1897,7 @@ impl Reader {
                     LinkTarget::Uri(uri) if Identifier::parse(uri).is_some() => None,
                     LinkTarget::Uri(uri) => Some(uri.clone().into()),
                 };
+                let internal = matches!(link.target, LinkTarget::Page { .. });
                 div()
                     .id(ElementId::NamedInteger(
                         "link".into(),
@@ -1801,7 +1916,20 @@ impl Reader {
                     .cursor_pointer()
                     .when_some(label, |link, label| {
                         link.tooltip(move |window, cx| {
-                            Tooltip::new(label.clone()).build(window, cx)
+                            let label = label.clone();
+                            Tooltip::element(move |_, cx| {
+                                div().flex().gap(px(6.)).child(label.clone()).when(
+                                    internal,
+                                    |tip| {
+                                        tip.child(
+                                            div()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(BESIDE_HINT),
+                                        )
+                                    },
+                                )
+                            })
+                            .build(window, cx)
                         })
                     })
             })
@@ -1859,6 +1987,8 @@ impl Reader {
             selection,
             bar,
         } = self.page_marks(index, size, (box_width, box_height), cx);
+        // The bar acts on the pane in use, as its keys do.
+        let bar = bar.filter(|_| self.pane.active);
         let page_box = (box_width, box_height);
         let card = self.page_card(index, &|line| to_box(line, size, page_box), cx);
         // The pointing hand over what has a card on click or hover.
@@ -2098,13 +2228,17 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = metrics::center_width(window.viewport_size().width, cx);
+        let width = self.pane.width;
         let device = window.scale_factor();
         if (width - self.width).abs() >= 0.5 || device != self.device {
-            self.width = width;
-            self.device = device;
-            if self.zoom == Zoom::FitWidth {
-                self.list.remeasure();
+            let resize = |reader: &mut Self| {
+                reader.width = width;
+                reader.device = device;
+            };
+            if self.zoom == Zoom::FitWidth && self.width > 0. {
+                self.keep_line(resize);
+            } else {
+                resize(self);
             }
         }
         self.watch_view(window, cx);

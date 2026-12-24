@@ -39,6 +39,10 @@ pub mod metrics {
     /// A reader tab shrinks to its minimum before the tabs scroll.
     pub const TAB_MIN_WIDTH: Pixels = px(96.);
     pub const TAB_MAX_WIDTH: Pixels = px(220.);
+    /// A pane of a split. Its controls and its search field still fit.
+    pub const PANE_MIN_WIDTH: Pixels = px(240.);
+    /// The split menu lists the titles of the open PDFs.
+    pub const SPLIT_MENU_MAX_WIDTH: Pixels = px(320.);
     /// A tab's pill, and the toolbar controls beside the tabs.
     pub const TAB_HEIGHT: Pixels = px(28.);
     pub const TAB_RADIUS: Pixels = px(7.);
@@ -215,35 +219,7 @@ pub mod metrics {
     pub fn popup_top(window_height: Pixels) -> Pixels {
         (window_height - popup_height(window_height)) * 0.4
     }
-
-    /// The width of the content in a window this wide. The open panels and
-    /// the borders beside the content take the rest.
-    pub fn center_width(window_width: Pixels, cx: &gpui_kit::App) -> f32 {
-        let chrome = cx
-            .try_global::<super::Chrome>()
-            .copied()
-            .unwrap_or_default();
-        f32::from(window_width - chrome.width).max(100.)
-    }
 }
-
-/// The width the window gives to everything beside the content: the open
-/// panels and their borders. The workspace sets it when a panel opens or
-/// closes; the reader reads it for fit-width.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Chrome {
-    pub width: Pixels,
-}
-
-impl Default for Chrome {
-    fn default() -> Self {
-        Self {
-            width: metrics::SIDEBAR_WIDTH + metrics::INSPECTOR_WIDTH + px(2.),
-        }
-    }
-}
-
-impl Global for Chrome {}
 
 /// The colors a tag can take, by name. They are data, not part of a theme:
 /// the library stores the `#RRGGBB` value, and these are the values the

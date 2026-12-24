@@ -6,9 +6,14 @@
 //! lists the library's scopes and the inspector the selected paper. A reader
 //! tab shows a PDF; its sidebar switches between the PDF's pages, its
 //! contents, its highlights, the paper's notes, and its references, and it
-//! has no inspector. Both side panels can be hidden.
+//! has no inspector. Both side panels can be hidden. A reader tab can show
+//! two PDFs side by side (see `panes.rs`).
 
+mod panes;
 mod presentation;
+
+pub use panes::OpenIn;
+use panes::{ReaderTab, tab_title};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -44,15 +49,15 @@ use crate::reader::{
     FindNext, FindPrevious, GoBack, GoForward, GoToPage, Reader, Revision, Source,
 };
 use crate::sidebar_menu::{self, SidebarCommand};
-use crate::theme::{Chrome, metrics};
+use crate::theme::metrics;
 use crate::update::{self, CheckResult};
 use crate::works::OpenItem;
 use crate::{
-    AddByDoi, AddDoiToPaper, AttachPdf, CloseTab, CopyBibtex, CopyDoi, DeletePaper, EditPaper,
-    Find, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, MergeDuplicates, NewCollection, NewPaper,
-    NextTab, OpenPdf, OpenSelected, PreviousTab, RenamePaper, RetryLookup, RevealPdf, ShowCommands,
-    TagWithTopics, ToggleCommandPalette, ToggleFavorite, ToggleFullScreen, ToggleLeftPanel,
-    ToggleNotePreview, ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
+    AddByDoi, AddDoiToPaper, AttachPdf, ChooseBeside, CloseTab, CopyBibtex, CopyDoi, DeletePaper,
+    EditPaper, Find, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, MergeDuplicates, NewCollection,
+    NewPaper, NextTab, OpenPdf, OpenSelected, PreviousTab, RenamePaper, RetryLookup, RevealPdf,
+    ShowCommands, TagWithTopics, ToggleCommandPalette, ToggleFavorite, ToggleFullScreen,
+    ToggleLeftPanel, ToggleNotePreview, ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
 };
 
 /// What a reader tab's sidebar shows.
@@ -127,8 +132,9 @@ impl Render for PanelEdge {
     }
 }
 
-/// A paper dragged from the library onto a collection in the sidebar. It is
-/// also the drag's view: a pill with the paper's title beside the pointer.
+/// A paper dragged from the library onto a collection in the sidebar, or
+/// from its tab onto the pages of the tab in front. It is also the drag's
+/// view: a pill with the paper's title beside the pointer.
 #[derive(Clone)]
 struct DraggedPaper {
     id: String,
@@ -261,12 +267,14 @@ pub struct Workspace {
     list_state: ListState,
     selected: Option<usize>,
     /// The open reader tabs, in tab order.
-    readers: Vec<Entity<Reader>>,
+    tabs: Vec<ReaderTab>,
     /// Original paths are local to this session, never synced with the library.
     live_files: HashMap<String, (PathBuf, Task<()>)>,
     /// The reader tab in front, or `None` for the library.
     front: Option<usize>,
     presentation: Option<presentation::Presentation>,
+    /// Put the keyboard in the pane in use on the next frame.
+    focus_pane: bool,
     platform: Rc<dyn Platform>,
     left_open: bool,
     /// Whether the Library tab shows the inspector. A reader tab has none.
@@ -433,10 +441,11 @@ impl Workspace {
             rows_width: 0.,
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
             selected: Some(0),
-            readers: Vec::new(),
+            tabs: Vec::new(),
             live_files: HashMap::new(),
             front: None,
             presentation: None,
+            focus_pane: false,
             platform,
             left_open: true,
             right_open: true,
@@ -489,7 +498,7 @@ impl Workspace {
     /// Gives each tab its paper's title as it is now, such as after the
     /// user renamed a document that is open.
     fn retitle_tabs(&self, cx: &mut App) {
-        for reader in &self.readers {
+        for reader in self.readers() {
             let id = reader.read(cx).item_id.clone();
             let Ok(detail) = self.engine.item_detail(&id) else {
                 continue;
@@ -587,22 +596,22 @@ impl Workspace {
     /// Opens the paper's PDF in a reader tab, or brings its tab to the front.
     fn open(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(item) = self.items.get(index).cloned() {
-            self.open_item(&item, cx);
+            self.open_item(&item, OpenIn::Tab, cx);
         }
     }
 
     /// Opens any paper of the library, also one the library does not list now.
     /// A document's copy first takes the latest build of its original.
-    fn open_item(&mut self, item: &ItemRow, cx: &mut Context<Self>) {
-        if self.bring_tab_to_front(&item.id, cx) {
+    fn open_item(&mut self, item: &ItemRow, place: OpenIn, cx: &mut Context<Self>) {
+        if self.show_open(&item.id, place, cx) {
             return;
         }
         let (Some(attachment), Some(original)) = (item.pdf_id.clone(), item.pdf_original.clone())
         else {
-            return self.open_reader(item, None, cx);
+            return self.open_reader(item, None, place, cx);
         };
         if item.kind != ItemKind::Document {
-            return self.open_reader(item, None, cx);
+            return self.open_reader(item, None, place, cx);
         }
         let (engine, item) = (self.engine.clone(), item.clone());
         cx.spawn(async move |this, cx| {
@@ -613,28 +622,22 @@ impl Workspace {
                 .await;
             _ = this.update(cx, |this, cx| {
                 this.copy_refreshed(&attachment, refreshed, cx);
-                this.open_reader(&item, Some(PathBuf::from(original)), cx);
+                this.open_reader(&item, Some(PathBuf::from(original)), place, cx);
             });
         })
         .detach();
     }
 
-    /// Brings the paper's tab to the front. False when it has none.
-    fn bring_tab_to_front(&mut self, item_id: &str, cx: &mut Context<Self>) -> bool {
-        let tab = self
-            .readers
-            .iter()
-            .position(|reader| reader.read(cx).item_id == item_id);
-        if tab.is_some() {
-            self.bring_to_front(tab, cx);
-        }
-        tab.is_some()
-    }
-
-    /// Opens the paper's PDF in a new tab. A document's tab, which has its
-    /// `original`, follows the original as it is compiled again.
-    fn open_reader(&mut self, item: &ItemRow, original: Option<PathBuf>, cx: &mut Context<Self>) {
-        if self.bring_tab_to_front(&item.id, cx) {
+    /// Opens the paper's PDF in a new reader. A document's reader, which has
+    /// its `original`, follows the original as it is compiled again.
+    fn open_reader(
+        &mut self,
+        item: &ItemRow,
+        original: Option<PathBuf>,
+        place: OpenIn,
+        cx: &mut Context<Self>,
+    ) {
+        if self.show_open(&item.id, place, cx) {
             return;
         }
         let Some(file) = item
@@ -659,10 +662,7 @@ impl Workspace {
         let (item_id, title) = (item.id.clone(), SharedString::from(item.title.clone()));
         let reader =
             cx.new(|cx| Reader::new(pdf, engine, item_id, file.id, title, source, start, cx));
-        // The sidebar shows the outline, which arrives after the PDF opens.
-        cx.observe(&reader, |_, _, cx| cx.notify()).detach();
-        self.readers.push(reader);
-        self.bring_to_front(Some(self.readers.len() - 1), cx);
+        self.place_reader(reader, place, cx);
     }
 
     /// Opens a library item from a card: its PDF in a tab, or the paper
@@ -691,22 +691,44 @@ impl Workspace {
         self.save_reading_position(cx);
         // The library and other programs then read the note as it shows.
         self.save_notes(cx);
+        if let Some(tab) = self.front.and_then(|tab| self.tabs.get_mut(tab)) {
+            tab.leaves_front();
+        }
         self.front = tab;
         self.publish_tabs(cx);
         cx.notify();
     }
 
     fn close_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
-        if tab >= self.readers.len() {
+        if tab >= self.tabs.len() {
             return;
         }
         let was_front = self.front == Some(tab);
         if was_front {
             self.save_reading_position(cx);
         }
-        let closed = self.readers.remove(tab);
-        let item_id = closed.read(cx).item_id.clone();
-        self.live_files.remove(&item_id);
+        let closed = self.tabs.remove(tab);
+        for reader in closed.panes() {
+            self.forget_reader(&reader.read(cx).item_id.clone(), cx);
+        }
+        self.front = match self.front {
+            Some(front) if front == tab => {
+                tab.checked_sub(1)
+                    .or(if self.tabs.is_empty() { None } else { Some(0) })
+            }
+            Some(front) if front > tab => Some(front - 1),
+            front => front,
+        };
+        self.publish_tabs(cx);
+        cx.notify();
+    }
+
+    /// Ends what follows the paper's open PDF, once no reader shows it.
+    fn forget_reader(&mut self, item_id: &str, cx: &mut Context<Self>) {
+        if self.position_of(item_id, cx).is_some() {
+            return;
+        }
+        self.live_files.remove(item_id);
         if let Some(index) = self
             .notes
             .iter()
@@ -716,21 +738,13 @@ impl Workspace {
                 .remove(index)
                 .update(cx, |note, cx| note.save(cx));
         }
-        self.front = match self.front {
-            Some(front) if front == tab => tab.checked_sub(1).or(if self.readers.is_empty() {
-                None
-            } else {
-                Some(0)
-            }),
-            Some(front) if front > tab => Some(front - 1),
-            front => front,
-        };
-        self.publish_tabs(cx);
-        cx.notify();
     }
 
+    /// The reader the user reads in: of a split, the pane in use.
     fn front_reader(&self) -> Option<&Entity<Reader>> {
-        self.front.and_then(|tab| self.readers.get(tab))
+        self.front
+            .and_then(|tab| self.tabs.get(tab))
+            .map(ReaderTab::active)
     }
 
     /// Saves the notes with edits that wait for typing to pause.
@@ -741,29 +755,37 @@ impl Workspace {
     }
 
     fn save_reading_position(&self, cx: &App) {
-        if let Some(reader) = self.front_reader() {
+        let Some(tab) = self.front.and_then(|tab| self.tabs.get(tab)) else {
+            return;
+        };
+        // The pane in use last, so its place stays when both show one PDF.
+        for reader in tab.panes().iter().chain([tab.active()]) {
             let reader = reader.read(cx);
-            if reader.page_count() > 0 {
-                let page = reader.current_page() as i32;
-                let zoom = f64::from(reader.saved_zoom());
-                if let Err(error) =
-                    self.engine
-                        .set_reading_position(&reader.attachment_id, page, zoom)
-                {
-                    eprintln!("paper-app: cannot save the reading position: {error}");
-                }
+            if reader.page_count() == 0 {
+                continue;
+            }
+            let page = reader.current_page() as i32;
+            let zoom = f64::from(reader.saved_zoom());
+            if let Err(error) = self
+                .engine
+                .set_reading_position(&reader.attachment_id, page, zoom)
+            {
+                eprintln!("paper-app: cannot save the reading position: {error}");
             }
         }
     }
 
     /// Tells programs beside the app, such as the MCP server, what is open.
     fn publish_tabs(&self, cx: &App) {
-        let ids: Vec<String> = self
-            .readers
-            .iter()
+        let mut ids: Vec<String> = self
+            .readers()
             .map(|reader| reader.read(cx).attachment_id.clone())
             .collect();
-        let front = self.front.and_then(|tab| ids.get(tab).cloned());
+        // A split of one PDF names it once.
+        ids.dedup();
+        let front = self
+            .front_reader()
+            .map(|reader| reader.read(cx).attachment_id.clone());
         let tabs = ReaderTabs {
             attachment_ids: ids,
             front,
@@ -797,7 +819,7 @@ impl Workspace {
 
     fn close_front_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         match self.front {
-            Some(tab) => self.close_tab(tab, cx),
+            Some(tab) => self.close_front(tab, cx),
             None => window.remove_window(),
         }
     }
@@ -826,15 +848,11 @@ impl Workspace {
         self.right_open && self.front.is_none()
     }
 
-    /// Tells the reader how wide the content is, through the `Chrome`
-    /// global, when a panel opened or closed.
-    fn publish_chrome(&self, cx: &mut App) {
-        let chrome = Chrome {
-            width: self.panel_room(PanelEdge::Sidebar) + self.panel_room(PanelEdge::Inspector),
-        };
-        if cx.try_global::<Chrome>() != Some(&chrome) {
-            cx.set_global(chrome);
-        }
+    /// The width of the content: what the open panels and their borders
+    /// leave of the window.
+    fn content_width(&self, window: &Window) -> f32 {
+        let panels = self.panel_room(PanelEdge::Sidebar) + self.panel_room(PanelEdge::Inspector);
+        f32::from(window.viewport_size().width - panels).max(100.)
     }
 
     /// The width a side panel takes beside the content now: the panel and
@@ -848,7 +866,7 @@ impl Workspace {
     }
 
     /// Moves a panel's edge to the pointer. The panel stays in its range of
-    /// widths, and leaves the content at least `CONTENT_MIN_WIDTH`.
+    /// widths, and leaves the content at least `content_min_width`.
     fn drag_panel_edge(
         &mut self,
         edge: PanelEdge,
@@ -872,7 +890,7 @@ impl Workspace {
                 metrics::INSPECTOR_MAX_WIDTH,
             ),
         };
-        let room = window_width - self.panel_room(other) - px(1.) - metrics::CONTENT_MIN_WIDTH;
+        let room = window_width - self.panel_room(other) - px(1.) - self.content_min_width();
         // The least width wins: in a narrow window the panel keeps it and
         // the content gets less.
         let width = px(f32::from(wanted)
@@ -941,7 +959,7 @@ impl Workspace {
 
     /// Opens the command palette, or closes it when it is open.
     pub fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_palette_with("", window, cx);
+        self.toggle_palette_with("", false, window, cx);
     }
 
     fn toggle_command_palette(
@@ -966,10 +984,21 @@ impl Workspace {
     }
 
     fn show_commands(&mut self, _: &ShowCommands, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_palette_with(COMMAND_PREFIX, window, cx);
+        self.toggle_palette_with(COMMAND_PREFIX, false, window, cx);
     }
 
-    fn toggle_palette_with(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Finds a paper to show beside the PDF in front.
+    fn choose_beside(&mut self, _: &ChooseBeside, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_palette_with("", self.front.is_some(), window, cx);
+    }
+
+    fn toggle_palette_with(
+        &mut self,
+        query: &str,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.palette.is_some() {
             self.close_palette(window, cx);
             return;
@@ -978,7 +1007,13 @@ impl Workspace {
         let return_focus = window.focused(cx);
         let context = PaletteContext {
             reading: self.front.is_some(),
-            has_tabs: !self.readers.is_empty(),
+            beside,
+            split: self
+                .front
+                .map(|tab| &self.tabs[tab])
+                .filter(|tab| tab.is_split())
+                .map(|tab| tab.titles(cx).len()),
+            has_tabs: !self.tabs.is_empty(),
             paper: self.target(cx),
             scope: self.query.scope.clone(),
             has_duplicates: !self.duplicates.is_empty(),
@@ -1008,8 +1043,10 @@ impl Workspace {
     ) {
         self.close_palette(window, cx);
         match event {
-            PaletteEvent::OpenPaper(item) if item.has_pdf => self.open_item(item, cx),
-            PaletteEvent::OpenPaper(item) => self.reveal(&item.id, cx),
+            PaletteEvent::OpenPaper(item, place) if item.has_pdf => {
+                self.open_item(item, *place, cx)
+            }
+            PaletteEvent::OpenPaper(item, _) => self.reveal(&item.id, cx),
             PaletteEvent::ShowScope(scope) => self.set_scope(scope.clone(), cx),
             PaletteEvent::Change(change) => {
                 if let Some(paper) = self.target(cx) {
@@ -1096,14 +1133,14 @@ impl Workspace {
     }
 
     fn next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
-        let count = self.readers.len() + 1;
+        let count = self.tabs.len() + 1;
         let position = self.front.map_or(0, |tab| tab + 1);
         let next = (position + 1) % count;
         self.bring_to_front(next.checked_sub(1), cx);
     }
 
     fn previous_tab(&mut self, _: &PreviousTab, _: &mut Window, cx: &mut Context<Self>) {
-        let count = self.readers.len() + 1;
+        let count = self.tabs.len() + 1;
         let position = self.front.map_or(0, |tab| tab + 1);
         let previous = (position + count - 1) % count;
         self.bring_to_front(previous.checked_sub(1), cx);
@@ -1137,7 +1174,7 @@ impl Workspace {
 
     #[cfg_attr(not(feature = "bench"), allow(dead_code))]
     pub fn tab_count(&self) -> usize {
-        self.readers.len()
+        self.tabs.len()
     }
 
     fn render_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1366,7 +1403,7 @@ impl Workspace {
             theme.foreground.opacity(0.05),
         );
         let raised = crate::theme::raised(cx);
-        let tab = move |id: ElementId, icon: Lucide, label: SharedString, front: bool| {
+        let tab = move |id: ElementId, icon: Lucide, label: &SharedString, front: bool| {
             let color = if front { active_fg } else { idle_fg };
             div()
                 .id(id)
@@ -1398,7 +1435,6 @@ impl Workspace {
                     cx.stop_propagation();
                 })
                 .child(Icon::new(icon).size(metrics::ICON_SIZE).text_color(color))
-                .child(div().flex_1().min_w_0().truncate().child(label))
         };
         // The thin line between two tabs; it hides beside the tab in front.
         let separator = move |shown: bool| {
@@ -1409,17 +1445,19 @@ impl Workspace {
                 .mx(px(2.))
                 .when(shown, |line| line.bg(border))
         };
+        let scope_title = SharedString::from(self.scope_title());
         let library = tab(
             "tab-library".into(),
             Lucide::LibraryBig,
-            self.scope_title().into(),
+            &scope_title,
             self.front.is_none(),
         )
+        .child(tab_title(scope_title))
         .max_w(metrics::TAB_MAX_WIDTH)
         .on_click(cx.listener(|this, _, _, cx| this.bring_to_front(None, cx)))
         .test_support();
         let mut tabs = vec![library.into_any_element()];
-        for (index, reader) in self.readers.iter().enumerate() {
+        for (index, open) in self.tabs.iter().enumerate() {
             let front = self.front == Some(index);
             let after_front = index
                 .checked_sub(1)
@@ -1428,18 +1466,32 @@ impl Workspace {
                 });
             tabs.push(separator(!front && !after_front).into_any_element());
             let group = SharedString::from(format!("tab-{index}"));
+            let titles = open.titles(cx);
+            let active = open.active().read(cx);
+            // Dropped on the pages, it shows there beside the PDF in front.
+            let dragged = DraggedPaper {
+                id: active.item_id.clone(),
+                title: active.title.clone(),
+                grab: Point::default(),
+            };
             tabs.push(
                 tab(
                     ("tab", index).into(),
-                    Lucide::FileText,
-                    reader.read(cx).title.clone(),
+                    if open.is_split() {
+                        Lucide::Columns2
+                    } else {
+                        Lucide::FileText
+                    },
+                    &titles.join(" and ").into(),
                     front,
                 )
                 .group(group.clone())
                 .flex_shrink(1.)
                 .min_w(metrics::TAB_MIN_WIDTH)
-                .max_w(metrics::TAB_MAX_WIDTH)
+                // The tab of a split names both PDFs.
+                .max_w(metrics::TAB_MAX_WIDTH * titles.len() as f32)
                 .pr(px(4.))
+                .child(self.tab_titles(index, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.bring_to_front(Some(index), cx)))
                 .on_mouse_up(
                     MouseButton::Middle,
@@ -1466,13 +1518,15 @@ impl Workspace {
                                 })),
                         ),
                 )
+                .on_drag(dragged, DraggedPaper::view)
                 .test_support()
+                .context_menu(self.tab_menu(index, cx))
                 .into_any_element(),
             );
         }
         let last_is_front = match self.front {
-            None => self.readers.is_empty(),
-            Some(front) => front + 1 == self.readers.len(),
+            None => self.tabs.is_empty(),
+            Some(front) => front + 1 == self.tabs.len(),
         };
         tabs.push(separator(!last_is_front).into_any_element());
         tabs.push(
@@ -1530,6 +1584,7 @@ impl Workspace {
                     .when(library_front, |row| {
                         row.child(self.sort_button(cx)).child(self.view_switch(cx))
                     })
+                    .when(!library_front, |row| row.child(self.split_button(cx)))
                     // A new version, its install, or the restart.
                     .when_some(update::tab_bar_item(cx), |row, item| {
                         row.child(div().flex_none().pl(metrics::GAP).child(item))
@@ -2631,12 +2686,14 @@ impl Workspace {
     pub fn open_pdfs(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         for path in paths.into_iter().filter(|path| is_pdf(path)) {
             let path = std::path::absolute(&path).unwrap_or(path);
-            if let Some(tab) = self.readers.iter().position(|reader| {
-                self.live_files
-                    .get(&reader.read(cx).item_id)
-                    .is_some_and(|(source, _)| *source == path)
-            }) {
-                self.bring_to_front(Some(tab), cx);
+            let open = self
+                .live_files
+                .iter()
+                .find(|(_, (source, _))| *source == path)
+                .map(|(id, _)| id.clone());
+            if let Some(id) = open
+                && self.show_open(&id, OpenIn::Tab, cx)
+            {
                 continue;
             }
             let engine = self.engine.clone();
@@ -2769,15 +2826,20 @@ impl Workspace {
         self.live_files.insert(item, (original, task));
     }
 
-    /// Replaces the paper's tab with one that shows `revision` at the same
-    /// place.
+    /// Replaces the paper's readers with ones that show `revision` at the
+    /// same place.
     fn show_revision(&mut self, item: &str, revision: Revision, cx: &mut Context<Self>) {
-        let Some(tab) = self.readers.iter_mut().find(|r| r.read(cx).item_id == item) else {
-            return;
-        };
-        let next = tab.update(cx, |old, cx| cx.new(|cx| old.revised(revision, cx)));
-        cx.observe(&next, |_, _, cx| cx.notify()).detach();
-        *tab = next;
+        let mut shown = Vec::new();
+        for reader in self.tabs.iter_mut().flat_map(ReaderTab::panes_mut) {
+            if reader.read(cx).item_id == item {
+                let revision = revision.clone();
+                *reader = reader.update(cx, |old, cx| cx.new(|cx| old.revised(revision, cx)));
+                shown.push(reader.clone());
+            }
+        }
+        for reader in shown {
+            self.follow_reader(&reader, cx);
+        }
         cx.notify();
     }
 
@@ -2850,7 +2912,7 @@ impl Workspace {
                 .action("Rename\u{2026}", ToastAction::Rename);
             self.show_toast(&opened.item.id, toast, window, cx);
         }
-        self.open_item(&opened.item, cx);
+        self.open_item(&opened.item, OpenIn::Tab, cx);
     }
 
     /// Keeps a PDF Paper could not identify as a document, so it
@@ -3344,6 +3406,7 @@ impl Workspace {
                         this.pdf_searches.get(&item.id),
                         Some(PdfSearch::Running(_))
                     ),
+                    beside: this.open_beside_label(&item.id, cx),
                     item,
                     collections: this.collections.clone(),
                     tags: this.tags.clone(),
@@ -3389,13 +3452,7 @@ impl Workspace {
                 index.checked_sub(1)
             };
         }
-        while let Some(tab) = self
-            .readers
-            .iter()
-            .position(|reader| reader.read(cx).item_id == id)
-        {
-            self.close_tab(tab, cx);
-        }
+        self.close_item(id, cx);
         if let Err(error) = self.engine.delete_items(&[id.to_string()]) {
             eprintln!("paper-app: cannot delete the paper: {error}");
         }
@@ -3528,13 +3585,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         for merged in groups.iter().flat_map(|group| group.iter().skip(1)) {
-            while let Some(tab) = self
-                .readers
-                .iter()
-                .position(|reader| &reader.read(cx).item_id == merged)
-            {
-                self.close_tab(tab, cx);
-            }
+            self.close_item(merged, cx);
         }
         match self.engine.merge_duplicates(groups) {
             Ok(count) if count > 0 => {
@@ -3662,12 +3713,12 @@ impl Render for Workspace {
                 Scroll::None => {}
             }
         }
-        self.publish_chrome(cx);
         self.save_panel_widths(cx);
+        self.sync_pane_focus(window, cx);
         self.release_hidden_note(window, cx);
         self.release_hidden_strip(window, cx);
-        let center = metrics::center_width(window.viewport_size().width, cx)
-            - 2. * f32::from(metrics::LIBRARY_PADDING);
+        let content_width = self.content_width(window);
+        let center = content_width - 2. * f32::from(metrics::LIBRARY_PADDING);
         self.layout_rows(center.max(100.), cx);
         if std::mem::take(&mut self.reveal_selected)
             && let Some(selected) = self.selected
@@ -3694,8 +3745,10 @@ impl Render for Workspace {
         let content = theme.background;
         let border = theme.border.opacity(0.6);
         let drop_target = theme.primary.opacity(0.08);
-        let center = match self.front_reader() {
-            Some(reader) => div().size_full().child(reader.clone()),
+        let center = match self.front {
+            Some(tab) => div()
+                .size_full()
+                .child(self.render_panes(tab, content_width, cx)),
             None if self.items.is_empty() => div()
                 .size_full()
                 .flex()
@@ -3743,6 +3796,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::present))
             .on_action(cx.listener(Self::close_front_tab))
             .on_action(cx.listener(Self::open_selected))
+            .on_action(cx.listener(Self::open_selected_beside))
+            .on_action(cx.listener(Self::choose_beside))
+            .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::switch_pane))
+            .on_action(cx.listener(Self::swap_panes))
+            .on_action(cx.listener(Self::separate_panes))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_left_panel))

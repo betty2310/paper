@@ -22,13 +22,28 @@ use paper_engine::{
 
 use crate::sidebar_menu::SidebarCommand;
 use crate::theme::metrics;
+use crate::workspace::OpenIn;
 use crate::{
-    AddByDoi, AddDoiToPaper, AttachPdf, CheckForUpdates, CloseTab, CopyBibtex, CopyDoi,
-    DeletePaper, EditPaper, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, MergeDuplicates,
-    NewCollection, NewPaper, NextTab, OpenPdf, OpenSelected, OpenSettings, PreviousTab, Quit,
-    RenamePaper, RetryLookup, RevealPdf, TagWithTopics, ToggleFavorite, ToggleFullScreen,
-    ToggleRead, ZoomIn, ZoomOut,
+    AddByDoi, AddDoiToPaper, AttachPdf, CheckForUpdates, ChooseBeside, CloseTab, CopyBibtex,
+    CopyDoi, DeletePaper, EditPaper, FindPdf, FitWidth, ImportPdfs, KeepAsDocument,
+    MergeDuplicates, NewCollection, NewPaper, NextTab, OpenBeside, OpenPdf, OpenSelected,
+    OpenSettings, PreviousTab, Quit, RenamePaper, RetryLookup, RevealPdf, SeparatePanes,
+    SplitRight, SwapPanes, SwitchPane, TagWithTopics, ToggleFavorite, ToggleFullScreen, ToggleRead,
+    ZoomIn, ZoomOut,
 };
+
+const KEY_CONTEXT: &str = "Palette";
+
+/// ⌘Return opens the highlighted paper beside the PDF in front.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    let key = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    // As deep as the field, whose own ⌘Return would win over the palette's.
+    vec![KeyBinding::new(key, OpenBeside, Some("Palette > Input"))]
+}
 
 /// A query that starts with this lists only commands.
 pub const COMMAND_PREFIX: &str = ">";
@@ -39,7 +54,7 @@ const MAX_PAPERS: usize = 50;
 
 pub enum PaletteEvent {
     /// Open the paper, or show it in the library when it has no PDF.
-    OpenPaper(Box<ItemRow>),
+    OpenPaper(Box<ItemRow>, OpenIn),
     ShowScope(Scope),
     /// Put the paper the commands act on in a collection or under a tag,
     /// or take it out.
@@ -55,6 +70,10 @@ pub enum PaletteEvent {
 /// What the window shows now, so the palette lists only commands that work.
 pub struct PaletteContext {
     pub reading: bool,
+    /// Find only papers, to open one beside the PDF in front.
+    pub beside: bool,
+    /// How many PDFs the split in front shows: two, or one twice.
+    pub split: Option<usize>,
     pub has_tabs: bool,
     /// The paper the paper commands act on: the selected card, or the paper
     /// of the reader tab in front.
@@ -119,6 +138,8 @@ pub struct CommandPalette {
     /// The palette's own field, larger than the one `Command` draws.
     input: Entity<InputState>,
     commands: Vec<PaletteCommand>,
+    /// Where a paper opens.
+    place: OpenIn,
     papers: Vec<ItemRow>,
     /// The commands that match the query, best first: the index into
     /// `commands` and the byte ranges of the label to highlight.
@@ -141,7 +162,11 @@ impl CommandPalette {
     ) -> Self {
         let state = cx.new(|cx| CommandState::new(window, cx));
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search papers, or type > for commands")
+            InputState::new(window, cx).placeholder(if context.beside {
+                "Search for a paper to open beside this one"
+            } else {
+                "Search papers, or type > for commands"
+            })
         });
         input.update(cx, |input, cx| {
             input.set_value(query.to_string(), window, cx);
@@ -162,12 +187,17 @@ impl CommandPalette {
                 }
             },
         );
-        let commands = commands(&engine, &context);
+        let (commands, place) = if context.beside {
+            (Vec::new(), OpenIn::Beside)
+        } else {
+            (commands(&engine, &context), OpenIn::Tab)
+        };
         let mut palette = Self {
             engine,
             state,
             input,
             commands,
+            place,
             papers: Vec::new(),
             matches: Vec::new(),
             words: Vec::new(),
@@ -202,6 +232,9 @@ impl CommandPalette {
                 papers.sort_by_key(|paper| {
                     std::cmp::Reverse(word_prefix_ranges(&paper.title, &words).len())
                 });
+                if self.place == OpenIn::Beside {
+                    papers.retain(|paper| paper.has_pdf);
+                }
                 papers.truncate(if text.is_empty() {
                     FIRST_PAPERS
                 } else {
@@ -233,7 +266,7 @@ impl CommandPalette {
             Some(Section::Papers) => self
                 .papers
                 .get(path.row)
-                .map(|paper| PaletteEvent::OpenPaper(Box::new(paper.clone()))),
+                .map(|paper| PaletteEvent::OpenPaper(Box::new(paper.clone()), self.place)),
             Some(Section::Commands) => {
                 self.matches
                     .get(path.row)
@@ -413,6 +446,7 @@ impl Render for CommandPalette {
         // reaches nothing under it.
         div()
             .id("command-palette")
+            .key_context(KEY_CONTEXT)
             .absolute()
             .top_0()
             .left_0()
@@ -434,6 +468,12 @@ impl Render for CommandPalette {
                 cx.stop_propagation();
                 window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
             })
+            // The same row, beside the PDF the user reads.
+            .capture_action(cx.listener(|palette, _: &OpenBeside, window, cx| {
+                cx.stop_propagation();
+                palette.place = OpenIn::Beside;
+                window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed)),
@@ -516,7 +556,38 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
             action("Zoom Out", IconName::Minus, ZoomOut),
             action("Fit Width", IconName::Maximize, FitWidth),
             action("Present", Lucide::Presentation, crate::Present),
-            action("Close Tab", IconName::Close, CloseTab),
+        ]);
+        match context.split {
+            None => commands.push(action("Split Right", Lucide::Columns2, SplitRight)),
+            Some(shown) => {
+                commands.extend([
+                    action("Switch Pane", Lucide::Columns2, SwitchPane),
+                    action("Swap Panes", Lucide::ArrowLeftRight, SwapPanes),
+                ]);
+                if shown > 1 {
+                    commands.push(action(
+                        "Separate Panes into Tabs",
+                        Lucide::Columns2,
+                        SeparatePanes,
+                    ));
+                }
+            }
+        }
+        commands.extend([
+            action(
+                "Choose a Paper Beside\u{2026}",
+                Lucide::Columns2,
+                ChooseBeside,
+            ),
+            action(
+                if context.split.is_some() {
+                    "Close Pane"
+                } else {
+                    "Close Tab"
+                },
+                IconName::Close,
+                CloseTab,
+            ),
         ]);
     }
     if context.has_tabs {

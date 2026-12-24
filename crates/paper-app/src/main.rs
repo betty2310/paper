@@ -60,8 +60,20 @@ actions!(
     paper,
     [
         Quit,
+        /// Closes the pane in use of a split, else the tab.
         CloseTab,
         OpenSelected,
+        /// Opens the library's selected paper beside the PDF read last.
+        OpenBeside,
+        /// Finds a paper to show beside the PDF in front.
+        ChooseBeside,
+        /// Shows the PDF in front twice, side by side.
+        SplitRight,
+        /// Puts the other pane of a split in use.
+        SwitchPane,
+        SwapPanes,
+        /// Gives the other PDF of a split a tab of its own.
+        SeparatePanes,
         Find,
         NextTab,
         PreviousTab,
@@ -367,6 +379,7 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Merge Duplicate PDFs…", MergeDuplicates),
             MenuItem::action("New Collection", NewCollection),
             MenuItem::action("Open Paper", OpenSelected),
+            MenuItem::action("Open Paper Beside", OpenBeside),
             MenuItem::separator(),
             MenuItem::action("Edit Paper Details…", EditPaper),
             MenuItem::action("Add DOI…", AddDoiToPaper),
@@ -411,6 +424,10 @@ fn view_menu() -> Vec<MenuItem> {
         MenuItem::action("Fit Width", FitWidth),
         MenuItem::action("Present", Present),
         MenuItem::separator(),
+        MenuItem::action("Split Right", SplitRight),
+        MenuItem::action("Choose a Paper Beside…", ChooseBeside),
+        MenuItem::action("Switch Pane", SwitchPane),
+        MenuItem::separator(),
         MenuItem::action("Toggle Sidebar", ToggleLeftPanel),
         MenuItem::action("Toggle Inspector", ToggleRightPanel),
         MenuItem::action("Toggle Note Preview", ToggleNotePreview),
@@ -436,6 +453,17 @@ fn key_bindings() -> Vec<KeyBinding> {
         // Not in a text field: GPUI ranks a binding without a context
         // above the field's own Return, which then never fires.
         KeyBinding::new("enter", OpenSelected, Some("!Input")),
+        KeyBinding::new(primary!("enter"), OpenBeside, Some("!Input")),
+        KeyBinding::new(primary!("\\"), SplitRight, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-\\"
+            } else {
+                "f6"
+            },
+            SwitchPane,
+            None,
+        ),
         KeyBinding::new(primary!("f"), Find, None),
         KeyBinding::new(primary!("}"), NextTab, None),
         KeyBinding::new(primary!("{"), PreviousTab, None),
@@ -492,6 +520,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         None,
     ));
     bindings.extend(reader::key_bindings());
+    bindings.extend(palette::key_bindings());
     bindings
 }
 

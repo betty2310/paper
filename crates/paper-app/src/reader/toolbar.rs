@@ -35,6 +35,13 @@ const OPEN_WIDTH_WITHOUT_ZOOM: f32 = 480.;
 /// and Previous, Next, and Done.
 const FIND_CHROME: f32 = 100.;
 
+/// In a narrower search field the match count is numbers only, so the text
+/// has room.
+const SHORT_COUNT_WIDTH: Pixels = px(200.);
+
+/// The capsule's strength in the pane of a split that is not in use.
+const INACTIVE_OPACITY: f32 = 0.6;
+
 /// The capsule's text fields. They need a window, which the tab does not
 /// have when it is made, so the first render makes them.
 pub struct Fields {
@@ -287,7 +294,18 @@ impl Reader {
             .right_0()
             .flex()
             .justify_center()
-            .child(capsule)
+            .child(
+                // Beside the pane in use, the other pane's controls step
+                // back. The surface stays, so the page does not show through.
+                div()
+                    .rounded_full()
+                    .bg(crate::theme::raised(cx))
+                    .child(capsule.when(!self.pane.active, |capsule| {
+                        capsule
+                            .opacity(INACTIVE_OPACITY)
+                            .hover(|capsule| capsule.opacity(1.))
+                    })),
+            )
     }
 
     /// Find: the magnifier, and when open, the search field, the match
@@ -306,13 +324,20 @@ impl Reader {
         let (muted, icon_color) = (theme.muted_foreground, theme.secondary_foreground);
         let size = metrics::CONTROL_SIZE.to_pixels(window.rem_size());
         let open = self.finding;
+        // Room for the words too, or only for the numbers.
+        let words = field_width >= SHORT_COUNT_WIDTH;
         let count = match (&self.search, self.search.query.trim().is_empty()) {
             (_, true) => None,
-            (search, _) if search.reading => Some("Searching…".to_string()),
-            (search, _) if search.matches.is_empty() => Some("No matches".to_string()),
+            (search, _) if search.reading => {
+                Some(if words { "Searching…" } else { "…" }.to_string())
+            }
+            (search, _) if search.matches.is_empty() => {
+                Some(if words { "No matches" } else { "0" }.to_string())
+            }
             (search, _) => Some(format!(
-                "{} of {}",
+                "{}{}{}",
                 search.current.map_or(0, |at| at + 1),
+                if words { " of " } else { "/" },
                 search.matches.len()
             )),
         };

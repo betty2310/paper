@@ -68,6 +68,9 @@ gpui_kit::assets::icon_assets!(
         Files,
         // Full screen.
         Fullscreen,
+        // Side-by-side panes.
+        Columns2,
+        ArrowLeftRight,
         Presentation,
     ]
 );
