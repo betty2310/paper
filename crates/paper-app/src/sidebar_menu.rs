@@ -8,7 +8,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 use paper_engine::{Scope, Tag};
 
-use crate::item_menu::run;
+use crate::item_menu::{dot, marked_item, run};
 use crate::theme::TAG_COLORS;
 use crate::workspace::Workspace;
 
@@ -39,7 +39,7 @@ pub fn collection_menu(menu: PopupMenu, id: &str, workspace: &WeakEntity<Workspa
     let scope = Scope::Collection { id: id.clone() };
     menu.item(
         PopupMenuItem::new("New Subcollection")
-            .icon(Lucide::FolderPlus)
+            .icon(crate::icons::menu(Lucide::FolderPlus))
             .on_click(command(
                 workspace,
                 SidebarCommand::NewCollection {
@@ -50,7 +50,7 @@ pub fn collection_menu(menu: PopupMenu, id: &str, workspace: &WeakEntity<Workspa
     .separator()
     .item(
         PopupMenuItem::new("Export BibTeX\u{2026}")
-            .icon(Lucide::FileDown)
+            .icon(crate::icons::menu(Lucide::FileDown))
             .on_click(command(
                 workspace,
                 SidebarCommand::ExportBibtex {
@@ -60,7 +60,7 @@ pub fn collection_menu(menu: PopupMenu, id: &str, workspace: &WeakEntity<Workspa
     )
     .item(
         PopupMenuItem::new("Tag with Topics")
-            .icon(Lucide::Sparkles)
+            .icon(crate::icons::menu(Lucide::Sparkles))
             .on_click(command(
                 workspace,
                 SidebarCommand::TagWithTopics { collection: id },
@@ -69,12 +69,12 @@ pub fn collection_menu(menu: PopupMenu, id: &str, workspace: &WeakEntity<Workspa
     .separator()
     .item(
         PopupMenuItem::new("Rename")
-            .icon(Lucide::PencilLine)
+            .icon(crate::icons::menu(Lucide::PencilLine))
             .on_click(command(workspace, SidebarCommand::Rename(scope.clone()))),
     )
     .item(
         PopupMenuItem::new("Delete Collection\u{2026}")
-            .icon(crate::icons::trash())
+            .icon(crate::icons::menu(crate::icons::trash()))
             .danger()
             .on_click(command(workspace, SidebarCommand::Delete(scope))),
     )
@@ -93,11 +93,11 @@ pub fn tag_menu(
     let workspace_for_colors = workspace.clone();
     menu.item(
         PopupMenuItem::new("Rename")
-            .icon(Lucide::PencilLine)
+            .icon(crate::icons::menu(Lucide::PencilLine))
             .on_click(command(workspace, SidebarCommand::Rename(scope.clone()))),
     )
     .submenu_with_icon(
-        Some(Lucide::Palette.into()),
+        Some(crate::icons::menu(Lucide::Palette)),
         "Color",
         window,
         cx,
@@ -132,7 +132,7 @@ pub fn tag_menu(
     .separator()
     .item(
         PopupMenuItem::new("Delete Tag\u{2026}")
-            .icon(crate::icons::trash())
+            .icon(crate::icons::menu(crate::icons::trash()))
             .danger()
             .on_click(command(workspace, SidebarCommand::Delete(scope))),
     )
@@ -142,21 +142,9 @@ pub fn tag_menu(
 /// color gets the dot of a tag without one.
 fn swatch(name: &'static str, hex: Option<&'static str>) -> PopupMenuItem {
     let color = hex.and_then(crate::inspector::parse_hex);
-    PopupMenuItem::element(move |_, cx| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(8.))
-                    .rounded_full()
-                    .bg(color.unwrap_or(cx.theme().muted_foreground)),
-            )
-            .child(name)
+    marked_item(name, move |cx| {
+        dot(color.unwrap_or(cx.theme().muted_foreground))
     })
-    .accessibility_label(name)
 }
 
 fn command(

@@ -12,7 +12,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 use paper_engine::Engine;
 
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics};
 
 /// How long typing pauses before the note is saved.
 const SAVE_DELAY: Duration = Duration::from_millis(600);
@@ -132,12 +132,11 @@ impl NoteEditor {
             .mb(metrics::GAP)
             .flex()
             .flex_col()
-            .rounded(metrics::NOTE_RADIUS)
+            .rounded(metrics::CARD_RADIUS)
             .border_1()
             .border_color(border)
             .bg(background)
-            .text_size(metrics::NOTE_TEXT_SIZE)
-            .line_height(metrics::NOTE_LINE_HEIGHT);
+            .text_prose();
         if !preview {
             return card
                 .child(
@@ -146,8 +145,7 @@ impl NoteEditor {
                         .large()
                         .appearance(false)
                         .aria_label("Note")
-                        .text_size(metrics::NOTE_TEXT_SIZE)
-                        .line_height(metrics::NOTE_LINE_HEIGHT)
+                        .text_prose()
                         .h(relative(1.)),
                 )
                 .into_any_element();

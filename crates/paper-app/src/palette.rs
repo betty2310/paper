@@ -21,7 +21,7 @@ use paper_engine::{
 };
 
 use crate::sidebar_menu::SidebarCommand;
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics};
 use crate::workspace::OpenIn;
 use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, CheckForUpdates, ChooseBeside, CloseTab, CopyBibtex,
@@ -287,18 +287,9 @@ impl CommandPalette {
     fn paper_item(&self, paper: &ItemRow) -> CommandItem {
         let title = SharedString::from(paper.title.clone());
         let highlights = word_prefix_ranges(&paper.title, &self.words);
-        let year = paper.year.map(|year| year.to_string());
-        let subtitle: SharedString = [
-            Some(paper.authors.as_str()),
-            year.as_deref(),
-            paper.journal.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{00b7} ")
-        .into();
+        // The card's own line, so a document or a paper without details has
+        // a second line too, and every paper row is as tall.
+        let subtitle: SharedString = crate::cards::meta_line(paper).into();
         let icon = if paper.has_pdf {
             IconName::FileText
         } else {
@@ -308,7 +299,7 @@ impl CommandPalette {
         CommandItem::new().label(label).child(move |_, cx| {
             let theme = cx.theme();
             let muted = theme.muted_foreground;
-            row()
+            row(metrics::PALETTE_PAPER_LINES)
                 .child(
                     Icon::new(icon.clone())
                         .size(metrics::PALETTE_ICON)
@@ -320,17 +311,18 @@ impl CommandPalette {
                         .min_w_0()
                         .flex()
                         .flex_col()
+                        .gap(metrics::HAIR)
                         .child(
                             div()
                                 .font_family(crate::theme::title_font(cx))
-                                .text_size(metrics::PALETTE_ROW_TEXT)
+                                .text_body()
                                 .truncate()
                                 .child(highlighted(title.clone(), &highlights, cx)),
                         )
                         .when(!subtitle.is_empty(), |column| {
                             column.child(
                                 div()
-                                    .text_size(metrics::PALETTE_ROW_DETAIL)
+                                    .text_small()
                                     .text_color(muted)
                                     .truncate()
                                     .child(subtitle.clone()),
@@ -354,8 +346,8 @@ impl CommandPalette {
             .label(label.clone())
             .child(move |window, cx| {
                 let muted = cx.theme().muted_foreground;
-                row()
-                    .text_size(metrics::PALETTE_ROW_TEXT)
+                row(metrics::PALETTE_COMMAND_LINES)
+                    .text_body()
                     .child(match &glyph {
                         Glyph::Icon(icon) => icon
                             .clone()
@@ -369,7 +361,7 @@ impl CommandPalette {
                             .justify_center()
                             .child(
                                 div()
-                                    .size(metrics::PALETTE_TAG_DOT)
+                                    .size(metrics::TAG_DOT)
                                     .rounded_full()
                                     .bg(color.unwrap_or(muted)),
                             )
@@ -384,7 +376,15 @@ impl CommandPalette {
                         action.as_ref().and_then(|action| {
                             Kbd::binding_for_action(action.as_ref(), None, window)
                         }),
-                        |row, kbd| row.child(kbd),
+                        |row, kbd| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(kbd.appearance(false)),
+                            )
+                        },
                     )
             })
     }
@@ -419,7 +419,7 @@ impl Render for CommandPalette {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.))
+                    .text_body()
                     .text_color(cx.theme().muted_foreground)
                     .child("No papers or commands match.")
             });
@@ -511,8 +511,8 @@ pub fn field(input: Input, icon: impl Into<Icon>, cx: &App) -> Div {
                 .large()
                 .appearance(false)
                 .p_0()
-                .text_size(metrics::POPUP_FIELD_TEXT)
-                .gap(metrics::PALETTE_ICON_GAP)
+                .text_title()
+                .gap(metrics::GAP)
                 .prefix(
                     icon.size(metrics::PALETTE_ICON)
                         .text_color(theme.muted_foreground),
@@ -520,16 +520,16 @@ pub fn field(input: Input, icon: impl Into<Icon>, cx: &App) -> Div {
         )
 }
 
-/// A palette row's content: its icon and text, a little taller than
-/// `Command`'s own rows so the larger text has room.
-fn row() -> Div {
+/// A palette row's content: its icon, and its text of `lines` height.
+fn row(lines: Pixels) -> Div {
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .items_center()
-        .gap(metrics::PALETTE_ICON_GAP)
-        .py(metrics::PALETTE_ROW_PADDING)
+        .gap(metrics::GAP)
+        .h(lines)
+        .my(metrics::PALETTE_ROW_PADDING)
 }
 
 fn action(label: &str, icon: impl Into<Icon>, action: impl Action) -> PaletteCommand {

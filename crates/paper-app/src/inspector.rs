@@ -18,13 +18,13 @@ use paper_engine::{CollectionNode, Identifier, ItemDetail, ItemKind, LookupStatu
 use std::path::{Path, PathBuf};
 
 use crate::progress::PdfSearch;
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics, section_header};
 use crate::workspace::Workspace;
 
 /// Lines of the abstract shown before "Show More".
 const ABSTRACT_LINES: usize = 6;
 /// How far the PDF section's drop highlight reaches past its text.
-const DROP_INSET: Pixels = px(6.);
+const DROP_INSET: Pixels = metrics::SNUG;
 
 /// Where the paper's PDF is.
 pub struct PdfFiles {
@@ -56,7 +56,7 @@ pub fn inspector(
     );
     let dark = theme.is_dark();
     let fields = &detail.fields;
-    let section = move |label: &'static str| {
+    let section = |label: &'static str, cx: &App| {
         div()
             .flex()
             .flex_col()
@@ -64,19 +64,14 @@ pub fn inspector(
             .pt(metrics::GAP)
             .border_t_1()
             .border_color(border.opacity(0.6))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(muted)
-                    .child(label.to_uppercase()),
-            )
+            .child(section_header(label, cx))
     };
     let link_line = |id: &'static str, text: String, url: String| {
         div()
             .id(id)
             .role(Role::Link)
             .aria_label(text.clone())
-            .text_size(px(12.))
+            .text_small()
             .text_color(link)
             .cursor_pointer()
             .truncate()
@@ -125,25 +120,19 @@ pub fn inspector(
                     .flex()
                     .flex_col()
                     .gap(metrics::GAP)
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .child(kind_label(fields.kind).to_uppercase()),
-                    )
+                    .child(section_header(kind_label(fields.kind), cx))
                     .child(
                         div()
                             .font_family(crate::theme::title_font(cx))
-                            .text_size(px(20.))
-                            .line_height(px(26.))
+                            .text_display()
                             .text_color(foreground)
                             .child(fields.title.clone()),
                     )
                     .when(!authors.is_empty(), |header| {
-                        header.child(div().text_size(px(13.)).child(authors))
+                        header.child(div().text_prose().child(authors))
                     })
                     .when(!venue.is_empty(), |header| {
-                        header.child(div().text_size(px(12.)).text_color(muted).child(venue))
+                        header.child(div().text_small().text_color(muted).child(venue))
                     })
                     .when_some(fields.doi.clone(), |header, doi| {
                         header.child(link_line(
@@ -284,9 +273,15 @@ pub fn inspector(
             );
 
     if let Some(files) = files.filter(|_| has_pdf) {
-        panel = panel.child(file_section(section("PDF"), files, cx));
+        panel = panel.child(file_section(section("PDF", cx), files, cx));
     } else if !has_pdf && !pending {
-        panel = panel.child(pdf_section(section("PDF"), &id, has_identifier, search, cx));
+        panel = panel.child(pdf_section(
+            section("PDF", cx),
+            &id,
+            has_identifier,
+            search,
+            cx,
+        ));
     }
 
     if let Some(text) = fields
@@ -295,11 +290,10 @@ pub fn inspector(
         .filter(|text| !text.is_empty())
     {
         panel = panel.child(
-            section("Abstract")
+            section("Abstract", cx)
                 .child(
                     div()
-                        .text_size(px(13.))
-                        .line_height(px(19.))
+                        .text_prose()
                         .when(!abstract_expanded, |text| {
                             text.line_clamp(ABSTRACT_LINES).text_ellipsis()
                         })
@@ -314,7 +308,7 @@ pub fn inspector(
                         } else {
                             "Show More"
                         })
-                        .text_size(px(12.))
+                        .text_small()
                         .text_color(link)
                         .cursor_pointer()
                         .child(if abstract_expanded {
@@ -337,26 +331,26 @@ pub fn inspector(
         {
             let related = works.update(cx, |works, cx| works.related(&work, cx));
             panel = panel
-                .child(section("Related").child(crate::works::related_list(related, None, cx)));
+                .child(section("Related", cx).child(crate::works::related_list(related, None, cx)));
         }
     }
 
-    panel = panel.child(section("Tags").child(if detail.tags.is_empty() {
-        div().text_size(px(12.)).text_color(muted).child("No tags.")
+    panel = panel.child(section("Tags", cx).child(if detail.tags.is_empty() {
+        div().text_small().text_color(muted).child("No tags.")
     } else {
         div()
             .flex()
             .flex_wrap()
-            .gap(px(6.))
+            .gap(metrics::TIGHT)
             .children(detail.tags.iter().map(|tag| {
                 let color = tag.color.as_deref().and_then(parse_hex).unwrap_or(muted);
                 div()
-                    .h(px(24.))
-                    .px(px(10.))
+                    .h(metrics::CHIP_HEIGHT)
+                    .px(metrics::GAP)
                     .flex()
                     .items_center()
                     .rounded_full()
-                    .text_size(px(12.))
+                    .text_small()
                     .bg(color.opacity(0.16))
                     .text_color(chip_text(color, dark))
                     .child(tag.name.clone())
@@ -367,19 +361,21 @@ pub fn inspector(
         .iter()
         .filter(|node| detail.collection_ids.contains(&node.id))
         .collect();
-    panel = panel.child(section("Collections").child(if in_collections.is_empty() {
-        div()
-            .text_size(px(12.))
-            .text_color(muted)
-            .child("Not in a collection.")
-    } else {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .text_size(px(13.))
-            .children(in_collections.into_iter().map(|node| node.name.clone()))
-    }));
+    panel = panel.child(
+        section("Collections", cx).child(if in_collections.is_empty() {
+            div()
+                .text_small()
+                .text_color(muted)
+                .child("Not in a collection.")
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(metrics::TIGHT)
+                .text_body()
+                .children(in_collections.into_iter().map(|node| node.name.clone()))
+        }),
+    );
 
     let rows = [
         ("Publisher", fields.publisher.clone()),
@@ -389,14 +385,14 @@ pub fn inspector(
         ("Pages", fields.pages.clone()),
         ("Citation key", detail.citation_key.clone()),
     ];
-    panel = panel.child(section("Details").children(rows.into_iter().filter_map(
+    panel = panel.child(section("Details", cx).children(rows.into_iter().filter_map(
         |(label, value)| {
             let value = value.filter(|value| !value.is_empty())?;
             Some(
                 div()
                     .flex()
                     .gap(metrics::GAP)
-                    .text_size(px(12.))
+                    .text_small()
                     .child(
                         div()
                             .w(metrics::DETAIL_LABEL_WIDTH)
@@ -416,11 +412,11 @@ pub fn inspector(
 fn notice(icon: Icon, text: SharedString, cx: &App) -> Div {
     let theme = cx.theme();
     div()
-        .p(px(12.))
+        .p(metrics::INSET)
         .flex()
         .flex_col()
         .items_start()
-        .gap(px(10.))
+        .gap(metrics::GAP)
         .rounded(metrics::CARD_RADIUS)
         .bg(theme.background)
         .border_1()
@@ -433,7 +429,7 @@ fn notice(icon: Icon, text: SharedString, cx: &App) -> Div {
                 .child(
                     div()
                         .flex_none()
-                        .h(px(17.))
+                        .h(metrics::SMALL_LINE)
                         .flex()
                         .items_center()
                         .child(icon.small()),
@@ -442,8 +438,7 @@ fn notice(icon: Icon, text: SharedString, cx: &App) -> Div {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.))
-                        .line_height(px(17.))
+                        .text_small()
                         .text_color(theme.muted_foreground)
                         .child(text),
                 ),
@@ -484,19 +479,15 @@ fn file_entry(
     div()
         .flex()
         .flex_col()
-        .gap(px(2.))
-        .child(
-            div()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(muted)
-                .child(caption),
-        )
+        .gap(metrics::HAIR)
+        .child(div().text_small().text_color(muted).child(caption))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(metrics::TIGHT)
+                // The last button's icon ends where the text does.
+                .mr(-metrics::TIGHT)
                 .child(
                     div()
                         .flex_1()
@@ -505,8 +496,7 @@ fn file_entry(
                         .flex_col()
                         .child(
                             div()
-                                .text_size(px(13.))
-                                .line_height(px(18.))
+                                .text_body()
                                 .text_color(if present { foreground } else { muted })
                                 .when(!present, |name| name.line_through())
                                 .truncate()
@@ -516,8 +506,7 @@ fn file_entry(
                             // The end of a folder says the most, so a long
                             // one loses its start.
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
+                                .text_small()
                                 .text_color(muted)
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -576,7 +565,7 @@ fn working(ring: ProgressCircle, text: SharedString, muted: Hsla) -> Div {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.))
+                .text_small()
                 .text_color(muted)
                 .child(text),
         )
@@ -611,20 +600,20 @@ fn pdf_section(
             )
         }
         Some(PdfSearch::NotFound) => div()
-            .text_size(px(12.))
+            .text_small()
             .text_color(muted)
             .child("No open access PDF was found."),
         Some(PdfSearch::Failed) => div()
-            .text_size(px(12.))
+            .text_small()
             .text_color(muted)
             .child("The PDF could not be downloaded."),
         // Open access sources are searched by DOI or arXiv ID.
         None if has_identifier => div()
-            .text_size(px(12.))
+            .text_small()
             .text_color(muted)
             .child("No PDF yet. Paper can look for an open access copy."),
         None => div()
-            .text_size(px(12.))
+            .text_small()
             .text_color(muted)
             .child("No PDF yet. Attach one, or drop it here."),
     };

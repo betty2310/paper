@@ -21,7 +21,7 @@ use gpui_kit::*;
 
 use super::{FindNext, FindPrevious, GoBack, GoForward, PinBox, Reader};
 use crate::Find;
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics};
 
 /// How Find grows and shrinks: a critically damped spring, which settles in
 /// about 150 ms without overshoot and turns back smoothly when Find closes
@@ -199,7 +199,14 @@ impl Reader {
         let has_history = self.history.can_go_back() || self.history.can_go_forward();
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
-        let divider = || div().flex_none().w(px(1.)).h(px(16.)).mx(px(6.)).bg(border);
+        let divider = || {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h(metrics::SEPARATOR_HEIGHT)
+                .mx(metrics::SNUG)
+                .bg(border)
+        };
         let capsule = div()
             .id("reader-controls")
             // Scrolling over the capsule still scrolls the pages.
@@ -209,13 +216,13 @@ impl Reader {
             .px(metrics::CONTROLS_PADDING)
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap(metrics::HAIR)
             .rounded_full()
             .bg(crate::theme::raised(cx))
             .border_1()
             .border_color(border.opacity(0.7))
             .shadow_md()
-            .text_size(px(12.))
+            .text_small()
             .text_color(muted)
             .when(has_history && show_page, |capsule| {
                 capsule
@@ -244,13 +251,13 @@ impl Reader {
                     .child(
                         well(page_focused, cx)
                             .w(metrics::PAGE_FIELD_WIDTH)
-                            .child(field(&page, "Page")),
+                            .child(field(&page, "Page").text_small()),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .pl(px(4.))
-                            .pr(px(2.))
+                            .pl(metrics::TIGHT)
+                            .pr(metrics::HAIR)
                             .whitespace_nowrap()
                             .child(format!("of {}", self.page_count())),
                     )
@@ -405,7 +412,7 @@ impl Reader {
                         .id("matches")
                         .role(Role::Status)
                         .whitespace_nowrap()
-                        .text_size(px(12.))
+                        .text_small()
                         .text_color(muted)
                         .child(count),
                 )
@@ -414,7 +421,7 @@ impl Reader {
         let buttons = div()
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap(metrics::HAIR)
             .child(
                 Button::new("previous-match")
                     .ghost()
@@ -446,13 +453,13 @@ impl Reader {
             )
             .into_any_element();
         // Previous, Next, and Done, and the gaps before and between them.
-        let buttons_width = size * 3. + px(6.);
+        let buttons_width = size * 3. + metrics::HAIR * 3.;
         let phase = AnimationPhase(if open { 1. } else { 0. });
         div()
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap(metrics::HAIR)
             .h(size)
             .overflow_hidden()
             .with_spring(
@@ -528,6 +535,6 @@ fn field(state: &Entity<InputState>, label: &'static str) -> Input {
         .small()
         .appearance(false)
         .aria_label(label)
-        .pl(px(6.))
-        .pr(px(8.))
+        .pl(metrics::SNUG)
+        .pr(metrics::GAP)
 }

@@ -19,7 +19,7 @@ use paper_engine::{
     MetadataPatch, PaperError,
 };
 
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics};
 
 /// Opens the form that edits the paper's title, authors, year, venue, and
 /// DOI. Save, or Return in a field, writes the changed fields only. A DOI
@@ -255,8 +255,9 @@ impl Render for DoiForm {
             .flex()
             .flex_col()
             .gap(metrics::GAP)
+            .pt(metrics::TIGHT)
             .child(Input::new(&self.input))
-            .child(div().text_size(px(12.)).text_color(color).child(text))
+            .child(div().text_small().text_color(color).child(text))
     }
 }
 
@@ -278,6 +279,7 @@ pub fn confirm_delete(
         alert
             .confirm()
             .width(metrics::CONFIRM_WIDTH)
+            .text_prose()
             .title(title.clone())
             .description(description.clone())
             .ok_text("Delete")
@@ -306,6 +308,7 @@ pub fn confirm(
         alert
             .confirm()
             .width(metrics::CONFIRM_WIDTH)
+            .text_prose()
             .title(title.clone())
             .description(description.clone())
             .ok_text(ok)
@@ -425,7 +428,7 @@ fn ask_text(
         dialog
             .title(title)
             .w(width)
-            .child(Input::new(&name))
+            .child(div().pt(metrics::TIGHT).child(Input::new(&name)))
             .on_ok(move |_, window, cx| submit(window, cx))
             .footer(footer(
                 ok,
@@ -457,7 +460,7 @@ fn footer(
         .items_center()
         .gap(metrics::GAP)
         .child(div().flex_1().min_w_0().when_some(note, |row, note| {
-            row.text_size(px(12.)).text_color(muted).child(note)
+            row.text_small().text_color(muted).child(note)
         }))
         .child(
             Button::new("dialog-cancel")
@@ -696,7 +699,7 @@ impl PaperEditor {
             .flex()
             .items_center()
             .gap(metrics::GAP)
-            .rounded(px(6.))
+            .rounded(metrics::RADIUS)
             .drag_over::<ExternalPaths>(move |row, _, _, _| row.bg(drop))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 if let Some(path) = paths
@@ -717,7 +720,7 @@ impl PaperEditor {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.))
+                    .text_body()
                     .when(name.is_none(), |text| text.text_color(muted))
                     .child(
                         name.clone()
@@ -866,7 +869,7 @@ impl Render for PaperEditor {
             div()
                 .flex()
                 .items_start()
-                .gap(px(12.))
+                .gap(metrics::INSET)
                 .child(
                     div()
                         .flex_none()
@@ -876,7 +879,9 @@ impl Render for PaperEditor {
                         .flex()
                         .items_center()
                         .justify_end()
-                        .text_size(px(13.))
+                        .text_body()
+                        // The line height of the field beside it.
+                        .line_height(rems(1.25))
                         .text_color(muted)
                         .child(label),
                 )
@@ -885,7 +890,9 @@ impl Render for PaperEditor {
         div()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(metrics::GAP)
+            // Over the title's own gap.
+            .pt(metrics::TIGHT)
             // A document starts from its PDF, which names it.
             .when(self.id.is_none(), |form| {
                 form.child(row("PDF", px(0.), pdf_row))
@@ -923,8 +930,8 @@ impl Render for PaperEditor {
             .when_some(self.error.clone(), |form, error| {
                 form.child(
                     div()
-                        .pl(metrics::FORM_LABEL_WIDTH + px(12.))
-                        .text_size(px(12.))
+                        .pl(metrics::FORM_LABEL_WIDTH + metrics::INSET)
+                        .text_small()
                         .text_color(danger)
                         .child(error),
                 )

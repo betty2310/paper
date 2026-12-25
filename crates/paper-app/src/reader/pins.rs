@@ -929,7 +929,7 @@ impl Reader {
         let zoomed = zoom > 1.;
         let theme = cx.theme();
         let (border, muted) = (theme.border, theme.muted_foreground);
-        let inner = metrics::PIN_RADIUS - metrics::PIN_BORDER;
+        let inner = metrics::RADIUS - metrics::PIN_BORDER;
         let group = SharedString::from(format!("pin-{id}"));
         let tools = div()
             .id("pin-tools")
@@ -1093,7 +1093,7 @@ impl Reader {
             .mt(-panel.height * place.y)
             .w(panel.width)
             .h(panel.height)
-            .rounded(metrics::PIN_RADIUS)
+            .rounded(metrics::RADIUS)
             .bg(white())
             .border(metrics::PIN_BORDER)
             .border_color(border)

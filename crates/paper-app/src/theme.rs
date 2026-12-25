@@ -13,9 +13,82 @@ use std::rc::Rc;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::*;
 
+/// The text steps of `docs/UI.md`. Each sets the size with its line height,
+/// so a font picked in Settings cannot change the height of a row.
+pub trait TypeScale: Styled {
+    /// Section headers and the small names over or under something.
+    fn text_label(self) -> Self {
+        self.text_size(px(11.))
+            .line_height(metrics::SMALL_LINE)
+            .font_weight(FontWeight::MEDIUM)
+    }
+
+    /// Metadata, counts, captions, and hints.
+    fn text_small(self) -> Self {
+        self.text_size(px(12.)).line_height(metrics::SMALL_LINE)
+    }
+
+    /// Rows, tabs, controls, and paper titles in lists.
+    fn text_body(self) -> Self {
+        self.text_size(metrics::TEXT_SIZE)
+            .line_height(metrics::BODY_LINE)
+    }
+
+    /// Body text that runs over several lines, such as an abstract.
+    fn text_prose(self) -> Self {
+        self.text_size(metrics::TEXT_SIZE).line_height(px(20.))
+    }
+
+    /// The main line of a floating panel.
+    fn text_title(self) -> Self {
+        self.text_size(px(15.)).line_height(px(20.))
+    }
+
+    /// The inspector's paper title.
+    fn text_display(self) -> Self {
+        self.text_size(px(20.)).line_height(px(26.))
+    }
+}
+
+impl<T: Styled> TypeScale for T {}
+
+/// The one header over a group of rows or a section, in the case it is
+/// written in.
+pub fn section_header(label: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_label()
+        .text_color(cx.global::<Theme>().colors.muted_foreground)
+        .child(label.into())
+}
+
 /// Sizes of the layout.
 pub mod metrics {
     use gpui_kit::{Pixels, Rems, Size, px, rems};
+
+    /// The spacing steps. Every margin, padding, and gap is one of these,
+    /// or `LIBRARY_PADDING` and the card gaps for the library's own air.
+    pub const HAIR: Pixels = px(2.);
+    pub const TIGHT: Pixels = px(4.);
+    /// Above and below the lines of a row that holds several.
+    pub const SNUG: Pixels = px(6.);
+    pub const GAP: Pixels = px(8.);
+    /// Inside a card, and the end of a row from the pane's edge.
+    pub const INSET: Pixels = px(12.);
+    /// From a pane's edge to its text, and between its sections.
+    pub const PADDING: Pixels = px(16.);
+    /// The corners of rows, tabs, and controls. gpui-component's controls
+    /// and menu rows use it too.
+    pub const RADIUS: Pixels = px(6.);
+
+    /// One line of label or small text, and of body text, for the views that
+    /// reserve the height of a line or place something beside it.
+    pub const SMALL_LINE: Pixels = px(16.);
+    pub const BODY_LINE: Pixels = px(18.);
+    /// A tag's chip, as tall as gpui-component's small controls.
+    pub const CHIP_HEIGHT: Pixels = px(22.);
+    /// A thin bar that marks something: an annotation's color, how far a
+    /// paper is read, and the line a link landed on.
+    pub const MARK_WIDTH: Pixels = px(3.);
 
     pub const WINDOW_WIDTH: Pixels = px(1180.);
     pub const WINDOW_HEIGHT: Pixels = px(760.);
@@ -49,19 +122,22 @@ pub mod metrics {
     pub const SPLIT_MENU_MAX_WIDTH: Pixels = px(320.);
     /// A tab's pill, and the toolbar controls beside the tabs.
     pub const TAB_HEIGHT: Pixels = px(28.);
-    pub const TAB_RADIUS: Pixels = px(7.);
-    /// The thin line between two tabs that are not in front.
-    pub const TAB_SEPARATOR_HEIGHT: Pixels = px(14.);
+    /// The thin line between two tabs that are not in front, and between the
+    /// groups of the reader's controls.
+    pub const SEPARATOR_HEIGHT: Pixels = px(16.);
     /// The Grid and List buttons of the view switch.
     pub const VIEW_BUTTON_WIDTH: Pixels = px(30.);
     pub const VIEW_BUTTON_HEIGHT: Pixels = px(22.);
     /// A row of the library's list view.
-    pub const LIST_ROW_HEIGHT: Pixels = px(34.);
+    pub const LIST_ROW_HEIGHT: Pixels = px(32.);
     pub const LIST_AUTHORS_WIDTH: Pixels = px(180.);
     pub const LIST_JOURNAL_WIDTH: Pixels = px(160.);
     pub const LIST_YEAR_WIDTH: Pixels = px(40.);
-    /// Icons in the tabs and the sidebar.
+    /// Icons beside body text: rows, tabs, and menus. An even size, so it
+    /// sits in the exact middle of their even heights.
     pub const ICON_SIZE: Pixels = px(14.);
+    /// Icons beside small text.
+    pub const ICON_SMALL: Pixels = px(12.);
     pub const SIDEBAR_ROW_HEIGHT: Pixels = px(28.);
     /// A paper dragged to a collection: its pill, below and to the right
     /// of the pointer.
@@ -73,15 +149,14 @@ pub mod metrics {
     /// From the edge of the sidebar's name field to its text: its padding
     /// and its one-pixel border.
     pub const NAME_FIELD_INSET: Pixels = px(6.);
-    pub const PADDING: Pixels = px(16.);
-    pub const GAP: Pixels = px(8.);
     /// The library's margin around the cards, and the space between them.
     pub const LIBRARY_PADDING: Pixels = px(32.);
     pub const CARD_GAP: f32 = 28.;
-    pub const ROW_GAP: Pixels = px(36.);
+    pub const ROW_GAP: Pixels = px(34.);
     /// The figure well height a row starts from before it is justified.
     pub const CARD_TARGET_HEIGHT: f32 = 150.;
-    pub const CARD_RADIUS: Pixels = px(10.);
+    /// Cards and panels.
+    pub const CARD_RADIUS: Pixels = px(8.);
     /// The label column of the inspector's Details section.
     pub const DETAIL_LABEL_WIDTH: Pixels = px(88.);
     /// Between a selected card's well and its selection ring.
@@ -102,10 +177,12 @@ pub mod metrics {
     /// The interface's text, set at the root of each window.
     pub const TEXT_SIZE: Pixels = px(13.);
     /// gpui-component sizes its menus, buttons, fields, and dialogs in rems,
-    /// and draws them as designed, on whole pixels, at a 16 px rem: menus get
-    /// 14 px text on 26 px rows. A 13 px rem drew them at 81%, with 11.4 px
-    /// menu text. The rem is not the text size; see `TEXT_SIZE`.
-    pub const REM_SIZE: Pixels = px(16.);
+    /// with their text at 0.875 rem. This rem makes that text `TEXT_SIZE`,
+    /// so it is the size of Paper's own text beside it. Menu rows are 24 px
+    /// with 2 px between them, small controls 22 px, and dialog controls
+    /// 30 px. GPUI rounds each length to whole device pixels.
+    pub const REM_SIZE: Pixels = px(REM);
+    const REM: f32 = 13. / 0.875;
     /// Room for the traffic lights on macOS at the start of the top row.
     /// Elsewhere the window controls sit at the end of the last column.
     pub fn title_bar_start(window: &gpui_kit::Window) -> Pixels {
@@ -124,12 +201,10 @@ pub mod metrics {
     pub const SETTINGS_TITLE_HEIGHT: Pixels = px(28.);
     pub const SETTINGS_TOOLBAR_HEIGHT: Pixels = px(56.);
     pub const PANE_BUTTON_WIDTH: Pixels = px(72.);
-    /// A grouped form: its sections, rows, and the field beside a label.
-    pub const SECTION_RADIUS: Pixels = px(8.);
-    pub const SECTION_GAP: Pixels = px(20.);
-    pub const ROW_HEIGHT: Pixels = px(40.);
+    pub const PANE_ICON: Pixels = px(20.);
+    /// A grouped form: its rows, and the field beside a label.
+    pub const ROW_HEIGHT: Pixels = px(36.);
     pub const FIELD_WIDTH: Pixels = px(240.);
-    pub const CAPTION_SIZE: Pixels = px(12.);
     pub const TOPICS_WIDTH: Pixels = px(480.);
     pub const TOPICS_LIST_HEIGHT: Pixels = px(320.);
     /// The reader: space beside and between pages.
@@ -138,65 +213,56 @@ pub mod metrics {
     /// The reader's controls: a capsule floating over the pages, this far
     /// below the reader's top edge, and its buttons.
     pub const CONTROLS_INSET: Pixels = px(16.);
-    pub const CONTROLS_HEIGHT: Pixels = px(36.);
+    pub const CONTROLS_HEIGHT: Pixels = px(34.);
     pub const CONTROLS_PADDING: Pixels = px(6.);
     /// As tall as gpui-component's small buttons, so the fields' wells and
     /// the buttons line up.
     pub const CONTROL_SIZE: Rems = rems(1.5);
     /// From the reader's top edge to the capsule's bottom edge: the first
     /// page starts a page gap under it, and jumps land under it.
-    pub const CONTROLS_CLEARANCE: Pixels = px(52.);
+    pub const CONTROLS_CLEARANCE: Pixels = px(50.);
     pub const PAGE_FIELD_WIDTH: Pixels = px(40.);
     pub const SEARCH_FIELD_WIDTH: Pixels = px(240.);
     /// The narrowest the search field gets when the reader is too narrow
     /// for all of it.
     pub const SEARCH_FIELD_MIN_WIDTH: Pixels = px(120.);
-    /// The note in a PDF's sidebar: the same text size and line height to
-    /// edit and rendered, so switching keeps the text in place.
-    pub const NOTE_TEXT_SIZE: Pixels = px(13.);
-    pub const NOTE_LINE_HEIGHT: Pixels = px(20.);
     /// gpui-component's large text field pads its text this much; the
     /// rendered note matches it.
-    pub const NOTE_PADDING_X: Pixels = px(12.);
+    pub const NOTE_PADDING_X: Pixels = INSET;
     pub const NOTE_PADDING_Y: Pixels = px(10.);
-    pub const NOTE_RADIUS: Pixels = px(8.);
     /// Rendered headings by level, smaller than a page's for the sidebar.
     pub const NOTE_HEADING_SIZES: [f32; 3] = [17., 15., 13.];
     /// The command palette and the Add Paper by DOI popup: one panel with a
     /// large field at its top, as in Raycast's launcher. Both share the
     /// width, the field, and the place in the window, so switching between
     /// them keeps the field still.
-    /// Raycast's launcher is 750 × 475 with a 56 px search bar. The palette
-    /// keeps that size whatever it lists, so it never jumps; a small window
-    /// gets a smaller panel (see `popup_height`).
-    pub const POPUP_WIDTH: Pixels = px(750.);
-    pub const POPUP_HEIGHT: Pixels = px(475.);
+    /// The palette keeps one size whatever it lists, so it never jumps; a
+    /// small window gets a smaller panel (see `popup_height`).
+    pub const POPUP_WIDTH: Pixels = px(680.);
+    pub const POPUP_HEIGHT: Pixels = px(440.);
     pub const POPUP_RADIUS: Pixels = px(12.);
-    pub const POPUP_FIELD_HEIGHT: Pixels = px(56.);
-    pub const POPUP_FIELD_TEXT: Pixels = px(18.);
+    pub const POPUP_FIELD_HEIGHT: Pixels = px(48.);
     /// Where the text of the field and of the body starts: the palette
     /// list's padding (a quarter rem) and its rows' (half a rem), so the
     /// field, the rows, and the DOI popup's card start at one edge.
     pub const POPUP_INSET: Rems = rems(0.75);
-    /// Above and below the DOI popup's hint or card.
-    pub const POPUP_BODY_PADDING: Pixels = px(12.);
-    /// The text of a palette row, and the authors line under a paper.
-    pub const PALETTE_ROW_TEXT: Pixels = px(15.);
-    pub const PALETTE_ROW_DETAIL: Pixels = px(12.);
-    /// Added above and below a row's content, over the list's own padding.
-    pub const PALETTE_ROW_PADDING: Pixels = px(3.);
-    /// The icons of the field and of the rows, and the gap to their text,
-    /// so the text of the field and of the rows starts at one edge.
-    pub const PALETTE_ICON: Pixels = px(18.);
-    pub const PALETTE_ICON_GAP: Pixels = px(10.);
-    /// A tag's color dot, in place of a command's icon.
-    pub const PALETTE_TAG_DOT: Pixels = px(8.);
+    /// The lines of a palette row: a command's, and a paper's title over its
+    /// authors. With the padding they make rows of 36 and 52 px.
+    pub const PALETTE_COMMAND_LINES: Pixels = px(20.);
+    pub const PALETTE_PAPER_LINES: Pixels = px(36.);
+    /// Added above and below a row's lines, over the 0.375 rem of
+    /// `Command`'s own rows, for 8 px.
+    pub const PALETTE_ROW_PADDING: Pixels = px(8. - 0.375 * REM);
+    /// The icons of the field and of the rows.
+    pub const PALETTE_ICON: Pixels = px(16.);
+    /// A tag's color dot, in place of an icon.
+    pub const TAG_DOT: Pixels = px(8.);
     /// The Edit Paper Details form: labels at the start of each row, right
     /// aligned, centered on the first line of a field.
     pub const EDIT_PAPER_WIDTH: Pixels = px(520.);
     pub const FORM_LABEL_WIDTH: Pixels = px(56.);
     /// How far a textarea's first line sits below a medium input's center.
-    pub const TEXTAREA_LINE_OFFSET: Pixels = px(3.);
+    pub const TEXTAREA_LINE_OFFSET: Pixels = px(10. - 0.375 * REM);
     pub const YEAR_FIELD_WIDTH: Pixels = px(88.);
     /// The question before a paper is deleted, and the name of a new
     /// collection or tag.
@@ -204,7 +270,6 @@ pub mod metrics {
     pub const NAME_DIALOG_WIDTH: Pixels = px(360.);
     /// A pinned box over the pages. A drag within `PIN_CORNER / 2` of a
     /// corner resizes it. Its buttons sit clear of that.
-    pub const PIN_RADIUS: Pixels = px(6.);
     pub const PIN_BORDER: Pixels = px(1.);
     pub const PIN_MIN_WIDTH: Pixels = px(48.);
     pub const PIN_TOOLS_INSET: Pixels = px(6.);
@@ -216,9 +281,9 @@ pub mod metrics {
     pub const MAX_ZOOM: f32 = 4.;
     pub const ZOOM_STEP: f32 = 1.25;
 
-    /// The palette's height in a window this tall: Raycast's, but never more
-    /// than three fifths of the window, so a short window keeps space around
-    /// the panel and its list scrolls sooner.
+    /// The palette's height in a window this tall: never more than three
+    /// fifths of the window, so a short window keeps space around the panel
+    /// and its list scrolls sooner.
     pub fn popup_height(window_height: Pixels) -> Pixels {
         POPUP_HEIGHT.min(window_height * 0.6)
     }
@@ -499,6 +564,8 @@ fn apply(cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.font_family = family;
         theme.font_size = metrics::REM_SIZE;
+        theme.radius = metrics::RADIUS;
+        theme.radius_lg = metrics::CARD_RADIUS;
     });
 }
 

@@ -387,21 +387,28 @@ pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
         .border_color(separator)
         .shadow_md()
         .children(dots)
-        .child(div().mx(px(4.)).w(px(1.)).h(metrics::DOT).bg(separator))
+        .child(
+            div()
+                .mx(crate::theme::metrics::TIGHT)
+                .w(px(1.))
+                .h(metrics::DOT)
+                .bg(separator),
+        )
         .child(action)
 }
 
 pub mod metrics {
+    use crate::theme::metrics::{CARD_RADIUS, CONTROLS_HEIGHT, GAP, HAIR};
     use gpui_kit::{Pixels, px};
 
-    pub const BAR_HEIGHT: Pixels = px(36.);
-    pub const BAR_PADDING: Pixels = px(8.);
-    pub const BAR_RADIUS: Pixels = px(8.);
+    pub const BAR_HEIGHT: Pixels = CONTROLS_HEIGHT;
+    pub const BAR_PADDING: Pixels = GAP;
+    pub const BAR_RADIUS: Pixels = CARD_RADIUS;
     /// Between the bar and the text it is about.
-    pub const BAR_OFFSET: Pixels = px(8.);
+    pub const BAR_OFFSET: Pixels = GAP;
     pub const DOT: Pixels = px(16.);
-    pub const DOT_TARGET: Pixels = px(24.);
-    pub const RING: Pixels = px(2.);
+    pub const DOT_TARGET: Pixels = px(22.);
+    pub const RING: Pixels = HAIR;
     /// A highlight over a dark fill: enough to see, and the text shows.
     pub const OVER_INK: f32 = 0.45;
 }

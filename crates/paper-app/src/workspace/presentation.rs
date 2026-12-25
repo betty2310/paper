@@ -2,6 +2,7 @@
 //! the reader's scroll position, so leaving is at most one jump for Back.
 
 use super::Workspace;
+use crate::theme::{TypeScale as _, metrics};
 use crate::{Present, ToggleFullScreen, reader::Reader};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
@@ -186,13 +187,13 @@ impl Workspace {
             root = root.child(
                 div()
                     .absolute()
-                    .bottom(px(32.))
+                    .bottom(metrics::LIBRARY_PADDING)
                     .bg(black().opacity(0.85))
-                    .rounded_lg()
-                    .px(px(20.))
-                    .py(px(12.))
+                    .rounded(metrics::CARD_RADIUS)
+                    .px(metrics::PADDING)
+                    .py(metrics::INSET)
                     .text_color(white())
-                    .text_size(px(18.))
+                    .text_display()
                     .child(format!("Page {} of {}   ↵", slides.digits, slides.count)),
             );
         }

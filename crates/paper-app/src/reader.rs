@@ -2014,7 +2014,7 @@ impl Reader {
                         link.tooltip(move |window, cx| {
                             let label = label.clone();
                             Tooltip::element(move |_, cx| {
-                                div().flex().gap(px(6.)).child(label.clone()).when(
+                                div().flex().gap(metrics::SNUG).child(label.clone()).when(
                                     internal,
                                     |tip| {
                                         tip.child(
@@ -2568,7 +2568,7 @@ fn landing_mark(landing: Landing, points: f32, cx: &App) -> impl IntoElement {
         .absolute()
         .left(px(LANDING_INSET * points))
         .top(px(landing.y * points))
-        .w(px(3.))
+        .w(metrics::MARK_WIDTH)
         .h(px(LANDING_HEIGHT * points))
         .rounded_full()
         .bg(accent)

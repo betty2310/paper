@@ -22,7 +22,7 @@ use paper_engine::{Engine, Topic};
 
 use crate::CloseTab;
 use crate::icons;
-use crate::theme::{self, Fonts, ThemeChoice, metrics};
+use crate::theme::{self, Fonts, ThemeChoice, TypeScale as _, metrics};
 use crate::update;
 
 type FontSelect = SelectState<SearchableVec<String>>;
@@ -325,18 +325,18 @@ impl SettingsView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(3.))
-            .rounded(px(6.))
+            .gap(metrics::TIGHT)
+            .rounded(metrics::RADIUS)
             .when(selected, |button| button.bg(fill))
             .when(!selected, |button| button.hover(|button| button.bg(fill)))
             // A press on a button selects it; it does not move the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.show(pane, window, cx)))
             .child(
-                icon.size_5()
+                icon.size(metrics::PANE_ICON)
                     .text_color(if selected { accent } else { muted }),
             )
-            .child(div().text_size(px(11.)).child(pane.title()))
+            .child(div().text_label().child(pane.title()))
             .test_support()
     }
 
@@ -462,30 +462,24 @@ impl SettingsView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .px(px(10.))
-                        .font_weight(FontWeight::BOLD)
-                        .child("Preview"),
-                )
+                .gap(metrics::GAP)
+                .child(theme::section_header("Preview", cx).px(metrics::INSET + px(1.)))
                 .child(section(
                     vec![
                         div()
-                            .p(px(10.))
+                            .p(metrics::INSET)
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
+                            .gap(metrics::TIGHT)
                             .child(
                                 div()
                                     .font_family(title_font)
-                                    .text_size(px(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_display()
                                     .child("Attention Is All You Need"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_small()
                                     .text_color(muted)
                                     .child("Vaswani, Shazeer, Parmar, et al. · NeurIPS · 2017"),
                             )
@@ -516,7 +510,7 @@ impl Render for SettingsView {
             .flex_col()
             .bg(background)
             .text_color(foreground)
-            .text_size(metrics::TEXT_SIZE)
+            .text_body()
             .child(
                 div()
                     .flex_none()
@@ -553,7 +547,7 @@ impl Render for SettingsView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(px(4.))
+                            .gap(metrics::TIGHT)
                             .child(self.pane_button(Pane::General, IconName::Settings.into(), cx))
                             .child(self.pane_button(Pane::Appearance, icons::paintbrush(), cx)),
                     ),
@@ -564,10 +558,10 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p(px(20.))
+                    .p(metrics::PADDING)
                     .flex()
                     .flex_col()
-                    .gap(metrics::SECTION_GAP)
+                    .gap(metrics::PADDING)
                     .children(content),
             )
     }
@@ -686,7 +680,7 @@ fn section(rows: Vec<AnyElement>, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .rounded(metrics::SECTION_RADIUS)
+        .rounded(metrics::CARD_RADIUS)
         .bg(fill)
         .border_1()
         .border_color(separator)
@@ -702,7 +696,7 @@ fn section(rows: Vec<AnyElement>, cx: &App) -> AnyElement {
 fn row(label: &'static str, control: impl IntoElement) -> AnyElement {
     div()
         .min_h(metrics::ROW_HEIGHT)
-        .px(px(10.))
+        .px(metrics::INSET)
         .flex()
         .items_center()
         .justify_between()
@@ -713,7 +707,7 @@ fn row(label: &'static str, control: impl IntoElement) -> AnyElement {
 }
 
 fn field(state: &Entity<InputState>, masked: bool) -> impl IntoElement {
-    let input = Input::new(state).small();
+    let input = Input::new(state).small().text_body();
     div()
         .w(metrics::FIELD_WIDTH)
         .child(if masked { input.mask_toggle() } else { input })
@@ -721,10 +715,9 @@ fn field(state: &Entity<InputState>, masked: bool) -> impl IntoElement {
 
 fn caption(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
-        .px(px(10.))
-        .py(px(8.))
-        .text_size(metrics::CAPTION_SIZE)
-        .line_height(px(16.))
+        .px(metrics::INSET)
+        .py(metrics::GAP)
+        .text_small()
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
         .into_any_element()
@@ -855,7 +848,7 @@ impl Render for TopicsEditor {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
+                            .gap(metrics::TIGHT)
                             .child(Input::new(&row.name).small())
                             .child(Textarea::new(&row.description).small()),
                     )
@@ -874,13 +867,7 @@ impl Render for TopicsEditor {
             .flex()
             .flex_col()
             .gap(metrics::GAP)
-            .child(
-                div()
-                    .text_size(metrics::CAPTION_SIZE)
-                    .line_height(px(16.))
-                    .text_color(muted)
-                    .child(TOPICS_HELP),
-            )
+            .child(div().text_small().text_color(muted).child(TOPICS_HELP))
             .child(
                 div()
                     .id("topics")
@@ -889,9 +876,14 @@ impl Render for TopicsEditor {
                     .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(metrics::INSET)
                     .when(rows.is_empty(), |list| {
-                        list.child(div().py(px(8.)).text_color(muted).child("No topics yet."))
+                        list.child(
+                            div()
+                                .py(metrics::GAP)
+                                .text_color(muted)
+                                .child("No topics yet."),
+                        )
                     })
                     .children(rows),
             )

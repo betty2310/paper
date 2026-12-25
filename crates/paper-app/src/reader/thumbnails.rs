@@ -21,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_pdf::PageSize;
 
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics};
 
 use super::{PageImage, Reader, State, bitmap_size, page_box, to_image};
 
@@ -31,13 +31,13 @@ const PAGE_WIDTH: f32 = 128.;
 const MAX_ASPECT: f32 = 1.5;
 /// The ring around the page at the top of the screen, as around a selected
 /// card in the library: its width, and its corner radius past the gap.
-const RING_WIDTH: Pixels = px(2.);
+const RING_WIDTH: Pixels = metrics::HAIR;
 const RING_RADIUS: Pixels = px(5.);
 /// The page number under each page.
-const LABEL_HEIGHT: Pixels = px(18.);
-const LABEL_GAP: Pixels = px(2.);
+const LABEL_HEIGHT: Pixels = metrics::SMALL_LINE;
+const LABEL_GAP: Pixels = metrics::TIGHT;
 /// Space above each row and below the last.
-const ROW_GAP: Pixels = px(8.);
+const ROW_GAP: Pixels = metrics::GAP;
 /// Rows this far outside the screen keep their bitmaps.
 const KEEP_AROUND: usize = 3;
 
@@ -207,17 +207,12 @@ impl Reader {
                         div()
                             .mt(LABEL_GAP)
                             .h(LABEL_HEIGHT)
-                            .px(px(6.))
+                            .px(metrics::SNUG)
                             .flex()
                             .items_center()
                             .rounded_full()
-                            .text_size(px(11.))
-                            .when(selected, |label| {
-                                label
-                                    .bg(accent)
-                                    .text_color(on_accent)
-                                    .font_weight(FontWeight::MEDIUM)
-                            })
+                            .text_label()
+                            .when(selected, |label| label.bg(accent).text_color(on_accent))
                             .when(!selected, |label| label.text_color(muted))
                             .child(format!("{}", page + 1)),
                     )

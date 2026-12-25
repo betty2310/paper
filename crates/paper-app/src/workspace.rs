@@ -49,7 +49,7 @@ use crate::reader::{
     FindNext, FindPrevious, GoBack, GoForward, GoToPage, PinBox, Reader, Revision, Source,
 };
 use crate::sidebar_menu::{self, SidebarCommand};
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics};
 use crate::update::{self, CheckResult};
 use crate::window_frame;
 use crate::works::OpenItem;
@@ -173,16 +173,16 @@ impl Render for DraggedPaper {
                 div()
                     .max_w(metrics::DRAG_PILL_MAX_WIDTH)
                     .h(metrics::SIDEBAR_ROW_HEIGHT)
-                    .px(px(10.))
+                    .px(metrics::GAP)
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .rounded(px(7.))
+                    .gap(metrics::GAP)
+                    .rounded(metrics::RADIUS)
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.popover)
                     .shadow_md()
-                    .text_size(px(12.))
+                    .text_small()
                     .text_color(theme.popover_foreground)
                     .child(
                         Icon::new(Lucide::FileText)
@@ -1407,7 +1407,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .pl(metrics::title_bar_start(window))
-                .pr(metrics::GAP)
+                .pr(metrics::INSET)
                 .child(Self::panel_button(
                     "hide-sidebar",
                     Lucide::PanelLeft,
@@ -1421,7 +1421,7 @@ impl Workspace {
                     "Add Paper by DOI",
                     AddByDoi,
                 ))
-                .child(div().w(px(2.)))
+                .child(div().w(metrics::HAIR))
                 .child(Self::panel_button(
                     "command-palette",
                     Lucide::Search,
@@ -1461,13 +1461,13 @@ impl Workspace {
                 .aria_label(label.clone())
                 .flex_none()
                 .h(metrics::TAB_HEIGHT)
-                .px(px(10.))
+                .px(metrics::GAP)
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .rounded(metrics::TAB_RADIUS)
+                .gap(metrics::GAP)
+                .rounded(metrics::RADIUS)
                 .border_1()
-                .text_size(px(13.))
+                .text_body()
                 .text_color(color)
                 .when(front, |tab| {
                     tab.bg(raised).border_color(border.opacity(0.7)).shadow_xs()
@@ -1491,8 +1491,8 @@ impl Workspace {
             div()
                 .flex_none()
                 .w(px(1.))
-                .h(metrics::TAB_SEPARATOR_HEIGHT)
-                .mx(px(2.))
+                .h(metrics::SEPARATOR_HEIGHT)
+                .mx(metrics::HAIR)
                 .when(shown, |line| line.bg(border))
         };
         let scope_title = SharedString::from(self.scope_title());
@@ -1540,7 +1540,7 @@ impl Workspace {
                 .min_w(metrics::TAB_MIN_WIDTH)
                 // The tab of a split names both PDFs.
                 .max_w(metrics::TAB_MAX_WIDTH * titles.len() as f32)
-                .pr(px(4.))
+                .pr(metrics::TIGHT)
                 .child(self.tab_titles(index, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.bring_to_front(Some(index), cx)))
                 .on_mouse_up(
@@ -1608,7 +1608,7 @@ impl Workspace {
                     .pt(px(1.))
                     .flex()
                     .items_center()
-                    .gap(px(2.))
+                    .gap(metrics::HAIR)
                     .px(metrics::GAP)
                     .when(!self.left_open, |row| {
                         row.pl(metrics::title_bar_start(window))
@@ -1708,7 +1708,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(5.))
+                .rounded(metrics::RADIUS)
                 .border_1()
                 .border_color(transparent_black())
                 .when(picked, |button| {
@@ -1738,11 +1738,11 @@ impl Workspace {
             .id("library-view")
             .role(Role::RadioGroup)
             .flex_none()
-            .ml(px(4.))
-            .p(px(2.))
+            .ml(metrics::TIGHT)
+            .p(metrics::HAIR)
             .flex()
-            .gap(px(2.))
-            .rounded(px(7.))
+            .gap(metrics::HAIR)
+            .rounded(metrics::RADIUS + metrics::HAIR)
             .bg(track)
             .child(option(LibraryView::Grid, Lucide::LayoutGrid, "Grid"))
             .child(option(LibraryView::List, Lucide::List, "List"))
@@ -1927,7 +1927,7 @@ impl Workspace {
             .into_any_element()
         });
         div()
-            .child(group_label("Library", muted))
+            .child(group_label("Library", cx))
             .children(LIBRARY_SCOPES.into_iter().zip(self.scope_counts).map(
                 |((label, icon, scope), count)| {
                     scope_row(
@@ -1941,10 +1941,10 @@ impl Workspace {
                     )
                 },
             ))
-            .child(group_label("Collections", muted).child(add_collection))
+            .child(group_label("Collections", cx).child(add_collection))
             .children(collections)
             .when(!self.tags.is_empty(), |list| {
-                list.child(group_label("Tags", muted))
+                list.child(group_label("Tags", cx))
             })
             .children(tags)
             .into_any_element()
@@ -2259,10 +2259,9 @@ impl Workspace {
         let modes = div()
             .id("reader-panels")
             .role(Role::TabList)
-            .mx(px(8.))
-            .mt(px(2.))
+            .mx(metrics::GAP)
             .flex()
-            .gap(px(2.))
+            .gap(metrics::HAIR)
             .children(ReaderPanel::ALL.into_iter().map(|panel| {
                 let selected = self.reader_panel == panel;
                 div()
@@ -2270,11 +2269,11 @@ impl Workspace {
                     .role(Role::Tab)
                     .aria_label(panel.label())
                     .flex_1()
-                    .h(px(26.))
+                    .h(metrics::SIDEBAR_ROW_HEIGHT)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.))
+                    .rounded(metrics::RADIUS)
                     .when(selected, |mode| mode.bg(selected_bg))
                     .when(!selected, |mode| mode.hover(|mode| mode.bg(hover)))
                     .tooltip(move |window, cx| {
@@ -2299,7 +2298,7 @@ impl Workspace {
             ReaderPanel::Notes => self.notes(reader, window, cx),
             ReaderPanel::References => crate::references::panel(reader, window, cx),
         };
-        let label = group_label(panel.label(), muted)
+        let label = group_label(panel.label(), cx)
             .flex()
             .items_center()
             .justify_between()
@@ -2399,7 +2398,7 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(metrics::HAIR)
             .children(annotations.into_iter().map(|annotation| {
                 let reader = reader.clone();
                 let page = annotation.page_index.max(0) as usize;
@@ -2412,12 +2411,12 @@ impl Workspace {
                     .id(ElementId::Name(annotation.id.clone().into()))
                     .role(Role::Link)
                     .aria_label(text.clone())
-                    .mx(px(8.))
-                    .px(px(8.))
-                    .py(px(6.))
+                    .mx(metrics::GAP)
+                    .px(metrics::GAP)
+                    .py(metrics::SNUG)
                     .flex()
-                    .gap(px(8.))
-                    .rounded(px(6.))
+                    .gap(metrics::GAP)
+                    .rounded(metrics::RADIUS)
                     .hover(|row| row.bg(hover))
                     .on_click(move |_, _, cx| {
                         reader.update(cx, |reader, cx| reader.go_to_page(page, cx));
@@ -2425,7 +2424,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(3.))
+                            .w(metrics::MARK_WIDTH)
                             .rounded_full()
                             .bg(crate::markup::color(&annotation.color)),
                     )
@@ -2435,11 +2434,11 @@ impl Workspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
-                            .child(div().text_size(px(12.)).line_clamp(3).child(text))
+                            .gap(metrics::HAIR)
+                            .child(div().text_small().line_clamp(3).child(text))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_small()
                                     .text_color(muted)
                                     .child(format!("Page {}", page + 1)),
                             ),
@@ -2564,7 +2563,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_end()
-                        .px(metrics::GAP)
+                        .px(metrics::INSET)
                         .child(Self::panel_button(
                             "hide-inspector",
                             Lucide::PanelRight,
@@ -3838,7 +3837,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .text_color(foreground)
-            .text_size(metrics::TEXT_SIZE)
+            .text_body()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
@@ -4043,14 +4042,14 @@ fn sidebar_row(
         .role(Role::Link)
         .aria_label(label.clone())
         .h(metrics::SIDEBAR_ROW_HEIGHT)
-        .mx(px(8.))
-        .pl(px(8. + 16. * depth as f32))
-        .pr(px(8.))
+        .mx(metrics::GAP)
+        .pl(metrics::GAP + metrics::PADDING * depth as f32)
+        .pr(metrics::GAP)
         .flex()
         .items_center()
-        .gap(px(8.))
-        .rounded(px(6.))
-        .text_size(px(13.))
+        .gap(metrics::GAP)
+        .rounded(metrics::RADIUS)
+        .text_body()
         // The selected row is raised above the sidebar, as the tab in front
         // is above the tab bar.
         .when(selected, |row| {
@@ -4071,25 +4070,22 @@ fn sidebar_row(
 
 /// The small heading over a group of sidebar rows. A button it holds, such
 /// as the one that adds a collection, sits at its end.
-fn group_label(label: &'static str, color: Hsla) -> Div {
-    div()
+fn group_label(label: &'static str, cx: &App) -> Div {
+    crate::theme::section_header(label, cx)
         .h(px(32.))
-        .pt(px(12.))
-        .pl(px(16.))
-        .pr(px(12.))
+        .pt(metrics::INSET)
+        .pl(metrics::PADDING)
+        .pr(metrics::INSET)
         .flex()
         .items_center()
         .justify_between()
-        .text_size(px(11.))
-        .text_color(color)
-        .child(label)
 }
 
 /// The number of papers at the end of a sidebar row.
 fn count_label(count: usize, color: Hsla) -> Div {
     div()
         .flex_none()
-        .text_size(px(12.))
+        .text_small()
         .text_color(color)
         .child(count.to_string())
 }
@@ -4106,8 +4102,8 @@ fn name_field_row(
     let icon_color = tint.unwrap_or(cx.theme().muted_foreground);
     div()
         .h(metrics::SIDEBAR_ROW_HEIGHT)
-        .mx(px(8.))
-        .pl(px(8. + 16. * depth as f32))
+        .mx(metrics::GAP)
+        .pl(metrics::GAP + metrics::PADDING * depth as f32)
         .flex()
         .items_center()
         .child(
@@ -4121,12 +4117,11 @@ fn name_field_row(
                 .min_w_0()
                 // The row's gap less the field's own padding and border, so
                 // the text stays where the label was.
-                .ml(px(8.) - metrics::NAME_FIELD_INSET)
+                .ml(metrics::GAP - metrics::NAME_FIELD_INSET)
                 .child(
                     Input::new(input)
                         .small()
-                        .px(metrics::NAME_FIELD_INSET - px(1.))
-                        .text_size(px(13.)),
+                        .px(metrics::NAME_FIELD_INSET - px(1.)),
                 ),
         )
 }
@@ -4191,8 +4186,8 @@ fn and_list(names: &[String]) -> String {
 /// What a sidebar panel says when it has nothing to list.
 fn empty_note(text: &'static str, cx: &App) -> AnyElement {
     div()
-        .px(px(16.))
-        .text_size(px(12.))
+        .px(metrics::PADDING)
+        .text_small()
         .text_color(cx.theme().muted_foreground)
         .child(text)
         .into_any_element()

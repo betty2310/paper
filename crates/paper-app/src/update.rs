@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use self::install::{Installed, Step};
 use crate::CheckForUpdates;
+use crate::theme::{TypeScale as _, metrics};
 
 /// GitHub sends this link to the newest release that is not a pre-release.
 /// It is not the GitHub API, so the API limit of 60 requests an hour for
@@ -408,7 +409,7 @@ pub fn tab_bar_item(cx: &App) -> Option<AnyElement> {
     let muted = cx.theme().muted_foreground;
     let text = |text: String| {
         div()
-            .text_size(px(12.))
+            .text_small()
             .text_color(muted)
             .whitespace_nowrap()
             .child(text)
@@ -426,7 +427,7 @@ pub fn tab_bar_item(cx: &App) -> Option<AnyElement> {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(metrics::SNUG)
                     .child(
                         ProgressCircle::new("update-progress")
                             .xsmall()

@@ -12,7 +12,7 @@ use gpui_kit::*;
 use paper_engine::{ItemKind, ItemRow, LookupStatus};
 
 use crate::previews::{Previews, UNKNOWN_SHAPE};
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics};
 
 /// The widest the labels after a title in the list view grow, so a paper
 /// with many tags leaves the title room.
@@ -93,31 +93,17 @@ pub fn card(
                     .absolute()
                     .left_0()
                     .bottom_0()
-                    .h(px(3.))
+                    .h(metrics::MARK_WIDTH)
                     .w(relative(share))
                     .bg(theme.primary),
             )
         });
-    let meta = if identified {
-        [
-            Some(item.authors.clone()),
-            venue(item),
-            item.year.map(|year| year.to_string()),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
-    } else {
-        status_line(item, false).to_string()
-    };
     div()
         .w(px(width))
         .flex_none()
         .flex()
         .flex_col()
-        .gap(px(4.))
+        .gap(metrics::TIGHT)
         .child(
             // The ring sits outside the well, so it shows on white figures
             // in Dark Mode too.
@@ -138,20 +124,24 @@ pub fn card(
         .child(
             div()
                 .relative()
-                .px(px(2.))
-                .h(px(34.))
+                .px(metrics::HAIR)
+                .h(metrics::BODY_LINE * 2.)
                 // The unread dot hangs in the gap beside the card, so the
                 // text keeps its edge and the dot is not read as a tag's.
                 .when(unread(item), |title| {
-                    title.child(unread_dot(cx).absolute().left(px(-8.)).top(px(6.)))
+                    title.child(
+                        unread_dot(cx)
+                            .absolute()
+                            .left(-metrics::GAP)
+                            .top((metrics::BODY_LINE - UNREAD_DOT) / 2.),
+                    )
                 })
                 .child(
                     div()
                         .size_full()
                         .overflow_hidden()
                         .font_family(crate::theme::title_font(cx))
-                        .text_size(px(13.))
-                        .line_height(px(17.))
+                        .text_body()
                         .line_clamp(2)
                         .text_ellipsis()
                         .text_color(if identified {
@@ -164,29 +154,18 @@ pub fn card(
         )
         .child(
             div()
-                .px(px(2.))
-                .h(px(16.))
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .px(metrics::HAIR)
+                .h(metrics::SMALL_LINE)
+                .text_small()
                 .text_color(theme.muted_foreground)
                 .truncate()
-                .child(meta),
+                .child(meta_line(item)),
         )
         .when_some(folder_line(item, cx), |card, line| {
-            card.child(
-                line.px(px(2.))
-                    .h(px(16.))
-                    .text_size(px(12.))
-                    .line_height(px(16.)),
-            )
+            card.child(line.px(metrics::HAIR).h(metrics::SMALL_LINE).text_small())
         })
         .when_some(labels_line(labels, cx), |card, line| {
-            card.child(
-                line.px(px(2.))
-                    .h(px(16.))
-                    .text_size(px(12.))
-                    .line_height(px(16.)),
-            )
+            card.child(line.px(metrics::HAIR).h(metrics::SMALL_LINE).text_small())
         })
 }
 
@@ -209,12 +188,12 @@ fn folder_line(item: &ItemRow, cx: &App) -> Option<Div> {
         div()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(metrics::TIGHT)
             .min_w_0()
             .text_color(muted)
             .child(
                 Icon::new(Lucide::HardDrive)
-                    .size(px(12.))
+                    .size(metrics::ICON_SMALL)
                     .flex_none()
                     .text_color(muted),
             )
@@ -228,6 +207,24 @@ fn folder_line(item: &ItemRow, cx: &App) -> Option<Div> {
                     .child(folder),
             ),
     )
+}
+
+/// The line under a title: the authors, the journal, and the year, or what
+/// Paper is doing about them.
+pub fn meta_line(item: &ItemRow) -> String {
+    if item.lookup_status != LookupStatus::Done {
+        return status_line(item, false).to_string();
+    }
+    [
+        Some(item.authors.clone()),
+        venue(item),
+        item.year.map(|year| year.to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 /// The journal, or "Document" for a PDF the user keeps that has none.
@@ -307,13 +304,13 @@ fn labels_line(labels: &Labels, cx: &App) -> Option<Div> {
         div()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(metrics::TIGHT)
             .min_w_0()
             .text_color(muted)
             .when(!labels.collections.is_empty(), |line| {
                 line.child(
                     Icon::new(Lucide::Folder)
-                        .size(px(12.))
+                        .size(metrics::ICON_SMALL)
                         .flex_none()
                         .text_color(muted),
                 )
@@ -340,7 +337,7 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
             .flex_none()
             .w(width)
             .truncate()
-            .text_size(px(12.))
+            .text_small()
             .text_color(muted)
             .child(text.unwrap_or_default())
     };
@@ -359,11 +356,11 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
         .w_full()
         .h(metrics::LIST_ROW_HEIGHT)
         .pl(LIST_DOT_GUTTER)
-        .pr(px(10.))
+        .pr(metrics::INSET)
         .flex()
         .items_center()
-        .gap(px(12.))
-        .rounded(px(6.))
+        .gap(metrics::INSET)
+        .rounded(metrics::RADIUS)
         .when(selected, |row| row.bg(theme.list_active))
         .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
         .when(unread(item), |row| {
@@ -392,13 +389,13 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(12.))
+                .gap(metrics::INSET)
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .font_family(crate::theme::title_font(cx))
-                        .text_size(px(13.))
+                        .text_body()
                         .text_color(if identified { theme.foreground } else { muted })
                         .child(title(item, cx)),
                 )
@@ -406,7 +403,7 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
                     let mut line = line
                         .max_w(LIST_LABELS_MAX_WIDTH)
                         .overflow_hidden()
-                        .text_size(px(12.));
+                        .text_small();
                     line.style().flex_shrink = Some(LIST_LABELS_SHRINK);
                     cell.child(line)
                 }),
@@ -444,11 +441,12 @@ fn letter_tile(item: &ItemRow, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .size(px(48.))
-        .rounded(px(10.))
+        .rounded(metrics::CARD_RADIUS)
         .bg(theme.primary.opacity(0.14))
         .text_color(theme.primary)
         .font_family(crate::theme::title_font(cx))
         .text_size(px(24.))
+        .line_height(px(32.))
         .flex()
         .items_center()
         .justify_center()

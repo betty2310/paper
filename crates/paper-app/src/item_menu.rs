@@ -6,11 +6,12 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, IconName};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::*;
 use paper_engine::{CollectionNode, ItemKind, ItemRow, LookupStatus, Tag};
 
 use crate::palette::Membership;
+use crate::theme::metrics;
 use crate::workspace::Workspace;
 use crate::{
     AddDoiToPaper, AttachPdf, DeletePaper, EditPaper, FindPdf, KeepAsDocument, OpenBeside,
@@ -78,7 +79,7 @@ pub fn build(
     if item.has_pdf {
         menu = menu.item(
             PopupMenuItem::new("Open")
-                .icon(IconName::BookOpen)
+                .icon(crate::icons::menu(IconName::BookOpen))
                 // Return opens the selected paper, and the right click
                 // selected this one.
                 .action(Box::new(OpenSelected))
@@ -90,7 +91,7 @@ pub fn build(
         if let Some(label) = beside {
             menu = menu.item(
                 PopupMenuItem::new(label)
-                    .icon(Lucide::Columns2)
+                    .icon(crate::icons::menu(Lucide::Columns2))
                     .action(Box::new(OpenBeside))
                     .on_click(run(workspace, {
                         let id = id.clone();
@@ -101,7 +102,7 @@ pub fn build(
         menu = menu
             .item(
                 PopupMenuItem::new(REVEAL_LABEL)
-                    .icon(Lucide::FolderSearch)
+                    .icon(crate::icons::menu(Lucide::FolderSearch))
                     .on_click(run(workspace, {
                         let id = id.clone();
                         move |this, _, cx| this.reveal_pdf(&id, cx)
@@ -109,7 +110,7 @@ pub fn build(
             )
             .item(
                 PopupMenuItem::new("Copy PDF Path")
-                    .icon(IconName::Copy)
+                    .icon(crate::icons::menu(IconName::Copy))
                     .on_click(run(workspace, {
                         let id = id.clone();
                         move |this, _, cx| this.copy_pdf_path(&id, cx)
@@ -121,7 +122,7 @@ pub fn build(
         if item.doi.is_some() {
             menu = menu.item(
                 PopupMenuItem::new("Find PDF")
-                    .icon(Lucide::FileSearch)
+                    .icon(crate::icons::menu(Lucide::FileSearch))
                     .action(Box::new(FindPdf))
                     .disabled(searching || item.lookup_status == LookupStatus::Pending)
                     .on_click(run(workspace, {
@@ -133,7 +134,7 @@ pub fn build(
         menu = menu
             .item(
                 PopupMenuItem::new("Attach PDF\u{2026}")
-                    .icon(Lucide::Paperclip)
+                    .icon(crate::icons::menu(Lucide::Paperclip))
                     .action(Box::new(AttachPdf))
                     .on_click(run(workspace, {
                         let id = id.clone();
@@ -146,7 +147,7 @@ pub fn build(
     let read = is_read(&item);
     menu = menu.item(
         PopupMenuItem::new("Edit Details\u{2026}")
-            .icon(Lucide::PencilLine)
+            .icon(crate::icons::menu(Lucide::PencilLine))
             .action(Box::new(EditPaper))
             .on_click(run(workspace, {
                 let id = id.clone();
@@ -157,7 +158,7 @@ pub fn build(
     if item.kind == ItemKind::Document {
         menu = menu.item(
             PopupMenuItem::new("Rename\u{2026}")
-                .icon(Lucide::TextCursorInput)
+                .icon(crate::icons::menu(Lucide::TextCursorInput))
                 .action(Box::new(RenamePaper))
                 .on_click(run(workspace, {
                     let id = id.clone();
@@ -171,7 +172,7 @@ pub fn build(
     if item.doi.is_none() {
         menu = menu.item(
             PopupMenuItem::new("Add DOI\u{2026}")
-                .icon(Lucide::ScanSearch)
+                .icon(crate::icons::menu(Lucide::ScanSearch))
                 .action(Box::new(AddDoiToPaper))
                 .disabled(item.lookup_status == LookupStatus::Pending)
                 .on_click(run(workspace, {
@@ -182,7 +183,7 @@ pub fn build(
         if item.lookup_status == LookupStatus::Failed {
             menu = menu.item(
                 PopupMenuItem::new("Keep as Document")
-                    .icon(Lucide::FilePen)
+                    .icon(crate::icons::menu(Lucide::FilePen))
                     .action(Box::new(KeepAsDocument))
                     .on_click(run(workspace, {
                         let id = id.clone();
@@ -193,7 +194,7 @@ pub fn build(
     } else if item.lookup_status == LookupStatus::Failed {
         menu = menu.item(
             PopupMenuItem::new("Retry Lookup")
-                .icon(Lucide::RotateCw)
+                .icon(crate::icons::menu(Lucide::RotateCw))
                 .action(Box::new(RetryLookup))
                 .on_click(run(workspace, {
                     let id = id.clone();
@@ -207,11 +208,11 @@ pub fn build(
         } else {
             "Add to Favorites"
         })
-        .icon(if item.favorite {
+        .icon(crate::icons::menu(if item.favorite {
             IconName::StarOff
         } else {
             IconName::Star
-        })
+        }))
         .on_click(run(workspace, {
             let (id, favorite) = (id.clone(), item.favorite);
             move |this, _, cx| this.set_favorite(&id, !favorite, cx)
@@ -224,11 +225,11 @@ pub fn build(
             } else {
                 "Mark as Read"
             })
-            .icon(if read {
+            .icon(crate::icons::menu(if read {
                 Lucide::CircleDot
             } else {
                 Lucide::CircleCheck
-            })
+            }))
             .on_click(run(workspace, {
                 let id = id.clone();
                 move |this, _, _| this.set_read(&id, !read)
@@ -238,38 +239,44 @@ pub fn build(
 
     menu = menu
         .separator()
-        .submenu_with_icon(Some(Lucide::Folder.into()), "Collections", window, cx, {
-            let (workspace, id) = (workspace.clone(), id.clone());
-            let member: Vec<(CollectionNode, bool)> = collections
-                .into_iter()
-                .map(|node| {
-                    let member = item.collection_ids.contains(&node.id);
-                    (node, member)
-                })
-                .collect();
-            move |menu, _, _| {
-                let mut menu = menu.max_w(NAMES_MAX_WIDTH);
-                for (node, member) in &member {
-                    let change = Membership::Collection {
-                        id: node.id.clone(),
-                        add: !member,
-                    };
-                    menu = menu.item(
-                        PopupMenuItem::new(node.name.clone())
-                            .checked(*member)
-                            .on_click(change_run(&workspace, &id, change)),
-                    );
+        .submenu_with_icon(
+            Some(crate::icons::menu(Lucide::Folder)),
+            "Collections",
+            window,
+            cx,
+            {
+                let (workspace, id) = (workspace.clone(), id.clone());
+                let member: Vec<(CollectionNode, bool)> = collections
+                    .into_iter()
+                    .map(|node| {
+                        let member = item.collection_ids.contains(&node.id);
+                        (node, member)
+                    })
+                    .collect();
+                move |menu, _, _| {
+                    let mut menu = menu.max_w(NAMES_MAX_WIDTH);
+                    for (node, member) in &member {
+                        let change = Membership::Collection {
+                            id: node.id.clone(),
+                            add: !member,
+                        };
+                        menu = menu.item(
+                            PopupMenuItem::new(node.name.clone())
+                                .checked(*member)
+                                .on_click(change_run(&workspace, &id, change)),
+                        );
+                    }
+                    menu.separator().item(
+                        PopupMenuItem::new("New Collection\u{2026}").on_click(change_run(
+                            &workspace,
+                            &id,
+                            Membership::NewCollection,
+                        )),
+                    )
                 }
-                menu.separator().item(
-                    PopupMenuItem::new("New Collection\u{2026}").on_click(change_run(
-                        &workspace,
-                        &id,
-                        Membership::NewCollection,
-                    )),
-                )
-            }
-        })
-        .submenu_with_icon(Some(Lucide::Tag.into()), "Tags", window, cx, {
+            },
+        )
+        .submenu_with_icon(Some(crate::icons::menu(Lucide::Tag)), "Tags", window, cx, {
             let (workspace, id) = (workspace.clone(), id.clone());
             let tagged: Vec<(Tag, bool)> = tags
                 .into_iter()
@@ -292,7 +299,7 @@ pub fn build(
                     );
                 }
                 menu.separator()
-                    .item(PopupMenuItem::new("New Tag\u{2026}").on_click(change_run(
+                    .item(marked_item("New Tag\u{2026}", plus).on_click(change_run(
                         &workspace,
                         &id,
                         Membership::NewTag,
@@ -301,7 +308,7 @@ pub fn build(
         })
         .item(
             PopupMenuItem::new("Tag with Topics")
-                .icon(Lucide::Sparkles)
+                .icon(crate::icons::menu(Lucide::Sparkles))
                 .on_click(run(workspace, {
                     let id = id.clone();
                     move |this, window, cx| this.tag_with_topics(vec![id.to_string()], window, cx)
@@ -310,7 +317,7 @@ pub fn build(
         .separator()
         .item(
             PopupMenuItem::new("Copy BibTeX")
-                .icon(IconName::Copy)
+                .icon(crate::icons::menu(IconName::Copy))
                 // As in the inspector: a paper still being looked up has
                 // no metadata to cite yet.
                 .disabled(item.lookup_status == LookupStatus::Pending)
@@ -322,7 +329,7 @@ pub fn build(
     if let Some(doi) = item.doi.clone() {
         menu = menu.item(
             PopupMenuItem::new("Copy DOI")
-                .icon(Lucide::Link)
+                .icon(crate::icons::menu(Lucide::Link))
                 .on_click(run(workspace, move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(doi.clone()))
                 })),
@@ -330,7 +337,7 @@ pub fn build(
     }
     menu.separator().item(
         PopupMenuItem::new("Delete\u{2026}")
-            .icon(crate::icons::trash())
+            .icon(crate::icons::menu(crate::icons::trash()))
             .danger()
             .action(Box::new(DeletePaper))
             .on_click(run(workspace, {
@@ -342,28 +349,51 @@ pub fn build(
 
 /// A tag's row: its color dot, as in the sidebar, then its name.
 fn tag_item(tag: &Tag) -> PopupMenuItem {
-    let (name, color) = (
-        SharedString::from(tag.name.clone()),
-        tag.color.as_deref().and_then(crate::inspector::parse_hex),
-    );
+    let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
+    marked_item(tag.name.clone(), move |cx| {
+        dot(color.unwrap_or(cx.theme().muted_foreground))
+    })
+}
+
+/// The mark of a row that adds a name to the list over it.
+fn plus(_: &App) -> AnyElement {
+    Icon::new(IconName::Plus)
+        .size(metrics::ICON_SIZE)
+        .into_any_element()
+}
+
+/// A tag's color dot, in a box as large as an icon.
+pub fn dot(color: Hsla) -> AnyElement {
+    div()
+        .flex_none()
+        .size(metrics::ICON_SIZE)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().size(metrics::TAG_DOT).rounded_full().bg(color))
+        .into_any_element()
+}
+
+/// A row that starts with `mark`, for a menu whose rows also show a check:
+/// the check takes the place of an item's own icon.
+pub fn marked_item(
+    label: impl Into<SharedString>,
+    mark: impl Fn(&App) -> AnyElement + 'static,
+) -> PopupMenuItem {
+    let label = label.into();
     PopupMenuItem::element({
-        let name = name.clone();
+        let label = label.clone();
         move |_, cx| {
             div()
+                .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(8.))
-                        .rounded_full()
-                        .bg(color.unwrap_or(cx.theme().muted_foreground)),
-                )
-                .child(name.clone())
+                .gap(metrics::GAP)
+                .child(mark(cx))
+                .child(div().min_w_0().truncate().child(label.clone()))
         }
     })
-    .accessibility_label(name)
+    .accessibility_label(label)
 }
 
 fn change_run(

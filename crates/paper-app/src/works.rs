@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{Engine, Identifier, PaperError, Reference, ReferenceSource, WorkPreview};
 
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics};
 
 /// Authors named before "et al.".
 const MAX_AUTHORS: usize = 3;
@@ -410,9 +410,9 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
     let caption_row = div()
         .flex()
         .items_center()
-        .gap(px(6.))
-        .h(px(18.))
-        .text_size(px(11.))
+        .gap(metrics::TIGHT)
+        .h(metrics::SMALL_LINE)
+        .text_label()
         .text_color(muted)
         .when(card.can_back, |row| {
             let on = on.clone();
@@ -425,7 +425,7 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
                     .on_click(move |_, window, cx| on(CardAction::Back, window, cx)),
             )
         })
-        .child(caption.to_uppercase())
+        .child(caption.clone())
         .child(div().flex_1())
         .when_some(cited_by, |row, cited| row.child(cited));
 
@@ -434,43 +434,35 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
         .relative()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(metrics::GAP)
         .text_color(foreground)
         .child(caption_row);
     if let Some(title) = title {
         body = body.child(
             div()
                 .font_family(crate::theme::title_font(cx))
-                .text_size(px(15.))
-                .line_height(px(20.))
+                .text_title()
                 .line_clamp(3)
                 .text_ellipsis()
                 .child(title),
         );
     } else if let Some(label) = link_label.clone().filter(|_| loading) {
-        body = body.child(div().text_size(px(13.)).text_color(muted).child(label));
+        body = body.child(div().text_body().text_color(muted).child(label));
     }
     if let Some(work) = &ready {
         let authors = author_line(&work.authors);
         let venue = venue_line(work);
         body = body
             .when(!authors.is_empty(), |body| {
-                body.child(div().text_size(px(12.)).truncate().child(authors))
+                body.child(div().text_small().truncate().child(authors))
             })
             .when(!venue.is_empty(), |body| {
-                body.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(muted)
-                        .truncate()
-                        .child(venue),
-                )
+                body.child(div().text_small().text_color(muted).truncate().child(venue))
             })
             .when_some(work.abstract_text.clone(), |body, text| {
                 body.child(
                     div()
-                        .text_size(px(12.))
-                        .line_height(px(17.))
+                        .text_small()
                         .line_clamp(ABSTRACT_LINES)
                         .text_ellipsis()
                         .child(text),
@@ -480,8 +472,7 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
     if let Some(text) = entry_text {
         body = body.child(
             div()
-                .text_size(px(12.))
-                .line_height(px(17.))
+                .text_small()
                 .text_color(muted)
                 .line_clamp(if ready.is_some() { ENTRY_LINES } else { 6 })
                 .text_ellipsis()
@@ -496,7 +487,7 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
     if let Some(status) = status {
         body = body.child(
             div()
-                .text_size(metrics::CAPTION_SIZE)
+                .text_small()
                 .text_color(muted.opacity(0.8))
                 .truncate()
                 .child(status),
@@ -512,10 +503,11 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
     let mut actions = div()
         .flex()
         .items_center()
-        .gap(px(2.))
+        .gap(metrics::HAIR)
         // The buttons' fills reach into the padding; their text lines up
         // with the text above.
-        .mx(px(-6.))
+        .ml(rems(-0.5))
+        .mr(-metrics::TIGHT)
         .child(
             label(
                 Button::new("card-open")
@@ -603,9 +595,7 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
                 }),
         );
     }
-    body = body
-        .child(div().h(px(1.)).bg(border).mt(px(2.)))
-        .child(actions);
+    body = body.child(div().h(px(1.)).bg(border)).child(actions);
 
     if let Some(related) = related {
         body = body.child(related_list(related, Some(on), cx));
@@ -616,10 +606,10 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
         body.child(
             div()
                 .absolute()
-                .top(if chrome { px(-12.) } else { px(0.) })
-                .left(if chrome { px(-12.) } else { px(0.) })
-                .right(if chrome { px(-12.) } else { px(0.) })
-                .h(px(2.))
+                .top(if chrome { -metrics::INSET } else { px(0.) })
+                .left(if chrome { -metrics::INSET } else { px(0.) })
+                .right(if chrome { -metrics::INSET } else { px(0.) })
+                .h(metrics::HAIR)
                 .bg(accent),
         )
     });
@@ -628,8 +618,8 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
     }
     let theme = cx.theme();
     body.w(px(360.))
-        .p(px(12.))
-        .rounded(px(10.))
+        .p(metrics::INSET)
+        .rounded(metrics::CARD_RADIUS)
         .overflow_hidden()
         .bg(theme.popover)
         .border_1()
@@ -649,14 +639,14 @@ pub fn related_list(related: Related, on: Option<CardHandler>, cx: &mut App) -> 
     let list = match related {
         Related::Loading => {
             return div()
-                .text_size(px(12.))
+                .text_small()
                 .text_color(muted)
                 .child("Finding related works…")
                 .into_any_element();
         }
         Related::Failed => {
             return div()
-                .text_size(px(12.))
+                .text_small()
                 .text_color(muted)
                 .child("Cannot reach OpenAlex.")
                 .into_any_element();
@@ -665,7 +655,7 @@ pub fn related_list(related: Related, on: Option<CardHandler>, cx: &mut App) -> 
     };
     if list.is_empty() {
         return div()
-            .text_size(px(12.))
+            .text_small()
             .text_color(muted)
             .child("No related works.")
             .into_any_element();
@@ -737,11 +727,13 @@ pub fn related_list(related: Related, on: Option<CardHandler>, cx: &mut App) -> 
                 .aria_label(work.title.clone())
                 .flex()
                 .items_start()
-                .gap(px(4.))
-                .px(px(6.))
-                .py(px(4.))
-                .mx(px(-6.))
-                .rounded(px(6.))
+                .gap(metrics::TIGHT)
+                // The button's icon ends where the text above does.
+                .pl(metrics::GAP)
+                .pr(metrics::TIGHT)
+                .py(metrics::TIGHT)
+                .mx(-metrics::GAP)
+                .rounded(metrics::RADIUS)
                 .cursor_pointer()
                 .hover(|row| row.bg(hover))
                 .child(
@@ -750,24 +742,17 @@ pub fn related_list(related: Related, on: Option<CardHandler>, cx: &mut App) -> 
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(1.))
+                        .gap(metrics::HAIR)
                         .child(
                             div()
                                 .font_family(title_font.clone())
-                                .text_size(px(13.))
-                                .line_height(px(17.))
+                                .text_body()
                                 .line_clamp(2)
                                 .text_ellipsis()
                                 .child(work.title.clone()),
                         )
                         .when(!meta.is_empty(), |text| {
-                            text.child(
-                                div()
-                                    .text_size(metrics::CAPTION_SIZE)
-                                    .text_color(muted)
-                                    .truncate()
-                                    .child(meta),
-                            )
+                            text.child(div().text_small().text_color(muted).truncate().child(meta))
                         }),
                 )
                 .children(trailing)
@@ -782,7 +767,7 @@ pub fn related_list(related: Related, on: Option<CardHandler>, cx: &mut App) -> 
     div()
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(metrics::HAIR)
         .children(rows)
         .into_any_element()
 }

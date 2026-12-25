@@ -693,13 +693,13 @@ impl Workspace {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(7.))
+            .gap(metrics::GAP)
             .child(title(0, first))
             .child(
                 div()
                     .flex_none()
                     .w(px(1.))
-                    .h(metrics::TAB_SEPARATOR_HEIGHT)
+                    .h(metrics::SEPARATOR_HEIGHT)
                     .bg(border),
             )
             .child(title(1, second))

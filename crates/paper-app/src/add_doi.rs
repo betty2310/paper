@@ -17,7 +17,7 @@ use paper_engine::Identifier;
 
 use crate::OpenSelected;
 use crate::reader::CardTrail;
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics};
 use crate::works::{self, Card, CardAction};
 
 /// How long the text must stay the same before its card loads, so typing a
@@ -189,9 +189,9 @@ impl Render for AddDoi {
                     .child(
                         div()
                             .px(metrics::POPUP_INSET)
-                            .py(metrics::POPUP_BODY_PADDING)
+                            .py(metrics::INSET)
                             .when_some(hint, |body, hint| {
-                                body.text_size(px(13.)).text_color(muted).child(hint)
+                                body.text_body().text_color(muted).child(hint)
                             })
                             .children(card),
                     ),

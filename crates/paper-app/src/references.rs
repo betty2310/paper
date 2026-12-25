@@ -11,7 +11,7 @@ use gpui_kit::*;
 use paper_engine::ReferenceSource;
 
 use crate::reader::{Reader, ReferenceList};
-use crate::theme::metrics;
+use crate::theme::{TypeScale as _, metrics};
 use crate::works::{self, Card, CardHandler};
 
 /// The panel's body under the sidebar's mode buttons. It fills the
@@ -27,8 +27,8 @@ pub fn panel(reader: &Entity<Reader>, _window: &mut Window, cx: &mut App) -> Any
     let (background, border) = (theme.background, theme.border);
     let note = |text: &'static str| {
         div()
-            .px(px(12.))
-            .text_size(px(12.))
+            .px(metrics::PADDING)
+            .text_small()
             .text_color(muted)
             .child(text)
             .into_any_element()
@@ -55,9 +55,9 @@ pub fn panel(reader: &Entity<Reader>, _window: &mut Window, cx: &mut App) -> Any
 
     let mut list = div().flex().flex_col().child(
         div()
-            .px(px(12.))
-            .pb(px(6.))
-            .text_size(metrics::CAPTION_SIZE)
+            .px(metrics::PADDING)
+            .pb(metrics::GAP)
+            .text_small()
             .text_color(muted)
             .child(format!(
                 "{} references · {linked} linked",
@@ -97,11 +97,11 @@ pub fn panel(reader: &Entity<Reader>, _window: &mut Window, cx: &mut App) -> Any
                 .aria_label(format!("Reference {number}"))
                 .flex()
                 .items_start()
-                .gap(px(6.))
-                .mx(px(6.))
-                .px(px(6.))
-                .py(px(5.))
-                .rounded(px(6.))
+                .gap(metrics::GAP)
+                .mx(metrics::GAP)
+                .px(metrics::GAP)
+                .py(metrics::SNUG)
+                .rounded(metrics::RADIUS)
                 .cursor_pointer()
                 .when(is_open, |row| row.bg(active))
                 .when(!is_open, |row| row.hover(|row| row.bg(hover)))
@@ -111,8 +111,7 @@ pub fn panel(reader: &Entity<Reader>, _window: &mut Window, cx: &mut App) -> Any
                         .flex_none()
                         .flex()
                         .justify_end()
-                        .text_size(metrics::CAPTION_SIZE)
-                        .line_height(px(17.))
+                        .text_small()
                         .text_color(muted)
                         .child(number),
                 )
@@ -122,11 +121,10 @@ pub fn panel(reader: &Entity<Reader>, _window: &mut Window, cx: &mut App) -> Any
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(1.))
+                        .gap(metrics::HAIR)
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
+                                .text_small()
                                 .line_clamp(if reference.title.is_some() { 2 } else { 3 })
                                 .text_ellipsis()
                                 .child(title),
@@ -134,7 +132,7 @@ pub fn panel(reader: &Entity<Reader>, _window: &mut Window, cx: &mut App) -> Any
                         .when(!detail.is_empty(), |text| {
                             text.child(
                                 div()
-                                    .text_size(metrics::CAPTION_SIZE)
+                                    .text_small()
                                     .text_color(if in_library { link } else { muted })
                                     .truncate()
                                     .child(detail),
@@ -165,14 +163,18 @@ pub fn panel(reader: &Entity<Reader>, _window: &mut Window, cx: &mut App) -> Any
             card_reader.update(cx, |reader, cx| reader.panel_action(action, cx))
         });
         list = list.child(
-            div().mx(px(6.)).mt(px(2.)).mb(px(6.)).child(
-                works::card(card, false, handler, cx)
-                    .p(px(10.))
-                    .rounded(metrics::SECTION_RADIUS)
-                    .bg(background)
-                    .border_1()
-                    .border_color(border),
-            ),
+            div()
+                .mx(metrics::GAP)
+                .mt(metrics::HAIR)
+                .mb(metrics::GAP)
+                .child(
+                    works::card(card, false, handler, cx)
+                        .p(metrics::INSET)
+                        .rounded(metrics::CARD_RADIUS)
+                        .bg(background)
+                        .border_1()
+                        .border_color(border),
+                ),
         );
     }
     list.into_any_element()

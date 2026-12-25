@@ -5,7 +5,15 @@
 use std::borrow::Cow;
 
 use gpui_kit::component::Icon;
-use gpui_kit::{AssetSource, Result, SharedString};
+use gpui_kit::{AssetSource, Result, SharedString, Styled as _};
+
+use crate::theme::metrics;
+
+/// An icon of a menu item, as large and as far from its label as in the
+/// sidebar: the menu itself leaves a quarter rem, about half of it.
+pub fn menu(icon: impl Into<Icon>) -> Icon {
+    icon.into().size(metrics::ICON_SIZE).mr(metrics::TIGHT)
+}
 
 pub fn trash() -> Icon {
     Icon::default().data(include_bytes!("../assets/icons/trash.svg"))
