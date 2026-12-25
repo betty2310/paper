@@ -95,9 +95,11 @@ A key is given once, when the paper's metadata is in: at the end of a lookup or 
 
 `import_pdf` reads the first three pages with `paper-identify` and tries three steps, stopping at the first answer that Crossref confirms. The measurements behind the order are in `docs/research/pdf-identification.md`.
 
-1. File text. DOIs and arXiv IDs from the Info dictionary, the XMP packet, `doi.org` links, and the text of the pages, ranked by where they appear and cut off at a references heading. The best four are looked up, and one counts when its registered title is on page 1. `Identification::FileText`.
-2. Title search. The first run of lines in the largest font on page 1, searched with Crossref's bibliographic query. A result counts when its title matches (supplementary files and peer reviews that share the title are skipped). `Identification::TitleSearch`; the app may ask the user to check these, because titles collide.
+1. File text. DOIs and arXiv IDs from the Info dictionary, the XMP packet, `doi.org` links, and the text of the pages, ranked by where they appear and cut off at a references heading. The best four are looked up, and one counts when its registered title is on page 1. `Identification::FileText`. When none counts and one could not be checked now (no network, or a server that is busy or down), identification stops there with `Identification::Failed`: the file names its paper, and a search could only find another one.
+2. Title search. The first run of lines in the largest font on page 1, searched with Crossref's bibliographic query. A result counts when its title matches and its first author is named on page 1, best title first (supplementary files and peer reviews that share the title are skipped). The title is not enough: Crossref answers "Attention Is All You Need" with "Is Attention All You Need?", by another author. `Identification::TitleSearch`; the app may ask the user to check these, because titles collide.
 3. Model. Only when the user has set an Anthropic API key: page 1 is rendered to a PNG of at most 1568 px and sent to `claude-haiku-5-5`, which returns the printed DOI, arXiv ID, title, and first author as JSON. A DOI it reads counts when its registered title matches the title it reads; otherwise its title goes through step 2. `Identification::Model`.
+
+`retry_lookup` on an item with a PDF and no identifier runs the same steps again on the library's copy.
 
 Without a key the file never leaves the machine; Crossref only sees the identifiers and title taken from it. The search and model responses are kept in `source_records` (`crossref_search`, `anthropic`) next to the lookup's own records.
 

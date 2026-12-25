@@ -170,7 +170,7 @@ pub fn inspector(
                         "Add DOI\u{2026}",
                     )
                 };
-                let id = id.clone();
+                let (id, retry_id) = (id.clone(), id.clone());
                 panel.child(
                     notice(
                         Icon::new(IconName::TriangleAlert).text_color(warning),
@@ -207,6 +207,16 @@ pub fn inspector(
                                         .small()
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.keep_as_document(&id, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("identify-again")
+                                        .ghost()
+                                        .icon(Lucide::RotateCw)
+                                        .small()
+                                        .tooltip("Retry Lookup")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.retry_lookup(&retry_id, cx)
                                         })),
                                 )
                             }),

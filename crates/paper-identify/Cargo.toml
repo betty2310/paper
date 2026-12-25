@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+deunicode = "1"
 paper-ids.workspace = true
 pdf_oxide.workspace = true
 regex.workspace = true

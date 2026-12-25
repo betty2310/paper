@@ -683,13 +683,14 @@ fn paper_commands(
             RenamePaper,
         ));
     }
+    if crate::item_menu::can_retry(paper) {
+        commands.push(action("Retry Lookup", Lucide::RotateCw, RetryLookup));
+    }
     if paper.doi.is_none() {
         commands.push(action("Add DOI\u{2026}", Lucide::ScanSearch, AddDoiToPaper));
         if paper.lookup_status == LookupStatus::Failed {
             commands.push(action("Keep as Document", Lucide::FilePen, KeepAsDocument));
         }
-    } else if paper.lookup_status == LookupStatus::Failed {
-        commands.push(action("Retry Lookup", Lucide::RotateCw, RetryLookup));
     }
     if !paper.has_pdf {
         if paper.doi.is_some() {

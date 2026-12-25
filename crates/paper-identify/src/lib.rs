@@ -290,6 +290,33 @@ pub fn title_similarity(a: &str, b: &str) -> f32 {
     title_coverage(a, b).min(title_coverage(b, a))
 }
 
+/// Whether an author's family name is in `text`, whatever its accents. Titles
+/// of different papers can be alike, so a paper found by its title alone
+/// must also name its author on page 1.
+pub fn names_author(family: &str, text: &str) -> bool {
+    let family = name_words(family);
+    let text: std::collections::HashSet<String> = name_words(text).into_iter().collect();
+    !family.is_empty() && family.iter().all(|word| text.contains(word))
+}
+
+/// The `words` of `text` in ASCII. Many PDFs draw an accent as a character of
+/// its own next to the letter ("M¨uller"), so those are dropped first.
+fn name_words(text: &str) -> Vec<String> {
+    let letters: String = text
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '´' | '`' | '¨' | '¯' | '¸' | '\u{2c6}'..='\u{2dd}' | '\u{300}'..='\u{36f}'
+            )
+        })
+        .collect();
+    words(&letters)
+        .iter()
+        .map(|word| deunicode::deunicode(word))
+        .collect()
+}
+
 /// Lowercase words of two or more letters or digits. Inline markup that
 /// Crossref puts in titles is dropped first, and the text around it joined,
 /// so `Fe<sub>3</sub>GeTe<sub>2</sub>` reads as `fe3gete2`.
@@ -654,6 +681,17 @@ mod tests {
             title_coverage("Deep learning", "Abstract. Deep learning allows..."),
             1.0
         );
+    }
+
+    #[test]
+    fn an_author_is_found_whatever_the_accents_and_line_breaks() {
+        let page = "A Title\nKarl M¨uller\nJosé Garci\u{301}a, Anna DE VRIES";
+        for family in ["Müller", "Muller", "García", "de Vries"] {
+            assert!(names_author(family, page), "{family}");
+        }
+        for family in ["Mull", "Vries-Smith", ""] {
+            assert!(!names_author(family, page), "{family}");
+        }
     }
 
     #[test]

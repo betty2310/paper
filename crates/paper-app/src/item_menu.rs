@@ -58,6 +58,12 @@ pub struct Facts {
     pub beside: Option<String>,
 }
 
+/// Whether a failed lookup can run again: by the paper's DOI, or by working
+/// out again which paper its PDF is.
+pub fn can_retry(item: &ItemRow) -> bool {
+    item.lookup_status == LookupStatus::Failed && (item.doi.is_some() || item.has_pdf)
+}
+
 /// The menu of one paper.
 pub fn build(
     menu: PopupMenu,
@@ -166,9 +172,19 @@ pub fn build(
                 })),
         );
     }
+    if can_retry(&item) {
+        menu = menu.item(
+            PopupMenuItem::new("Retry Lookup")
+                .icon(crate::icons::menu(Lucide::RotateCw))
+                .action(Box::new(RetryLookup))
+                .on_click(run(workspace, {
+                    let id = id.clone();
+                    move |this, _, cx| this.retry_lookup(&id, cx)
+                })),
+        );
+    }
     // A PDF Paper could not identify needs its DOI, or can be kept as a
-    // document; one whose lookup failed can try again. A document gets a
-    // DOI if it is published later.
+    // document. A document gets a DOI if it is published later.
     if item.doi.is_none() {
         menu = menu.item(
             PopupMenuItem::new("Add DOI\u{2026}")
@@ -191,16 +207,6 @@ pub fn build(
                     })),
             );
         }
-    } else if item.lookup_status == LookupStatus::Failed {
-        menu = menu.item(
-            PopupMenuItem::new("Retry Lookup")
-                .icon(crate::icons::menu(Lucide::RotateCw))
-                .action(Box::new(RetryLookup))
-                .on_click(run(workspace, {
-                    let id = id.clone();
-                    move |this, _, cx| this.retry_lookup(&id, cx)
-                })),
-        );
     }
     menu = menu.item(
         PopupMenuItem::new(if item.favorite {

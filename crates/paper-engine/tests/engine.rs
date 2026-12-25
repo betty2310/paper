@@ -1607,6 +1607,143 @@ fn a_pdf_without_a_doi_is_found_by_its_title() {
     assert_eq!(imported.item.title, title);
 }
 
+/// A work as Crossref's `works/{doi}` answers it.
+fn crossref_work(doi: &str, title: &str, authors: &[&str]) -> Vec<u8> {
+    let authors: Vec<_> = authors
+        .iter()
+        .map(|family| serde_json::json!({"family": family, "given": "A."}))
+        .collect();
+    serde_json::json!({"message": {
+        "DOI": doi, "title": [title], "type": "journal-article", "author": authors
+    }})
+    .to_string()
+    .into_bytes()
+}
+
+/// What Crossref really answers for these two titles: another paper first.
+#[test]
+fn a_paper_with_a_similar_title_and_another_author_is_never_taken() {
+    let h = harness();
+    let search = |title: &str, hits: &[(&str, &str)]| {
+        let items: Vec<_> = hits
+            .iter()
+            .map(|(doi, title)| {
+                serde_json::json!({"DOI": doi, "title": [title], "type": "journal-article"})
+            })
+            .collect();
+        h.http.route(
+            &paper_fetch::title_search_url(title, None),
+            200,
+            serde_json::json!({"message": {"items": items}})
+                .to_string()
+                .into_bytes(),
+        );
+    };
+    let work = |doi: &str, title: &str, authors: &[&str]| {
+        h.http.route(
+            &format!("https://api.crossref.org/works/{doi}"),
+            200,
+            crossref_work(doi, title, authors),
+        );
+    };
+
+    // The same words in another order, and the paper itself is not listed.
+    search(
+        "Attention Is All You Need",
+        &[("10.1007/978-3-031-84300-6_13", "Is Attention All You Need?")],
+    );
+    work(
+        "10.1007/978-3-031-84300-6_13",
+        "Is Attention All You Need?",
+        &["Mineault"],
+    );
+    let path = write_pdf(
+        h._dir.path(),
+        "1706.03762.pdf",
+        "# Attention Is All You Need\n\nAshish Vaswani, Noam Shazeer\n\nThe dominant models.\n",
+    );
+    let imported = block_on(h.engine.import_pdf(path.to_str().unwrap())).unwrap();
+    assert_eq!(imported.identification, Identification::NotFound);
+    assert_eq!(imported.item.doi, None);
+    assert_eq!(imported.item.title, "Attention Is All You Need");
+
+    // A survey of the paper comes before the paper. The PDF draws the accent
+    // of the author's name as a character of its own.
+    let title = "Deep Residual Learning for Image Recognition";
+    let survey = format!("{title}: A Survey");
+    search(
+        title,
+        &[
+            ("10.3390/app12188972", &survey),
+            ("10.1109/cvpr.2016.90", title),
+        ],
+    );
+    work("10.3390/app12188972", &survey, &["Shafiq", "Gu"]);
+    work("10.1109/cvpr.2016.90", title, &["Müller", "Zhang"]);
+    let path = write_pdf(
+        h._dir.path(),
+        "1512.03385.pdf",
+        &format!("# {title}\n\nKarl M¨uller, Xiangyu Zhang\n\nDeeper networks.\n"),
+    );
+    let imported = block_on(h.engine.import_pdf(path.to_str().unwrap())).unwrap();
+    assert_eq!(imported.identification, Identification::TitleSearch);
+    assert_eq!(imported.item.doi.as_deref(), Some("10.1109/cvpr.2016.90"));
+}
+
+#[test]
+fn an_identifier_that_cannot_be_checked_stops_the_search_and_a_retry_finds_the_paper() {
+    let h = harness();
+    // The server is down for the paper's own DOI, and a search would find
+    // another paper by the same author with nearly the same title.
+    h.http.route(CROSSREF_DEEP_LEARNING, 503, Vec::new());
+    let title = "Deep learning in neural networks";
+    h.http.route(
+        &paper_fetch::title_search_url(title, None),
+        200,
+        serde_json::json!({"message": {"items": [
+            {"DOI": "10.1000/other", "title": [title], "type": "journal-article"},
+        ]}})
+        .to_string()
+        .into_bytes(),
+    );
+    h.http.route(
+        "https://api.crossref.org/works/10.1000/other",
+        200,
+        crossref_work("10.1000/other", title, &["LeCun"]),
+    );
+    let page = deep_learning_page(true).replace("# Deep learning\n", &format!("# {title}\n"));
+    let path = write_pdf(h._dir.path(), "lecun2015.pdf", &page);
+
+    let imported = block_on(h.engine.import_pdf(path.to_str().unwrap())).unwrap();
+    assert!(matches!(
+        imported.identification,
+        Identification::Failed { .. }
+    ));
+    assert_eq!(imported.item.doi, None);
+    assert_eq!(imported.item.lookup_status, LookupStatus::Failed);
+
+    // Still down: the item keeps its PDF and can be tried again.
+    let id = imported.item.id;
+    assert!(matches!(
+        block_on(h.engine.retry_lookup(&id)),
+        Err(PaperError::Lookup { item_id, .. }) if item_id == id
+    ));
+    let row = h.engine.item_detail(&id).unwrap();
+    assert_eq!(row.lookup_status, LookupStatus::Failed);
+    assert_eq!(row.fields.title, title);
+
+    h.http.route(
+        CROSSREF_DEEP_LEARNING,
+        200,
+        fixture("crossref_nature14539.json"),
+    );
+    let row = block_on(h.engine.retry_lookup(&id)).unwrap();
+    assert_eq!(row.id, id);
+    assert_eq!(row.doi.as_deref(), Some("10.1038/nature14539"));
+    assert_eq!(row.lookup_status, LookupStatus::Done);
+    assert_eq!(h.engine.item_detail(&id).unwrap().attachments.len(), 1);
+}
+
 #[test]
 fn the_model_reads_page_one_only_with_a_key_and_only_when_the_file_does_not_say() {
     let h = harness();

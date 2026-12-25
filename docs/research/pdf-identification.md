@@ -46,7 +46,7 @@ Haiku 5.5 sometimes answers with a thinking block before the text block, so the 
 ## Decision
 
 1. File text, checked with Crossref. Free, local, and never wrong in the test.
-2. Title search in Crossref. Free; marked `TitleSearch` so the app can ask the user to check.
+2. Title search in Crossref. Free; marked `TitleSearch` so the app can ask the user to check. Since 2026-12-25 a result also needs its first author on page 1, and the search is skipped when an identifier from the file could not be checked. Before that, a smoke run whose lookup of the printed arXiv ID gave no answer filed "Attention Is All You Need" as "Is Attention All You Need?".
 3. Haiku with the page 1 image, only when the user has set an Anthropic key. A DOI it reads is accepted only when its registered title matches the title it reads.
 
 Not done yet: following a preprint's DOI to the journal version (Crossref's `is-preprint-of` relation), the ISBN path for books, and OCR for scanned files without a model key.

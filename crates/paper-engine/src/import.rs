@@ -4,8 +4,11 @@
 //! confirms (see `docs/research/pdf-identification.md`):
 //!
 //! 1. DOIs and arXiv IDs the file prints or carries in its metadata, accepted
-//!    when the registered title is on page 1.
-//! 2. The largest text on page 1, searched in Crossref by title.
+//!    when the registered title is on page 1. When one cannot be checked now,
+//!    such as offline, identification stops and `retry_lookup` runs it again:
+//!    a search by title could only find another paper.
+//! 2. The largest text on page 1, searched in Crossref by title, accepted when
+//!    the registered first author is on page 1 too.
 //! 3. With an Anthropic API key in the settings, a Claude model reading an
 //!    image of page 1. A DOI it reads must have the title it reads; otherwise
 //!    its title is searched like step 2.
@@ -19,7 +22,7 @@ use paper_core::{
 };
 use paper_fetch::{Contact, FetchError, Lookup, Resolver};
 use paper_identify::{
-    HEAD_PAGES, IMAGE_MAX_SIDE, PdfFile, SAME_TITLE, TITLE_ON_PAGE, title_coverage,
+    HEAD_PAGES, IMAGE_MAX_SIDE, PdfFile, SAME_TITLE, TITLE_ON_PAGE, names_author, title_coverage,
     title_similarity, words,
 };
 use paper_ids::Identifier;
@@ -281,6 +284,26 @@ struct Attempt {
     records: Vec<SourceRecord>,
 }
 
+/// Identifies the PDF of an item again, for `retry_lookup`. `title` stands for
+/// the paper in the error when nothing identifies it.
+pub(crate) fn identify_again(
+    bytes: Vec<u8>,
+    title: &str,
+    resolver: &Resolver,
+    contact: &Contact,
+    api_key: Option<&str>,
+) -> std::result::Result<Lookup, FetchError> {
+    let attempt = identify(bytes, resolver, contact, api_key);
+    let Some(found) = attempt.found else {
+        return Err(attempt.error.unwrap_or_else(|| FetchError::NotFound {
+            doi: title.to_string(),
+        }));
+    };
+    let mut lookup = found.lookup;
+    lookup.records.extend(attempt.records);
+    Ok(lookup)
+}
+
 fn identify(
     bytes: Vec<u8>,
     resolver: &Resolver,
@@ -314,9 +337,12 @@ fn identify(
             return check.found(candidate.identifier, lookup, Identification::FileText);
         }
     }
+    if check.error.as_ref().is_some_and(is_temporary) {
+        return check.not_found(title);
+    }
 
     if let Some(guess) = &title
-        && let Some((identifier, lookup)) = check.search(guess, None)
+        && let Some((identifier, lookup)) = check.search(guess, None, &page_text)
     {
         return check.found(identifier, lookup, Identification::TitleSearch);
     }
@@ -354,13 +380,26 @@ fn identify(
         }
     }
     if let Some(read) = &reading.title {
-        if let Some((identifier, lookup)) = check.search(read, reading.first_author.as_deref()) {
+        let author = reading.first_author.as_deref();
+        // A scanned page has no text, only the author the model read.
+        let names = format!("{page_text}\n{}", author.unwrap_or_default());
+        if let Some((identifier, lookup)) = check.search(read, author, &names) {
             return check.found(identifier, lookup, Identification::Model);
         }
         // The model reads titles better than the layout guess does.
         title = Some(read.clone());
     }
     check.not_found(title)
+}
+
+/// Whether the same request may work later: no answer, or a server that was
+/// busy or down.
+fn is_temporary(error: &FetchError) -> bool {
+    match error {
+        FetchError::Network { .. } => true,
+        FetchError::Status { status, .. } => *status == 429 || *status >= 500,
+        _ => false,
+    }
 }
 
 /// The Crossref calls of identification. Remembers the first request that
@@ -387,8 +426,15 @@ impl Checker<'_> {
         }
     }
 
-    /// The first search result whose title matches `title`, with its metadata.
-    fn search(&mut self, title: &str, author: Option<&str>) -> Option<(Identifier, Lookup)> {
+    /// The search result with the title most like `title` whose first author
+    /// is in `names`, with its metadata. A title is not enough: "Is Attention
+    /// All You Need?" has the words of "Attention Is All You Need".
+    fn search(
+        &mut self,
+        title: &str,
+        author: Option<&str>,
+        names: &str,
+    ) -> Option<(Identifier, Lookup)> {
         if words(title).len() < MIN_TITLE_WORDS {
             return None;
         }
@@ -400,13 +446,20 @@ impl Checker<'_> {
             }
         };
         self.records.push(search.record);
-        let hit = search
+        let mut hits: Vec<_> = search
             .matches
             .into_iter()
-            .find(|hit| title_similarity(&hit.title, title) >= SAME_TITLE)?;
-        let identifier = Identifier::Doi(hit.doi);
-        let lookup = self.lookup(&identifier)?;
-        Some((identifier, lookup))
+            .map(|hit| (title_similarity(&hit.title, title), hit.doi))
+            .filter(|(similarity, _)| *similarity >= SAME_TITLE)
+            .collect();
+        // Stable, so equal titles keep Crossref's order.
+        hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+        hits.into_iter().find_map(|(_, doi)| {
+            let identifier = Identifier::Doi(doi);
+            let lookup = self.lookup(&identifier)?;
+            let first = lookup.fields.creators.first()?;
+            names_author(first.sort_name(), names).then_some((identifier, lookup))
+        })
     }
 
     fn found(self, identifier: Identifier, lookup: Lookup, by: Identification) -> Attempt {

@@ -2681,7 +2681,7 @@ impl Workspace {
             Identification::Failed { message } => {
                 Toast::new(Tone::Error, "Could not identify the PDF")
                     .detail(message)
-                    .action("Add DOI\u{2026}", ToastAction::AddDoi)
+                    .action("Retry", ToastAction::RetryLookup)
             }
         };
         self.show_toast(&id, toast, window, cx);
@@ -3107,8 +3107,9 @@ impl Workspace {
             .detach();
     }
 
-    /// Looks the paper up again by its DOI or arXiv ID. Every field gets
-    /// what the lookup returns.
+    /// Looks the paper up again by its DOI or arXiv ID, or works out again
+    /// which paper its PDF is when it has neither. Every field gets what the
+    /// lookup returns.
     pub fn retry_lookup(&mut self, id: &str, cx: &mut Context<Self>) {
         self.retrying.insert(id.to_string());
         let (engine, id) = (self.engine.clone(), id.to_string());
@@ -3922,7 +3923,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &RetryLookup, window, cx| {
                 this.with_target(window, cx, |this, item, _, cx| {
-                    if item.doi.is_some() {
+                    if item.doi.is_some() || crate::item_menu::can_retry(&item) {
                         this.retry_lookup(&item.id, cx)
                     }
                 })

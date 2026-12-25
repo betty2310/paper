@@ -5716,6 +5716,7 @@ dependencies = [
 name = "paper-identify"
 version = "0.28.0"
 dependencies = [
+ "deunicode",
  "paper-ids",
  "pdf_oxide",
  "regex",

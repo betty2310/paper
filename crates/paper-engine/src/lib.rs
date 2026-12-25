@@ -322,11 +322,7 @@ impl Engine {
             }
             (Some(doi), _) => Identifier::Doi(doi.clone()),
             (None, Some(arxiv)) => Identifier::Arxiv(arxiv.clone()),
-            (None, None) => {
-                return Err(PaperError::InvalidIdentifier {
-                    text: detail.fields.title,
-                });
-            }
+            (None, None) => return self.identify_again(detail).await,
         };
         self.library
             .set_lookup_status(item_id, LookupStatus::Pending)?;
@@ -334,26 +330,79 @@ impl Engine {
         self.lookup(item_id.to_string(), identifier, false).await
     }
 
-    /// Looks up `identifier` and writes the result into the item, all on an
-    /// engine thread: the caller only awaits the final row. `placeholder` says
-    /// the row was inserted for this lookup and holds nothing the user made.
+    /// `retry_lookup` for an item without an identifier: works out again which
+    /// paper its PDF is, as `import_pdf` does.
+    async fn identify_again(&self, detail: ItemDetail) -> Result<ItemRow> {
+        let title = detail.fields.title;
+        let Some(pdf) = detail.attachments.iter().find(|a| a.mime == PDF_MIME) else {
+            return Err(PaperError::InvalidIdentifier { text: title });
+        };
+        let path = self.library.attachment_path(pdf);
+        self.library
+            .set_lookup_status(&detail.id, LookupStatus::Pending)?;
+        self.notify(|observer| observer.items_changed(vec![detail.id.clone()]));
+        let api_key = self.anthropic_api_key();
+        self.run_lookup(detail.id, title.clone(), false, move |resolver, contact| {
+            let bytes = std::fs::read(&path).map_err(|error| FetchError::Network {
+                message: error.to_string(),
+            })?;
+            import::identify_again(bytes, &title, resolver, contact, api_key.as_deref())
+        })
+        .await
+    }
+
+    fn anthropic_api_key(&self) -> Option<String> {
+        Some(
+            self.settings
+                .settings()
+                .anthropic_api_key
+                .trim()
+                .to_string(),
+        )
+        .filter(|key| !key.is_empty())
+    }
+
+    /// Looks up `identifier` and writes the result into the item. `placeholder`
+    /// says the row was inserted for this lookup and holds nothing the user
+    /// made.
     async fn lookup(
         &self,
         item_id: String,
         identifier: Identifier,
         placeholder: bool,
     ) -> Result<ItemRow> {
+        self.run_lookup(
+            item_id,
+            identifier.doi(),
+            placeholder,
+            move |resolver, contact| resolver.lookup(&identifier, contact),
+        )
+        .await
+    }
+
+    /// Runs `lookup` and writes its result into the item, all on an engine
+    /// thread: the caller only awaits the final row. Errors name the paper by
+    /// `doi`, or by its title when it has none.
+    async fn run_lookup(
+        &self,
+        item_id: String,
+        doi: String,
+        placeholder: bool,
+        lookup: impl FnOnce(&Resolver, &Contact) -> std::result::Result<paper_fetch::Lookup, FetchError>
+        + Send
+        + 'static,
+    ) -> Result<ItemRow> {
         let job = LookupJob {
             library: Arc::clone(&self.library),
             observer: Arc::clone(&self.observer),
             item_id,
-            doi: identifier.doi(),
+            doi,
         };
         let fallback = job.clone();
         let resolver = Arc::clone(&self.resolver);
         let contact = Contact::new(self.settings.settings().contact_email);
         match self
-            .run(move || job.run(|| resolver.lookup(&identifier, &contact), placeholder))
+            .run(move || job.run(|| lookup(&resolver, &contact), placeholder))
             .await
         {
             Ok(Ok(row)) => {
@@ -402,8 +451,7 @@ impl Engine {
             undo: Arc::clone(&self.undo),
             adding: Arc::clone(&self.adding),
             contact: Contact::new(settings.contact_email),
-            api_key: Some(settings.anthropic_api_key.trim().to_string())
-                .filter(|key| !key.is_empty()),
+            api_key: self.anthropic_api_key(),
         };
         let path = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
         let outcome = match self.run(move || job.run(&path)).await {
