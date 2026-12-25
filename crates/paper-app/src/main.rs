@@ -44,6 +44,7 @@ mod settings;
 mod sidebar_menu;
 mod theme;
 mod update;
+mod window_frame;
 mod works;
 mod workspace;
 
@@ -278,14 +279,11 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(
-            None,
-            size(theme::metrics::WINDOW_WIDTH, theme::metrics::WINDOW_HEIGHT),
-            cx,
-        );
+        let (bounds, display_id) = window_frame::restored(saved.window, cx);
         gpui_kit::open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(bounds),
+                display_id,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Paper".into()),
                     appears_transparent: true,
@@ -294,7 +292,7 @@ fn main() {
                     traffic_light_position: Some(point(px(18.), px(15.))),
                 }),
                 window_background: theme::LIBRARY_WINDOW_BACKGROUND,
-                window_min_size: Some(size(px(760.), px(440.))),
+                window_min_size: Some(theme::metrics::WINDOW_MIN_SIZE),
                 // Linux desktops match the window to paper.desktop and
                 // its icon by this ID.
                 app_id: Some("paper".into()),

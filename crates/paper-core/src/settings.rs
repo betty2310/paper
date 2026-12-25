@@ -19,13 +19,22 @@ pub const MAX_RECENT_LIBRARIES: usize = 10;
 
 const FILE_NAME: &str = "settings.json";
 
-/// The main window frame in screen points.
+/// The main window's frame in logical pixels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowState {
+    /// From the top left, on macOS of the window's display and elsewhere of
+    /// all displays together.
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// Whether the window was maximized. The frame is the one it goes back to.
+    #[serde(default)]
+    pub maximized: bool,
+    /// The id of the display the window was on. The Swift app saved none, and
+    /// its `y` counted from the bottom.
+    #[serde(default)]
+    pub display: Option<String>,
 }
 
 /// Settings the user edits or the app remembers. Empty strings mean unset.
@@ -370,6 +379,29 @@ mod tests {
         let store = SettingsStore::open(dir.path());
         assert_eq!(store.settings(), Settings::default());
         assert!(store.recent_libraries().is_empty());
+    }
+
+    /// Up to 0.27 a window had only its frame. A window that does not read
+    /// would drop every setting with it.
+    #[test]
+    fn a_window_saved_without_its_display_keeps_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(FILE_NAME),
+            r#"{"contact_email":"x@y.z","window":{"x":50.5,"y":90,"width":1300,"height":800}}"#,
+        )
+        .unwrap();
+        let settings = SettingsStore::open(dir.path()).settings();
+        assert_eq!(settings.contact_email, "x@y.z");
+        let window = WindowState {
+            x: 50.5,
+            y: 90.,
+            width: 1300.,
+            height: 800.,
+            maximized: false,
+            display: None,
+        };
+        assert_eq!(settings.window, Some(window));
     }
 
     #[test]

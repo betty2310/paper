@@ -33,7 +33,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
     CollectionNode, Engine, Identification, ItemDetail, ItemKind, ItemQuery, ItemRow, LookupStatus,
-    MetadataPatch, PaperError, PdfStatus, ReaderTabs, Scope, SortColumn, Tag,
+    MetadataPatch, PaperError, PdfStatus, ReaderTabs, Scope, SortColumn, Tag, WindowState,
 };
 use paper_pdf::Pdf;
 
@@ -51,6 +51,7 @@ use crate::reader::{
 use crate::sidebar_menu::{self, SidebarCommand};
 use crate::theme::metrics;
 use crate::update::{self, CheckResult};
+use crate::window_frame;
 use crate::works::OpenItem;
 use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, ChooseBeside, CloseTab, CopyBibtex, CopyDoi, DeletePaper,
@@ -210,6 +211,13 @@ struct NameField {
     _events: Subscription,
 }
 
+/// The side panels as the settings keep them: the sidebar, then the inspector.
+#[derive(Clone, Copy, PartialEq)]
+struct Panels {
+    widths: (Pixels, Pixels),
+    open: (bool, bool),
+}
+
 /// From where a panel ends to the middle of its one-pixel border.
 const EDGE_CENTER: Pixels = px(0.5);
 
@@ -280,11 +288,11 @@ pub struct Workspace {
     /// Whether the Library tab shows the inspector. A reader tab has none.
     right_open: bool,
     /// The side panels' widths. A drag on a panel's edge changes them, and
-    /// the end of the drag saves them (`save_panel_widths`).
+    /// the end of the drag saves them (`save_panels`).
     sidebar_width: Pixels,
     inspector_width: Pixels,
-    /// The widths in the settings file now.
-    saved_panel_widths: (Pixels, Pixels),
+    /// The panels as the settings file has them now.
+    saved_panels: Panels,
     reader_panel: ReaderPanel,
     /// The notes of the open papers, made when the Notes view first shows
     /// one and dropped with its tab.
@@ -313,6 +321,9 @@ pub struct Workspace {
     /// asked to look up again.
     looking_up: HashSet<String>,
     retrying: HashSet<String>,
+    /// The window's frame now, kept here because the window is gone by the
+    /// time closing it saves.
+    window_frame: Option<WindowState>,
     _save_on_quit: Subscription,
     #[cfg(feature = "bench")]
     bench: Option<crate::bench::Bench>,
@@ -328,8 +339,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe_window_bounds(window, Self::presentation_bounds_changed)
-            .detach();
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.track_window_frame(window, cx);
+            this.presentation_bounds_changed(window, cx);
+        })
+        .detach();
+        cx.observe_window_display(window, |this, window, cx| {
+            this.track_window_frame(window, cx)
+        })
+        .detach();
         let (sender, receiver) = async_channel::unbounded();
         engine.set_observer(Arc::new(ChannelObserver(sender)));
         let events = cx.spawn_in(window, async move |this, cx| {
@@ -447,11 +465,14 @@ impl Workspace {
             presentation: None,
             focus_pane: false,
             platform,
-            left_open: true,
-            right_open: true,
+            left_open: !saved.sidebar_collapsed,
+            right_open: !saved.detail_collapsed,
             sidebar_width,
             inspector_width,
-            saved_panel_widths: (sidebar_width, inspector_width),
+            saved_panels: Panels {
+                widths: (sidebar_width, inspector_width),
+                open: (!saved.sidebar_collapsed, !saved.detail_collapsed),
+            },
             reader_panel: ReaderPanel::Contents,
             notes: Vec::new(),
             note_preview: false,
@@ -466,11 +487,13 @@ impl Workspace {
             pdf_searches: HashMap::new(),
             looking_up: HashSet::new(),
             retrying: HashSet::new(),
+            window_frame: window_frame::current(window, cx),
             // Quitting closes no tab, so the front reader's page is saved
             // here too.
             _save_on_quit: cx.on_app_quit(|this: &mut Self, cx| {
                 this.save_reading_position(cx);
                 this.save_notes(cx);
+                this.save_layout(cx);
                 async {}
             }),
             #[cfg(feature = "bench")]
@@ -483,6 +506,8 @@ impl Workspace {
             EngineEvent::Tags,
         ]);
         workspace.count_scopes();
+        // Closing the window drops the workspace before the app quits.
+        cx.on_release(|this, cx| this.save_layout(cx)).detach();
         // Drafts compiled while Paper was closed or in the background show
         // their latest build.
         workspace.refresh_documents(cx);
@@ -908,21 +933,46 @@ impl Workspace {
         }
     }
 
-    /// Saves the panels' widths once a drag on an edge ends, so the window
-    /// opens with them next time. GPUI ends a drag and draws the window
-    /// again on any mouse up, also outside the window, so the first frame
-    /// after the drag saves.
-    fn save_panel_widths(&mut self, cx: &App) {
-        let widths = (self.sidebar_width, self.inspector_width);
-        if widths == self.saved_panel_widths || cx.has_active_drag() {
+    /// Saves which side panels are open at once, and their widths once a drag
+    /// on an edge ends, so the window opens with them next time. GPUI ends a
+    /// drag and draws the window again on any mouse up, also outside the
+    /// window, so the first frame after the drag saves.
+    fn save_panels(&mut self, cx: &App) {
+        let panels = Panels {
+            widths: (self.sidebar_width, self.inspector_width),
+            open: (self.left_open, self.right_open),
+        };
+        if panels == self.saved_panels || cx.has_active_drag() {
             return;
         }
-        self.saved_panel_widths = widths;
+        self.saved_panels = panels;
         let mut settings = self.engine.settings();
-        settings.sidebar_width = Some(f32::from(widths.0).into());
-        settings.detail_width = Some(f32::from(widths.1).into());
+        settings.sidebar_width = Some(f32::from(panels.widths.0).into());
+        settings.detail_width = Some(f32::from(panels.widths.1).into());
+        settings.sidebar_collapsed = !panels.open.0;
+        settings.detail_collapsed = !panels.open.1;
         if let Err(error) = self.engine.update_settings(settings) {
-            eprintln!("paper-app: cannot save the panel widths: {error}");
+            eprintln!("paper-app: cannot save the side panels: {error}");
+        }
+    }
+
+    fn track_window_frame(&mut self, window: &Window, cx: &App) {
+        if let Some(frame) = window_frame::current(window, cx) {
+            self.window_frame = Some(frame);
+        }
+    }
+
+    /// Saves the panels and the window's frame when the window closes or the
+    /// app quits.
+    fn save_layout(&mut self, cx: &App) {
+        self.save_panels(cx);
+        let mut settings = self.engine.settings();
+        if self.window_frame.is_none() || settings.window == self.window_frame {
+            return;
+        }
+        settings.window = self.window_frame.clone();
+        if let Err(error) = self.engine.update_settings(settings) {
+            eprintln!("paper-app: cannot save the window's frame: {error}");
         }
     }
 
@@ -3713,7 +3763,7 @@ impl Render for Workspace {
                 Scroll::None => {}
             }
         }
-        self.save_panel_widths(cx);
+        self.save_panels(cx);
         self.sync_pane_focus(window, cx);
         self.release_hidden_note(window, cx);
         self.release_hidden_strip(window, cx);

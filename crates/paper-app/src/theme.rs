@@ -15,10 +15,14 @@ use gpui_kit::*;
 
 /// Sizes of the layout.
 pub mod metrics {
-    use gpui_kit::{Pixels, Rems, px, rems};
+    use gpui_kit::{Pixels, Rems, Size, px, rems};
 
     pub const WINDOW_WIDTH: Pixels = px(1180.);
     pub const WINDOW_HEIGHT: Pixels = px(760.);
+    pub const WINDOW_MIN_SIZE: Size<Pixels> = Size {
+        width: px(760.),
+        height: px(440.),
+    };
     /// The side panels' widths until the user drags an edge, and the range
     /// a drag keeps them in. The sidebar's least width still fits its top
     /// row's buttons beside the traffic lights.
