@@ -5630,7 +5630,7 @@ dependencies = [
 
 [[package]]
 name = "paper-app"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "async-channel",
  "directories",
@@ -5655,7 +5655,7 @@ dependencies = [
 
 [[package]]
 name = "paper-cite"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "deunicode",
  "hayagriva",
@@ -5666,7 +5666,7 @@ dependencies = [
 
 [[package]]
 name = "paper-core"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "directories",
  "jiff 0.2.38",
@@ -5683,7 +5683,7 @@ dependencies = [
 
 [[package]]
 name = "paper-engine"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "futures-channel",
  "paper-cite",
@@ -5701,7 +5701,7 @@ dependencies = [
 
 [[package]]
 name = "paper-fetch"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "base64 0.22.1",
  "paper-core",
@@ -5714,7 +5714,7 @@ dependencies = [
 
 [[package]]
 name = "paper-identify"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "deunicode",
  "paper-ids",
@@ -5725,11 +5725,11 @@ dependencies = [
 
 [[package]]
 name = "paper-ids"
-version = "0.28.0"
+version = "0.28.1"
 
 [[package]]
 name = "paper-mcp"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "paper-engine",
  "pdf_oxide",
@@ -5744,7 +5744,7 @@ dependencies = [
 
 [[package]]
 name = "paper-pdf"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
