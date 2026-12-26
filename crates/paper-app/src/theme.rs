@@ -8,6 +8,7 @@
 //! [`metrics`] for sizes and `cx.theme()` for colors, and never write a
 //! literal color or size.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
@@ -274,6 +275,8 @@ pub mod metrics {
     pub const PIN_MIN_WIDTH: Pixels = px(48.);
     pub const PIN_TOOLS_INSET: Pixels = px(6.);
     pub const PIN_CORNER: Pixels = px(16.);
+    /// The area at a text box's right edge that a drag widens it with.
+    pub const TEXT_EDGE: Pixels = px(10.);
     /// Between a DOI or citation and its card.
     pub const CARD_OFFSET: Pixels = px(6.);
     /// Reader zoom limits and step.
@@ -502,6 +505,10 @@ pub fn set_theme_choice(choice: ThemeChoice, cx: &mut App) {
 /// between Light and Dark Mode.
 pub fn follow_system(window: &mut Window, cx: &mut App) {
     load_system_serif(cx);
+    let handwriting = Cow::Borrowed(paper_engine::text_box::FONT);
+    if let Err(error) = cx.text_system().add_fonts(vec![handwriting]) {
+        eprintln!("paper-app: cannot load the font of the text boxes: {error}");
+    }
     cx.set_global(SystemDark(is_dark(window.appearance())));
     apply(cx);
     window

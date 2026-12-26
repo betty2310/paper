@@ -1581,8 +1581,8 @@ impl Library {
         read_live_annotation(&conn, id)
     }
 
-    /// Stores a new highlight or note and returns it. A highlight's `rect` is
-    /// the union of its quads; a note keeps only its `rect`.
+    /// Stores a new annotation and returns it. A highlight's `rect` is the
+    /// union of its quads; the other kinds keep only their `rect`.
     pub fn create_annotation(&self, new: &NewAnnotation) -> Result<Annotation> {
         let color = normalize_color(&new.color)?;
         let (quads, rect) = match new.kind {
@@ -1591,10 +1591,10 @@ impl Library {
                     .ok_or_else(|| invalid_annotation("a highlight needs at least one quad"))?;
                 (new.quads.as_slice(), rect)
             }
-            AnnotationKind::Note => {
+            AnnotationKind::Note | AnnotationKind::Text => {
                 let rect = new
                     .rect
-                    .ok_or_else(|| invalid_annotation("a note needs a rect"))?;
+                    .ok_or_else(|| invalid_annotation("a note or a text box needs a rect"))?;
                 (&[][..], rect)
             }
         };
@@ -1633,7 +1633,7 @@ impl Library {
         read_live_annotation(&conn, &id)
     }
 
-    /// Changes an annotation's color or comment and returns it.
+    /// Changes an annotation's color, comment, or place and returns it.
     pub fn update_annotation(&self, id: &str, patch: &AnnotationPatch) -> Result<Annotation> {
         let color = patch.color.as_deref().map(normalize_color).transpose()?;
         let mut conn = self.conn.lock().unwrap();
@@ -1645,9 +1645,21 @@ impl Library {
             Some(comment) if comment.trim().is_empty() => None,
             Some(comment) => Some(comment.clone()),
         };
+        let rect = patch
+            .rect
+            .filter(|_| before.kind != AnnotationKind::Highlight)
+            .unwrap_or(before.rect);
         tx.execute(
-            "UPDATE annotations SET color = ?2, comment = ?3, modified_at = ?4 WHERE id = ?1",
-            params![id, color.unwrap_or(before.color), comment, time::now()],
+            "UPDATE annotations SET color = ?2, comment = ?3, rect = ?4, sort_key = ?5,
+                modified_at = ?6 WHERE id = ?1",
+            params![
+                id,
+                color.unwrap_or(before.color),
+                comment,
+                rect_json(&rect),
+                annotation_sort_key(before.page_index, &rect),
+                time::now()
+            ],
         )?;
         reindex(&tx, &item_id)?;
         tx.commit()?;
@@ -3363,7 +3375,7 @@ mod tests {
                 &note.id,
                 &AnnotationPatch {
                     color: Some("#BFD9F2".into()),
-                    comment: None,
+                    ..AnnotationPatch::default()
                 },
             )
             .unwrap();
@@ -3376,13 +3388,44 @@ mod tests {
             .update_annotation(
                 &note.id,
                 &AnnotationPatch {
-                    color: None,
                     comment: Some("  ".into()),
+                    ..AnnotationPatch::default()
                 },
             )
             .unwrap();
         assert_eq!(cleared.comment, None);
         assert!(titles(&library, &search("variance")).is_empty());
+
+        // A text box below the note, then moved above the highlight.
+        let place = |y0: f64| PageRect {
+            x0: 40.0,
+            y0,
+            x1: 200.0,
+            y1: y0 + 18.0,
+        };
+        let text = library
+            .create_annotation(&NewAnnotation {
+                comment: Some("compare with\nrectified flow".into()),
+                ..new(AnnotationKind::Text, 0, vec![], Some(place(20.0)))
+            })
+            .unwrap();
+        let ids = || -> Vec<String> {
+            let all = library.annotations(&pdf.id).unwrap();
+            all.into_iter().map(|a| a.id).collect()
+        };
+        let [h, n, t, l] = [&highlight, &note, &text, &later_page].map(|a| a.id.clone());
+        assert_eq!(ids(), [&h, &n, &t, &l].map(String::clone));
+        assert_eq!(titles(&library, &search("rectified")), ["Diffusion"]);
+        let to = |rect| AnnotationPatch {
+            rect: Some(rect),
+            ..AnnotationPatch::default()
+        };
+        let moved = library.update_annotation(&t, &to(place(700.0))).unwrap();
+        assert_eq!((moved.rect, moved.comment), (place(700.0), text.comment));
+        assert_eq!(ids(), [&t, &h, &n, &l].map(String::clone));
+        let kept = library.update_annotation(&h, &to(place(20.0))).unwrap();
+        assert_eq!(kept.rect, highlight.rect, "a highlight stays on its quads");
+        library.delete_annotation(&t).unwrap();
 
         library.delete_annotation(&highlight.id).unwrap();
         assert_eq!(library.annotations(&pdf.id).unwrap().len(), 2);
@@ -3395,6 +3438,7 @@ mod tests {
         for bad in [
             new(AnnotationKind::Highlight, 0, vec![], None),
             new(AnnotationKind::Note, 0, vec![], None),
+            new(AnnotationKind::Text, 0, vec![], None),
             new(AnnotationKind::Note, -1, vec![], Some(PageRect::default())),
             NewAnnotation {
                 color: "yellow".into(),

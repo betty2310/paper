@@ -17,7 +17,7 @@ Without PDFium, the library works and reader tabs say that PDFium is missing. `P
 
 ## Connect Claude, Codex, or another AI agent
 
-`paper-mcp` is an MCP server that lets AI agents read your Paper library. An agent can search the library, read a paper's PDF text page by page, list your highlights and notes, and cite papers with your citation keys. While Paper runs, the agent also knows which paper is open in the reader, so you can ask "summarize the paper I'm reading". The server only reads. It never changes the library, and it also works when Paper is closed.
+`paper-mcp` is an MCP server that lets AI agents read your Paper library. An agent can search the library, read a paper's PDF text page by page, list your highlights, notes, and text boxes, and cite papers with your citation keys. While Paper runs, the agent also knows which paper is open in the reader, so you can ask "summarize the paper I'm reading". The server only reads. It never changes the library, and it also works when Paper is closed.
 
 The server is inside the app at `/Applications/Paper.app/Contents/MacOS/paper-mcp`. The agent starts it by itself; you do not run it. For a development build, `cargo build --release -p paper-mcp` makes `target/release/paper-mcp`; use that path in the steps below.
 
@@ -85,7 +85,7 @@ Any MCP client that starts local servers over stdio works the same way: the comm
 |---|---|
 | `current_paper` | The paper in front in Paper's reader, the page you are on, and the other open tabs |
 | `read_paper` | PDF text with `[page N]` markers, about 30,000 characters per call; the agent calls again to read on |
-| `get_annotations` | Your highlights and notes, in page order |
+| `get_annotations` | Your highlights, notes, and text boxes, in page order |
 | `search_papers` | Papers by words, collection, tag, or smart list |
 | `get_paper` | One paper's metadata, abstract, tags, collections, and note |
 | `list_collections`, `list_tags` | The collection tree and the tags, with paper counts |

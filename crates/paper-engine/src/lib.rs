@@ -31,7 +31,7 @@ pub use paper_core::{
     MetadataPatch, NewAnnotation, OpenedPdf, PagePoint, PageRect, PaperError, PdfPageText,
     PdfStatus, PdfStep, PdfText, PinnedBox, Quad, RECENTLY_ADDED_DAYS, Reference, ReferencePart,
     ReferenceSource, References, Scope, Settings, SortColumn, SourceRecord, Tag, Topic,
-    WindowState, WorkPreview,
+    WindowState, WorkPreview, text_box,
 };
 use paper_core::{Library, SettingsStore};
 pub use paper_fetch::HttpClient;
@@ -1090,14 +1090,14 @@ impl Engine {
 
     // ----- annotations -----
 
-    /// The highlights and notes of an attachment in reading order.
+    /// The highlights, notes, and text boxes of an attachment in reading order.
     /// Synchronous: the reader calls it once when a PDF opens.
     pub fn annotations(&self, attachment_id: &str) -> Result<Vec<Annotation>> {
         self.ensure_open()?;
         self.library.annotations(attachment_id)
     }
 
-    /// Stores a highlight or note. Its text joins the item's search index, so
+    /// Stores a highlight, note, or text box. Its text joins the item's search index, so
     /// the observer hears that the item changed.
     pub fn create_annotation(&self, new: &NewAnnotation) -> Result<Annotation> {
         self.ensure_open()?;
@@ -1121,8 +1121,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Writes a copy of an attachment's PDF with its highlights and notes in
-    /// it to `path`, replacing the file there. Other apps show them as their
+    /// Writes a copy of an attachment's PDF with its annotations in it to
+    /// `path`, replacing the file there. Other apps show them as their
     /// own annotations. The library's PDF only gets read, and `path` cannot
     /// be a file in the library, or the file the PDF was copied from.
     pub async fn export_pdf(&self, attachment_id: &str, path: &str) -> Result<ExportedPdf> {
@@ -1151,7 +1151,7 @@ impl Engine {
                 }
                 let (bytes, exported) = export::annotated(std::fs::read(&source)?, &annotations)
                     .map_err(|error| PaperError::Io {
-                        message: format!("cannot add the highlights to this PDF: {error}"),
+                        message: format!("cannot add the annotations to this PDF: {error}"),
                     })?;
                 let partial = folder.join(format!(".{name}.part"));
                 std::fs::write(&partial, bytes)?;

@@ -123,7 +123,7 @@ pub fn build(
                     })),
             )
             .item(
-                PopupMenuItem::new("Export PDF with Highlights\u{2026}")
+                PopupMenuItem::new("Export PDF with Annotations\u{2026}")
                     .icon(crate::icons::menu(Lucide::FileDown))
                     .action(Box::new(ExportPdf))
                     .on_click(run(workspace, {

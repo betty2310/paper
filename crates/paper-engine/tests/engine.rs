@@ -1989,7 +1989,8 @@ fn citation_keys_are_given_once_kept_and_used_by_every_export() {
     );
 }
 
-/// Two pages; the first has a link, in a list both pages share.
+/// Two pages with a link, in a list both pages share. The first is turned a
+/// quarter clockwise and shows only a part of itself.
 fn linked_pdf(path: &std::path::Path) {
     let mut pdf = Document::with_version("1.5");
     let pages = pdf.new_object_id();
@@ -2016,6 +2017,13 @@ fn linked_pdf(path: &std::path::Path) {
     );
     let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
     pdf.trailer.set("Root", catalog);
+    let first = pdf.get_pages()[&1];
+    let first = pdf.get_dictionary_mut(first).unwrap();
+    first.set("Rotate", 90);
+    first.set(
+        "CropBox",
+        vec![20.into(), 40.into(), 592.into(), 752.into()],
+    );
     pdf.save(path).unwrap();
 }
 
@@ -2041,7 +2049,7 @@ fn floats(entry: &Dictionary, key: &[u8]) -> Vec<f32> {
 }
 
 #[test]
-fn an_exported_pdf_has_the_highlights_and_notes_and_the_library_keeps_its_own() {
+fn an_exported_pdf_has_the_annotations_and_the_library_keeps_its_own() {
     let h = harness();
     let source = h._dir.path().join("Linked.pdf");
     linked_pdf(&source);
@@ -2100,6 +2108,21 @@ fn an_exported_pdf_has_the_highlights_and_notes_and_the_library_keeps_its_own() 
     h.engine
         .create_annotation(&NewAnnotation {
             page_index: 2,
+            ..note.clone()
+        })
+        .unwrap();
+    // On the page as it is shown, 712 points wide and 572 high.
+    h.engine
+        .create_annotation(&NewAnnotation {
+            kind: AnnotationKind::Text,
+            page_index: 0,
+            rect: Some(PageRect {
+                x0: 100.,
+                y0: 480.,
+                x1: 270.,
+                y1: 520.,
+            }),
+            comment: Some("\u{1ea4}n ph\u{1ea9}m \u{3b1}".to_string()),
             ..note
         })
         .unwrap();
@@ -2111,13 +2134,24 @@ fn an_exported_pdf_has_the_highlights_and_notes_and_the_library_keeps_its_own() 
         ExportedPdf {
             highlights: 1,
             notes: 1,
+            text_boxes: 1,
             left_out: 1
         }
     );
     assert_eq!(std::fs::read(&library_file).unwrap(), original);
 
     let copy = Document::load(&target).unwrap();
-    assert_eq!(subtypes(&page_annotations(&copy, 1)), ["Link"]);
+    let text = |entry: &Dictionary, key: &[u8]| {
+        lopdf::decode_text_string(entry.get(key).unwrap()).unwrap()
+    };
+    let turned = page_annotations(&copy, 1);
+    assert_eq!(subtypes(&turned), ["Link", "FreeText"]);
+    assert_eq!(floats(&turned[1], b"Rect"), [72., 140., 112., 310.]);
+    assert_eq!(
+        text(&turned[1], b"Contents"),
+        "\u{1ea4}n ph\u{1ea9}m \u{3b1}"
+    );
+    assert!(!turned[1].has(b"C"), "a text box has no fill");
     let marks = page_annotations(&copy, 2);
     assert_eq!(
         subtypes(&marks),
@@ -2133,9 +2167,6 @@ fn an_exported_pdf_has_the_highlights_and_notes_and_the_library_keeps_its_own() 
     );
     assert_eq!(floats(mark, b"Rect"), [100., 690., 500., 712.]);
     assert_eq!(floats(mark, b"C"), [1., 128. / 255., 0.]);
-    let text = |entry: &Dictionary, key: &[u8]| {
-        lopdf::decode_text_string(entry.get(key).unwrap()).unwrap()
-    };
     assert_eq!(text(mark, b"Contents"), "See \u{a7}3 \u{2014} \u{3a3}(x)");
     assert_eq!(text(mark, b"NM"), stored.id);
     assert_eq!(floats(&marks[3], b"Rect"), [40., 600., 60., 620.]);

@@ -1,7 +1,7 @@
 //! The reader's controls: one capsule floating over the top of the pages, so
 //! the pages keep the whole height of the tab. It holds Back and Forward once
 //! there is somewhere to go, the page number (a field: type a page and press
-//! Return), the zoom, Pin a Box, and Find.
+//! Return), the zoom, Pin a Box, Add Text Box, and Find.
 //!
 //! Find is a magnifier until ⌘F or a click opens it. Then the capsule grows,
 //! and the magnifier's square widens into the search field's well, followed
@@ -19,7 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{FindNext, FindPrevious, GoBack, GoForward, PinBox, Reader};
+use super::{AddTextBox, FindNext, FindPrevious, GoBack, GoForward, PinBox, Reader};
 use crate::Find;
 use crate::theme::{TypeScale as _, metrics};
 
@@ -29,12 +29,13 @@ use crate::theme::{TypeScale as _, metrics};
 const GROW: SpringConfig = SpringConfig::new(1200., 69.3, 1.);
 
 /// The capsule's widest parts, rounded up: when the reader less the margins
-/// beside the capsule is narrower, the zoom steps aside, then Pin a Box.
-/// With Find open both go at once, and in a narrower reader still the
+/// beside the capsule is narrower, the zoom steps aside, then Pin a Box and
+/// Add Text Box.
+/// With Find open all go at once, and in a narrower reader still the
 /// history and the page.
-const CLOSED_WIDTH: f32 = 340.;
-const CLOSED_WIDTH_WITHOUT_ZOOM: f32 = 230.;
-const OPEN_WIDTH: f32 = 616.;
+const CLOSED_WIDTH: f32 = 364.;
+const CLOSED_WIDTH_WITHOUT_ZOOM: f32 = 254.;
+const OPEN_WIDTH: f32 = 640.;
 const OPEN_WIDTH_WITHOUT_ZOOM: f32 = 480.;
 /// What Find takes besides its field: the capsule's padding and border,
 /// and Previous, Next, and Done.
@@ -152,10 +153,16 @@ impl Reader {
         }
     }
 
-    /// Escape in the reader: ends Pin a Box, then leaves the page field,
-    /// then closes Find, then clears the selection.
+    /// Escape in the reader: ends Pin a Box or Add Text Box, then typing in
+    /// a text box, then leaves the page field, then closes Find, then clears
+    /// the selection.
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.stop_pinning(cx) {
+            return;
+        }
+        if self.text_edit.is_some() {
+            self.close_text(cx);
+            window.focus(&self.focus, cx);
             return;
         }
         let (page, _) = self.fields(window, cx);
@@ -311,21 +318,33 @@ impl Reader {
                 } else {
                     "Ctrl"
                 };
-                capsule.child(
-                    Button::new("pin-box")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(Lucide::Pin))
-                        .selected(self.pinning)
-                        .tooltip_with_action(
-                            format!("Pin a Box (or {main_key}-drag on a page)"),
-                            &PinBox,
-                            None,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_pinning(window, cx)),
-                        ),
-                )
+                capsule
+                    .child(
+                        Button::new("pin-box")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(Lucide::Pin))
+                            .selected(self.pinning)
+                            .tooltip_with_action(
+                                format!("Pin a Box (or {main_key}-drag on a page)"),
+                                &PinBox,
+                                None,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_pinning(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("add-text-box")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(Lucide::Type))
+                            .selected(self.adding_text)
+                            .tooltip_with_action("Add Text Box", &AddTextBox, None)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_adding_text(window, cx)
+                            })),
+                    )
             })
             .child(self.find(&search, search_focused, field_width, window, cx));
         div()

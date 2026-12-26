@@ -93,6 +93,19 @@ pub(super) enum Gesture {
         fixed: Point<Pixels>,
         grab: Point<Pixels>,
     },
+    /// The selected text box (see `text_boxes.rs`). `grab` is where the
+    /// pointer holds it, from its top left, in points, and `from` the press
+    /// in the window. A click on a box selected before, `again`, edits it.
+    MoveText {
+        page: usize,
+        grab: (f32, f32),
+        from: Point<Pixels>,
+        moved: bool,
+        again: bool,
+    },
+    /// The right edge of the selected text box, `grab` points from the
+    /// pointer.
+    WidenText { page: usize, grab: f32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -383,20 +396,24 @@ impl Reader {
             return;
         }
         self.pinning = !self.pinning;
+        self.adding_text = false;
         self.close_card();
+        self.close_text(cx);
         // For Escape.
         window.focus(&self.focus, cx);
         cx.emit(ReaderEvent::Used);
         cx.notify();
     }
 
-    /// Ends drawing a box, and Pin a Box. False when neither was on.
+    /// Ends drawing a box, Pin a Box, and Add Text Box. False when none was
+    /// on.
     pub(super) fn stop_pinning(&mut self, cx: &mut Context<Self>) -> bool {
         let drawing = matches!(self.gesture, Some(Gesture::Draw { .. }));
-        if !self.pinning && !drawing {
+        if !self.pinning && !drawing && !self.adding_text {
             return false;
         }
         self.pinning = false;
+        self.adding_text = false;
         if drawing {
             self.gesture = None;
         }
@@ -425,15 +442,24 @@ impl Reader {
     }
 
     /// Goes on with the drag. True when there is one.
-    fn drag_to(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+    fn drag_to(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(gesture) = self.gesture else {
             return false;
         };
         if event.pressed_button != Some(MouseButton::Left) {
             // The button came up where the reader did not see it.
             self.gesture = None;
-            if !matches!(gesture, Gesture::Draw { .. }) {
-                self.save_pins();
+            match gesture {
+                Gesture::Draw { .. } => {}
+                Gesture::MoveText { .. } | Gesture::WidenText { .. } => {
+                    self.drop_text(gesture, window, cx)
+                }
+                Gesture::Move { .. } | Gesture::Resize { .. } => self.save_pins(),
             }
             cx.notify();
             return false;
@@ -508,6 +534,9 @@ impl Reader {
                 }
                 self.settle_pins(cx);
             }
+            Gesture::MoveText { .. } | Gesture::WidenText { .. } => {
+                self.drag_text(gesture, event.position)
+            }
         }
         cx.notify();
         true
@@ -515,14 +544,21 @@ impl Reader {
 
     /// The button came up. True when that ended a drag, and not a click
     /// that the page still gets.
-    fn drop_gesture(&mut self, cx: &mut Context<Self>) -> bool {
+    fn drop_gesture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(gesture) = self.gesture.take() else {
             return false;
         };
         cx.notify();
-        let Gesture::Draw { page, from, to } = gesture else {
-            self.save_pins();
-            return true;
+        let (page, from, to) = match gesture {
+            Gesture::Draw { page, from, to } => (page, from, to),
+            Gesture::Move { .. } | Gesture::Resize { .. } => {
+                self.save_pins();
+                return true;
+            }
+            Gesture::MoveText { .. } | Gesture::WidenText { .. } => {
+                self.drop_text(gesture, window, cx);
+                return true;
+            }
         };
         let least = MIN_DRAG / self.scale();
         if (to.0 - from.0).abs() < least || (to.1 - from.1).abs() < least {
@@ -747,10 +783,11 @@ impl Reader {
         })
     }
 
-    /// Over the pages while Pin a Box is on: a crosshair, and the drag that
-    /// draws the box, also from a link or a citation.
+    /// Over the pages while Pin a Box or Add Text Box is on: a crosshair, and
+    /// the drag that draws the box or the click that places the text, also
+    /// from a link or a citation.
     pub(super) fn pin_canvas(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        self.pinning.then(|| {
+        (self.pinning || self.adding_text).then(|| {
             div()
                 .id("pin-canvas")
                 .absolute()
@@ -759,10 +796,14 @@ impl Reader {
                 .cursor(CursorStyle::Crosshair)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         if let Some((page, ..)) = this.point_under(event.position) {
-                            this.draw_box(page, event.position, cx);
+                            if this.adding_text {
+                                this.add_text(page, event.position, window, cx);
+                            } else {
+                                this.draw_box(page, event.position, cx);
+                            }
                         }
                     }),
                 )
@@ -777,6 +818,9 @@ impl Reader {
             Gesture::Draw { .. } => CursorStyle::Crosshair,
             Gesture::Move { .. } => CursorStyle::Arrow,
             Gesture::Resize { corner, .. } => corner.cursor(),
+            Gesture::MoveText { moved: false, .. } => CursorStyle::PointingHand,
+            Gesture::MoveText { .. } => CursorStyle::ClosedHand,
+            Gesture::WidenText { .. } => CursorStyle::ResizeLeftRight,
         });
         canvas(
             |_, _, _| {},
@@ -785,20 +829,20 @@ impl Reader {
                     window.set_window_cursor_style(cursor);
                 }
                 let moved = reader.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture
                         && moved
-                            .update(cx, |reader, cx| reader.drag_to(event, cx))
+                            .update(cx, |reader, cx| reader.drag_to(event, window, cx))
                             .unwrap_or(false)
                     {
                         cx.stop_propagation();
                     }
                 });
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture
                         && event.button == MouseButton::Left
                         && reader
-                            .update(cx, |reader, cx| reader.drop_gesture(cx))
+                            .update(cx, |reader, cx| reader.drop_gesture(window, cx))
                             .unwrap_or(false)
                     {
                         cx.stop_propagation();
@@ -914,9 +958,11 @@ impl Reader {
         });
         let PageMarks {
             under_ink,
-            over_ink,
+            mut over_ink,
             ..
         } = self.page_marks(index, page, page_box, ink, cx);
+        let texts = self.page_texts(index, page, page_box, ink).into_iter();
+        over_ink.extend(texts.map(|(at, _, text)| text.child(self.text_of(at)).into_any_element()));
         let [under_ink, over_ink] = [under_ink, over_ink].map(|marks| {
             div()
                 .absolute()

@@ -77,7 +77,9 @@ impl Revision {
 impl Reader {
     /// A fresh entity keeps late page, search and thumbnail results from
     /// the previous revision out of the new one.
-    pub fn revised(&self, mut revision: Revision, cx: &mut Context<Self>) -> Self {
+    pub fn revised(&mut self, mut revision: Revision, cx: &mut Context<Self>) -> Self {
+        // The new reader copies the annotations.
+        self.finish_text();
         let document = revision.document.id;
         let sizes = std::mem::take(&mut revision.sizes);
         let outline = std::mem::take(&mut revision.outline);
@@ -131,7 +133,7 @@ impl Reader {
 
     /// A second reader of the PDF this one shows, at the same place, for the
     /// other pane of a split.
-    pub fn duplicate(&self, shown: Revision, cx: &mut Context<Self>) -> Self {
+    pub fn duplicate(&mut self, shown: Revision, cx: &mut Context<Self>) -> Self {
         let mut reader = self.revised(shown, cx);
         // It is not in a pane yet.
         reader.pane = Pane::default();

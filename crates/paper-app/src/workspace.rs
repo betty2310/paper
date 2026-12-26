@@ -32,9 +32,9 @@ use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
-    CollectionNode, Engine, ExportedPdf, Identification, ItemDetail, ItemKind, ItemQuery, ItemRow,
-    LookupStatus, MetadataPatch, PaperError, PdfStatus, ReaderTabs, Scope, SortColumn, Tag,
-    WindowState,
+    AnnotationKind, CollectionNode, Engine, ExportedPdf, Identification, ItemDetail, ItemKind,
+    ItemQuery, ItemRow, LookupStatus, MetadataPatch, PaperError, PdfStatus, ReaderTabs, Scope,
+    SortColumn, Tag, WindowState,
 };
 use paper_pdf::Pdf;
 
@@ -47,7 +47,8 @@ use crate::palette::{COMMAND_PREFIX, CommandPalette, Membership, PaletteContext,
 use crate::previews::Previews;
 use crate::progress::{PaperToast, PdfSearch, Toast, ToastAction, Tone};
 use crate::reader::{
-    FindNext, FindPrevious, GoBack, GoForward, GoToPage, PinBox, Reader, Revision, Source,
+    AddTextBox, FindNext, FindPrevious, GoBack, GoForward, GoToPage, PinBox, Reader, Revision,
+    Source,
 };
 use crate::sidebar_menu::{self, SidebarCommand};
 use crate::theme::{TypeScale as _, metrics};
@@ -85,7 +86,7 @@ impl ReaderPanel {
         match self {
             Self::Pages => "Pages",
             Self::Contents => "Contents",
-            Self::Highlights => "Highlights",
+            Self::Highlights => "Annotations",
             Self::Notes => "Notes",
             Self::References => "References",
         }
@@ -494,6 +495,9 @@ impl Workspace {
             _save_on_quit: cx.on_app_quit(|this: &mut Self, cx| {
                 this.save_reading_position(cx);
                 this.save_notes(cx);
+                for reader in this.readers() {
+                    reader.update(cx, |reader, _| reader.finish_text());
+                }
                 this.save_layout(cx);
                 async {}
             }),
@@ -2186,10 +2190,10 @@ impl Workspace {
     }
 
     /// Asks where to save, then writes a copy of the paper's PDF with its
-    /// highlights and notes in it, for other apps. The library's PDF stays
-    /// as it is.
+    /// highlights, notes, and text boxes in it, for other apps. The library's
+    /// PDF stays as it is.
     pub fn export_pdf(&mut self, item: &ItemRow, window: &mut Window, cx: &mut Context<Self>) {
-        const TITLE: &str = "Export PDF with Highlights";
+        const TITLE: &str = "Export PDF with Annotations";
         let Some(pdf) = item.pdf_id.clone() else {
             return;
         };
@@ -2207,7 +2211,7 @@ impl Workspace {
         // The library named its file after the paper, without the characters
         // that a file name cannot have.
         let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-        let file_name = format!("{stem} (highlighted).pdf");
+        let file_name = format!("{stem} (annotated).pdf");
         let chosen = cx.prompt_for_new_path(&export_folder(), Some(&file_name));
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |_, cx| {
@@ -2437,12 +2441,23 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The PDF's highlights in page order, each with its color, its text,
-    /// and its page. A click shows its page.
+    /// The PDF's highlights and text boxes in page order, each with its
+    /// color, its text, and its page. A click shows its page.
     fn highlights(reader: &Entity<Reader>, cx: &mut Context<Self>) -> AnyElement {
         let mut annotations = reader.read(cx).annotations().to_vec();
+        // A new text box shows once it has text.
+        annotations.retain(|annotation| {
+            annotation.kind != AnnotationKind::Text
+                || annotation
+                    .comment
+                    .as_ref()
+                    .is_some_and(|text| !text.is_empty())
+        });
         if annotations.is_empty() {
-            return empty_note("Select text in the PDF and highlight it.", cx);
+            return empty_note(
+                "Select text in the PDF and highlight it, or add a text box.",
+                cx,
+            );
         }
         annotations.sort_by_key(|annotation| annotation.page_index);
         let theme = cx.theme();
@@ -2500,14 +2515,14 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The button beside the Highlights label that saves a copy of the PDF
+    /// The button beside the Annotations label that saves a copy of the PDF
     /// with them in it.
     fn export_pdf_button() -> Button {
         Button::new("export-pdf")
             .ghost()
             .xsmall()
             .icon(Icon::new(Lucide::FileDown))
-            .tooltip_with_action("Export PDF with Highlights", &ExportPdf, None)
+            .tooltip_with_action("Export PDF with Annotations", &ExportPdf, None)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ExportPdf), cx))
     }
 
@@ -4045,6 +4060,11 @@ impl Render for Workspace {
                     reader.update(cx, |reader, cx| reader.toggle_pinning(window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &AddTextBox, window, cx| {
+                if let Some(reader) = this.front_reader() {
+                    reader.update(cx, |reader, cx| reader.toggle_adding_text(window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &GoToPage, window, cx| {
                 if let Some(reader) = this.front_reader() {
                     reader.update(cx, |reader, cx| reader.focus_page_field(window, cx));
@@ -4148,24 +4168,28 @@ fn export_folder() -> PathBuf {
 
 /// What an exported copy holds, for its notification.
 fn exported_message(file: &str, exported: ExportedPdf) -> String {
-    let count = |count: u32, name: &str| match count {
+    let count = |count: u32, one: &str, many: &str| match count {
         0 => None,
-        1 => Some(format!("1 {name}")),
-        count => Some(format!("{count} {name}s")),
+        1 => Some(format!("1 {one}")),
+        count => Some(format!("{count} {many}")),
     };
     let held: Vec<String> = [
-        count(exported.highlights, "highlight"),
-        count(exported.notes, "note"),
+        count(exported.highlights, "highlight", "highlights"),
+        count(exported.notes, "note", "notes"),
+        count(exported.text_boxes, "text box", "text boxes"),
     ]
     .into_iter()
     .flatten()
     .collect();
-    let mut message = if held.is_empty() {
-        format!("Exported {file} without highlights.")
-    } else {
-        format!("Exported {file} with {}.", held.join(" and "))
+    let mut message = match held.as_slice() {
+        [] => format!("Exported {file} without annotations."),
+        [all] => format!("Exported {file} with {all}."),
+        [one, two] => format!("Exported {file} with {one} and {two}."),
+        [first @ .., last] => {
+            format!("Exported {file} with {}, and {last}.", first.join(", "))
+        }
     };
-    if let Some(left_out) = count(exported.left_out, "mark") {
+    if let Some(left_out) = count(exported.left_out, "mark", "marks") {
         message.push_str(&format!(
             " Left out {left_out} on pages the PDF no longer has."
         ));

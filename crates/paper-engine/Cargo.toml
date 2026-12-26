@@ -17,11 +17,12 @@ serde.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
 lopdf.workspace = true
+# Puts the fonts of text boxes into an exported PDF, cut down to the
+# characters used.
+pdf_oxide.workspace = true
 
 [dev-dependencies]
 paper-fetch = { workspace = true, features = ["testing"] }
 pollster.workspace = true
 tempfile.workspace = true
-# Writes the PDFs the import tests drop.
-pdf_oxide.workspace = true
 serde_json.workspace = true

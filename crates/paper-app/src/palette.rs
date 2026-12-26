@@ -556,6 +556,7 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
             action("Zoom Out", IconName::Minus, ZoomOut),
             action("Fit Width", IconName::Maximize, FitWidth),
             action("Pin a Box", Lucide::Pin, crate::reader::PinBox),
+            action("Add Text Box", Lucide::Type, crate::reader::AddTextBox),
             action("Present", Lucide::Presentation, crate::Present),
         ]);
         match context.split {
@@ -721,7 +722,7 @@ fn paper_commands(
             RevealPdf,
         ));
         commands.push(action(
-            "Export PDF with Highlights\u{2026}",
+            "Export PDF with Annotations\u{2026}",
             Lucide::FileDown,
             ExportPdf,
         ));

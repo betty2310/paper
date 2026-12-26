@@ -4,7 +4,8 @@
 # github.com/bblanchon/pdfium-binaries; a new version needs new checksums.
 #   packaging/fetch-pdfium.sh macos|linux|windows OUT_DIR
 # OUT_DIR gets libpdfium.dylib, libpdfium.so, or pdfium.dll, and a
-# licenses/ folder with the PDFium license and those of its parts.
+# licenses/ folder with the PDFium license, those of its parts, and those
+# of the fonts the app carries.
 set -euo pipefail
 
 platform="$1"
@@ -34,4 +35,6 @@ tar -xzf "$work/$archive" -C "$work/x"
 cp "$work/x/$library" "$out/"
 cp "$work/x/LICENSE" "$out/licenses/PDFium.txt"
 cp -R "$work/x/licenses/." "$out/licenses/"
+# The fonts of text boxes, which are in the app's binary.
+cp "$(dirname "$0")/licenses/"*.txt "$out/licenses/"
 echo "PDFium $version for $platform in $out"

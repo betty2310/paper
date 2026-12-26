@@ -26,7 +26,7 @@
 //! click on a web link opens it. Jumps of every kind feed Back and Forward.
 //!
 //! A box dragged around a figure stays over the pages in a small panel (see
-//! `pins.rs`).
+//! `pins.rs`), and the user can write on a page (see `text_boxes.rs`).
 
 mod history;
 mod live;
@@ -34,12 +34,13 @@ mod pan;
 mod pins;
 mod search;
 mod slide;
+mod text_boxes;
 mod thumbnails;
 mod toolbar;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,6 +48,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::input;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -65,6 +67,7 @@ pub use self::live::{Revision, Source};
 use self::pan::{AxisLock, Step};
 use self::pins::{Gesture, Pin};
 use self::search::Search;
+use self::text_boxes::TextEdit;
 use self::thumbnails::Thumbnails;
 use self::toolbar::Fields;
 use crate::markup::{self, BarTarget, LastColor};
@@ -82,15 +85,21 @@ actions!(
         FindPrevious,
         /// The next drag on a page draws a box that stays over the pages.
         PinBox,
-        /// Removes the clicked highlight, or those the selection touches.
+        /// The next click on a page places a text box.
+        AddTextBox,
+        /// Opens the selected text box to type in.
+        EditTextBox,
+        /// Removes the clicked highlight or text box, or the highlights the
+        /// selection touches.
         RemoveHighlight,
-        /// Escape: ends Pin a Box or the page number edit, clears the
-        /// search, or clears the selection.
+        /// Escape: ends Pin a Box, Add Text Box, typing in a text box, or the
+        /// page number edit, clears the search, or clears the selection.
         Dismiss
     ]
 );
 
-/// The key context of a reader tab, for Escape and Remove Highlight.
+/// The key context of a reader tab, for Escape, Remove Highlight, and Edit
+/// Text Box.
 pub const KEY_CONTEXT: &str = "Reader";
 
 /// The reader's shortcuts. The workspace sends those without a context to
@@ -106,7 +115,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(pick("cmd-g", "ctrl-g"), FindNext, None),
         KeyBinding::new(pick("cmd-shift-g", "ctrl-shift-g"), FindPrevious, None),
         KeyBinding::new(pick("cmd-shift-b", "ctrl-shift-b"), PinBox, None),
+        KeyBinding::new(pick("ctrl-cmd-t", "ctrl-shift-t"), AddTextBox, None),
         KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", EditTextBox, Some(KEY_CONTEXT)),
         // Delete Paper's key, which must not reach it with a highlight picked.
         KeyBinding::new(
             pick("cmd-backspace", "delete"),
@@ -354,7 +365,7 @@ impl Default for Pane {
 }
 
 pub enum ReaderEvent {
-    /// The user made, recolored, or removed a highlight.
+    /// The user made, changed, or removed a highlight or a text box.
     AnnotationsChanged,
     /// A link was clicked with ⌘: its destination goes in the other pane.
     /// `top` is as in `LinkTarget::Page`.
@@ -407,8 +418,13 @@ pub struct Reader {
     thumbnails: Thumbnails,
     /// The characters of each page drawn so far, for selection.
     texts: HashMap<usize, Arc<Vec<TextChar>>>,
-    /// This PDF's highlights in the library, oldest first.
+    /// This PDF's highlights and text boxes in the library, oldest first.
     annotations: Vec<Annotation>,
+    /// True while the next click on a page places a text box.
+    adding_text: bool,
+    text_edit: Option<TextEdit>,
+    /// The height of each text box in the last frame, in points.
+    text_heights: Rc<RefCell<HashMap<String, f32>>>,
     selection: Option<Selection>,
     /// The boxes pinned over the pages, the front one last.
     pins: Vec<Pin>,
@@ -424,8 +440,8 @@ pub struct Reader {
     pressed: Option<usize>,
     /// Focused when the user clicks a page, so ⌘C and ⇧⌘H reach the reader.
     focus: FocusHandle,
-    /// The highlight the user clicked, and the copies of it underneath; the
-    /// bar recolors or removes them.
+    /// The highlight the user clicked, and the copies of it underneath, or
+    /// the text box; the bar recolors or removes them.
     active: Vec<String>,
     /// Where each page was in the window in the last frame, to turn mouse
     /// positions into page points.
@@ -600,6 +616,7 @@ impl Reader {
         cx.observe(&works::works(cx), |_, _, cx| cx.notify())
             .detach();
         cx.on_release(|reader, cx| {
+            reader.finish_text();
             for image in reader.pages.drain().map(|(_, page)| page.image) {
                 cx.drop_image(image, None);
             }
@@ -643,6 +660,9 @@ impl Reader {
             thumbnails: Thumbnails::default(),
             texts: HashMap::new(),
             annotations: Vec::new(),
+            adding_text: false,
+            text_edit: None,
+            text_heights: Rc::default(),
             selection: None,
             pins: Vec::new(),
             saved_pins: Vec::new(),
@@ -762,12 +782,12 @@ impl Reader {
         }
     }
 
-    /// This PDF's highlights and notes, oldest first.
+    /// This PDF's highlights, notes, and text boxes, oldest first.
     pub fn annotations(&self) -> &[Annotation] {
         &self.annotations
     }
 
-    /// Takes the highlights the user changed in the other pane.
+    /// Takes the annotations the user changed in the other pane.
     pub fn set_annotations(&mut self, annotations: Vec<Annotation>, cx: &mut Context<Self>) {
         self.annotations = annotations;
         self.active
@@ -1256,6 +1276,7 @@ impl Reader {
         cx.stop_propagation();
         window.focus(&self.focus, cx);
         self.close_card();
+        self.close_text(cx);
         self.active.clear();
         self.selection = None;
         self.pressed = None;
@@ -1364,6 +1385,7 @@ impl Reader {
 
     /// A click on the gray around the pages clears the selection.
     fn clear_marks(&mut self, cx: &mut Context<Self>) {
+        self.close_text(cx);
         if self.selection.is_some() || !self.active.is_empty() || self.popover.is_some() {
             self.close_card();
             self.selection = None;
@@ -1728,8 +1750,12 @@ impl Reader {
     }
 
     /// A color dot in the bar: it highlights the selection, or recolors the
-    /// clicked highlight.
+    /// clicked highlight or text box.
     pub fn pick(&mut self, swatch: usize, cx: &mut Context<Self>) {
+        if self.active_text().is_some() {
+            self.color_text(swatch, cx);
+            return;
+        }
         cx.set_global(LastColor(swatch));
         if self.active.is_empty() {
             self.highlight(swatch, cx);
@@ -1741,7 +1767,7 @@ impl Reader {
     fn recolor(&mut self, ids: &[String], swatch: usize, cx: &mut Context<Self>) {
         let patch = AnnotationPatch {
             color: Some(markup::SWATCHES[swatch].hex.to_string()),
-            comment: None,
+            ..AnnotationPatch::default()
         };
         for id in ids {
             match self.engine.update_annotation(id, &patch) {
@@ -1823,8 +1849,8 @@ impl Reader {
         }
     }
 
-    /// The highlights Remove takes away: the clicked one, or those the
-    /// selection touches.
+    /// What Remove takes away: the clicked highlight or text box, or the
+    /// highlights the selection touches.
     fn picked_highlights(&self) -> Vec<String> {
         match self.selected() {
             Some((page, chars, range)) => {
@@ -1837,10 +1863,13 @@ impl Reader {
         }
     }
 
-    /// Removes the picked highlights. A comment is text the user wrote, so
-    /// one with a comment goes only after a yes.
+    /// Removes the picked highlights or text box. A comment is text the user
+    /// wrote, and so is a text box, so one with text goes only after a yes.
     pub fn remove_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Saves a new box, and drops an empty one.
+        self.close_text(cx);
         let ids = self.picked_highlights();
+        let text_box = self.active_text().is_some();
         let comments: Vec<String> = self
             .annotations
             .iter()
@@ -1853,6 +1882,7 @@ impl Reader {
             return;
         }
         let title = match (ids.len(), comments.len()) {
+            _ if text_box => "Delete the text box?".to_string(),
             (1, _) => "Remove the highlight and its comment?".to_string(),
             (count, 1) => format!("Remove {count} highlights and a comment?"),
             (count, comments) => format!("Remove {count} highlights and {comments} comments?"),
@@ -1864,7 +1894,7 @@ impl Reader {
                 "{}\n\nYou can\u{2019}t undo this action.",
                 comments.join("\n")
             ),
-            "Remove",
+            if text_box { "Delete" } else { "Remove" },
             ButtonVariant::Danger,
             window,
             cx,
@@ -1878,7 +1908,7 @@ impl Reader {
         for id in ids {
             match self.engine.delete_annotation(id) {
                 Ok(()) => self.annotations.retain(|annotation| &annotation.id != id),
-                Err(error) => eprintln!("paper-app: cannot remove the highlight: {error}"),
+                Err(error) => eprintln!("paper-app: cannot remove the annotation: {error}"),
             }
         }
         self.active.clear();
@@ -1945,6 +1975,18 @@ impl Reader {
             }
         }
         for annotation in &self.annotations {
+            // Text boxes are drawn on their own; only their bar is here. It
+            // would be in the way of a drag.
+            if annotation.kind == AnnotationKind::Text
+                && annotation.page_index as usize == page
+                && self.active.first() == Some(&annotation.id)
+                && self.gesture.is_none()
+            {
+                let target = BarTarget::TextBox {
+                    color: annotation.color.clone(),
+                };
+                bar = Some((to_box(page_rect(&annotation.rect)), target));
+            }
             if annotation.kind != AnnotationKind::Highlight
                 || annotation.page_index as usize != page
             {
@@ -2188,6 +2230,7 @@ impl Reader {
             .link_boxes(index, size, (box_width, box_height), cx)
             .into_iter()
             .partition(|(over, _)| *over);
+        let texts = self.live_texts(index, size, page_box, cx);
         let landing = self
             .landing
             .filter(|landing| landing.page == index)
@@ -2257,6 +2300,7 @@ impl Reader {
                     .children(landing)
                     .children(drawn_box)
                     .children(pointers)
+                    .children(texts)
                     .when_some(card, |page, (target, card)| {
                         // Below the DOI or citation, so the sentence stays
                         // readable; above it when there is no room below.
@@ -2345,10 +2389,7 @@ impl Reader {
             cx.background_executor().timer(SETTLE).await;
             this.update(cx, |reader, cx| {
                 reader.settled = true;
-                let tops = reader.page_tops(reader.device);
-                let top = pan::content_y(&tops, reader.list.logical_scroll_top());
-                let height = reader.view.bounds.size.height;
-                let shown = pan::page_at(&tops, top)..=pan::page_at(&tops, top + height);
+                let shown = reader.pages_on_screen();
                 let far: Vec<usize> = reader
                     .parts
                     .keys()
@@ -2364,6 +2405,14 @@ impl Reader {
             })
             .ok();
         }));
+    }
+
+    /// The pages the view shows a part of, as of the last frame.
+    fn pages_on_screen(&self) -> RangeInclusive<usize> {
+        let tops = self.page_tops(self.device);
+        let top = pan::content_y(&tops, self.list.logical_scroll_top());
+        let height = self.view.bounds.size.height;
+        pan::page_at(&tops, top)..=pan::page_at(&tops, top + height)
     }
 
     /// Where each page's row starts in the scrolling content, and at the
@@ -2414,6 +2463,7 @@ impl Render for Reader {
             }
         }
         self.watch_view(window, cx);
+        self.close_hidden_text(window, cx);
         // A wider window or a lower zoom leaves less to scroll sideways.
         self.scroll_x
             .set(self.scroll_x.get().min(self.max_scroll_x()));
@@ -2435,7 +2485,14 @@ impl Render for Reader {
                 .relative()
                 .key_context(KEY_CONTEXT)
                 .track_focus(&self.focus)
-                .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy(cx)))
+                .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
+                    if this.selected().is_some() {
+                        this.copy(cx);
+                    } else {
+                        // The text field in focus copies its own selection.
+                        window.dispatch_action(Box::new(input::Copy), cx);
+                    }
+                }))
                 .on_action(
                     cx.listener(|this, _: &HighlightSelection, _, cx| this.highlight_selection(cx)),
                 )
@@ -2448,6 +2505,14 @@ impl Render for Reader {
                 .on_action(
                     cx.listener(|this, _: &PinBox, window, cx| this.toggle_pinning(window, cx)),
                 )
+                .on_action(cx.listener(|this, _: &AddTextBox, window, cx| {
+                    this.toggle_adding_text(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &EditTextBox, window, cx| {
+                    if !this.focus.is_focused(window) || !this.edit_text(window, cx) {
+                        cx.propagate();
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
                 .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_next(false, cx)))
                 .on_action(cx.listener(|this, _: &RemoveHighlight, window, cx| {

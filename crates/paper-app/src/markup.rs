@@ -46,6 +46,40 @@ pub const SWATCHES: [Swatch; 5] = [
     },
 ];
 
+/// The text box colors, dark enough to read on a white page.
+pub const INKS: [Swatch; 5] = [
+    Swatch {
+        name: "Blue",
+        hex: "#2563C9",
+    },
+    Swatch {
+        name: "Red",
+        hex: "#C8372D",
+    },
+    Swatch {
+        name: "Green",
+        hex: "#2E7D4F",
+    },
+    Swatch {
+        name: "Purple",
+        hex: "#7A4FB5",
+    },
+    Swatch {
+        name: "Black",
+        hex: "#1F1F1F",
+    },
+];
+
+/// The color of a new text box: the last one picked in any tab.
+#[derive(Default)]
+pub struct LastInk(pub usize);
+
+impl Global for LastInk {}
+
+pub fn last_ink(cx: &App) -> usize {
+    cx.try_global::<LastInk>().map_or(0, |last| last.0)
+}
+
 /// The color Highlight Selection (⇧⌘H) uses: the last one picked in any tab.
 #[derive(Default)]
 pub struct LastColor(pub usize);
@@ -403,6 +437,8 @@ pub enum BarTarget {
     Selection { highlights: usize },
     /// The dots recolor the highlight; the trash removes it.
     Highlight { color: String },
+    /// The dots color the text; the trash deletes the box.
+    TextBox { color: String },
 }
 
 /// Five color dots, a divider, and Copy, Remove, or both, in a small card.
@@ -410,17 +446,21 @@ pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
     let theme = cx.theme();
     let (accent, separator, hover_ring) =
         (theme.ring, theme.border, theme.foreground.opacity(0.25));
+    let swatches = match target {
+        BarTarget::TextBox { .. } => &INKS,
+        _ => &SWATCHES,
+    };
     let current = match target {
-        BarTarget::Highlight { color } => SWATCHES
+        BarTarget::Highlight { color } | BarTarget::TextBox { color } => swatches
             .iter()
             .position(|swatch| swatch.hex.eq_ignore_ascii_case(color)),
         BarTarget::Selection { .. } => None,
     };
     let (highlighting, highlights) = match target {
         BarTarget::Selection { highlights } => (true, *highlights),
-        BarTarget::Highlight { .. } => (false, 1),
+        BarTarget::Highlight { .. } | BarTarget::TextBox { .. } => (false, 1),
     };
-    let dots = SWATCHES.iter().enumerate().map(|(index, swatch)| {
+    let dots = swatches.iter().enumerate().map(|(index, swatch)| {
         let group = SharedString::from(format!("swatch-{index}"));
         let (label, tip) = if highlighting {
             (
@@ -480,9 +520,10 @@ pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
             .on_click(cx.listener(|reader, _, _, cx| reader.copy(cx)))
     });
     let remove = (highlights > 0).then(|| {
-        let label = match highlights {
-            1 => "Remove the highlight".to_string(),
-            count => format!("Remove {count} highlights"),
+        let label = match (target, highlights) {
+            (BarTarget::TextBox { .. }, _) => "Delete the text box".to_string(),
+            (_, 1) => "Remove the highlight".to_string(),
+            (_, count) => format!("Remove {count} highlights"),
         };
         Button::new("markup-remove")
             .icon(crate::icons::trash())

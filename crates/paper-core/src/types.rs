@@ -421,6 +421,23 @@ pub enum AnnotationKind {
     Highlight,
     /// A sticky note anchored at `rect`, with its text in `comment`.
     Note,
+    /// The user's own text on the page, in the box `rect`. The text is in
+    /// `comment`, in `color`.
+    Text,
+}
+
+/// How a text box sets its text, in points, in the reader and in an exported
+/// PDF.
+pub mod text_box {
+    /// Handwriting, as a note on paper, with all Vietnamese letters.
+    pub const FONT_NAME: &str = "Mansalva";
+    pub const FONT: &[u8] = include_bytes!("../assets/Mansalva-Regular.ttf");
+    /// Its letters are then as high as those of a paper's 10 pt text.
+    pub const TEXT_SIZE: f32 = 10.5;
+    /// The least that holds a capital with two accents, such as Ẩ, and a g.
+    pub const LINE_HEIGHT: f32 = 15.5;
+    pub const PADDING_X: f32 = 4.;
+    pub const PADDING_Y: f32 = 3.;
 }
 
 impl AnnotationKind {
@@ -428,6 +445,7 @@ impl AnnotationKind {
         match self {
             AnnotationKind::Highlight => "highlight",
             AnnotationKind::Note => "note",
+            AnnotationKind::Text => "text",
         }
     }
 
@@ -435,6 +453,7 @@ impl AnnotationKind {
         match text {
             "highlight" => Some(AnnotationKind::Highlight),
             "note" => Some(AnnotationKind::Note),
+            "text" => Some(AnnotationKind::Text),
             _ => None,
         }
     }
@@ -599,8 +618,8 @@ pub struct PdfPageText {
     pub text: String,
 }
 
-/// A highlight or note on one page of a PDF attachment. The PDF file is never
-/// changed; annotations live only in the library.
+/// A highlight, note, or text box on one page of a PDF attachment. The PDF
+/// file is never changed; annotations live only in the library.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Annotation {
     pub id: String,
@@ -608,9 +627,9 @@ pub struct Annotation {
     pub kind: AnnotationKind,
     /// 0 based.
     pub page_index: i32,
-    /// The marked lines of a highlight; empty for a note.
+    /// The marked lines of a highlight; empty for the other kinds.
     pub quads: Vec<Quad>,
-    /// The union of the quads, or the note's anchor.
+    /// The union of the quads, the note's anchor, or the text box.
     pub rect: PageRect,
     /// `#RRGGBB`.
     pub color: String,
@@ -622,7 +641,7 @@ pub struct Annotation {
 }
 
 /// What `create_annotation` needs. A highlight needs `quads` and gets the
-/// union of them as its `rect`; a note needs `rect` and has no quads.
+/// union of them as its `rect`; the other kinds need `rect` and have no quads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewAnnotation {
     pub attachment_id: String,
@@ -642,10 +661,12 @@ pub struct NewAnnotation {
 
 /// Fields of an annotation the user can change. `None` leaves a field alone;
 /// `Some("")` clears the comment.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct AnnotationPatch {
     pub color: Option<String>,
     pub comment: Option<String>,
+    /// Moves a note or a text box on its page. A highlight stays on its quads.
+    pub rect: Option<PageRect>,
 }
 
 /// A raw API response kept for re-mapping later.
