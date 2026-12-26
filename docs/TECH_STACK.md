@@ -42,7 +42,7 @@ Rejected: PDFKit as the only engine (it runs only on macOS). hayro (it renders p
 
 ## 5. Annotation storage: database rows, PDF file untouched
 
-Decision: unchanged from the original plan. Annotations live in SQLite keyed by attachment and page with quads in PDF user space (points, origin bottom left, unrotated). The app paints them itself, under the PDFium page bitmap. In 0.13.0 the app makes highlights only. Export of real PDF annotations to a copy, and the import of embedded annotations, are still planned.
+Decision: unchanged from the original plan. Annotations live in SQLite keyed by attachment and page with quads in PDF user space (points, origin bottom left, unrotated). The app paints them itself, under the PDFium page bitmap. In 0.13.0 the app makes highlights only. `Engine::export_pdf` writes them as real PDF annotations into a copy, with `lopdf` 0.48: it appends to the file without rewriting the rest, also in an encrypted PDF, and can write any annotation with its own appearance. The import of embedded annotations is still planned.
 
 Why: Zotero, Skim, sioyek, and ReadCube converged on this model. It keeps the user's file untouched, makes undo and library wide annotation search simple, and keeps the schema engine agnostic. For example, the Swift app fed the table through PDFKit up to 0.12.0, and the Rust app reads the same rows through PDFium.
 

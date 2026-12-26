@@ -120,6 +120,9 @@ actions!(
         CopyDoi,
         /// Shows the paper's PDF in Finder or the system's file manager.
         RevealPdf,
+        /// Asks where to save a copy of the PDF with its highlights and
+        /// notes in it.
+        ExportPdf,
         /// Searches the open access sources for the paper's PDF again.
         FindPdf,
         /// Asks for a PDF and attaches it to the paper.
@@ -385,6 +388,7 @@ fn init_menus(cx: &mut App) {
             MenuItem::action("Retry Lookup", RetryLookup),
             MenuItem::action("Find PDF", FindPdf),
             MenuItem::action("Attach PDF…", AttachPdf),
+            MenuItem::action("Export PDF with Highlights…", ExportPdf),
             MenuItem::action("Tag with Topics", TagWithTopics),
             MenuItem::action("Delete Paper…", DeletePaper),
             MenuItem::separator(),

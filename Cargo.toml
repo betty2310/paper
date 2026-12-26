@@ -57,6 +57,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
 schemars = "1"
 # Pure Rust. `rendering` draws page 1 for the model fallback.
 pdf_oxide = { version = "0.3.78", default-features = false, features = ["rendering"] }
+# Adds annotations to a copy of a PDF (paper-engine) and leaves the rest of
+# its bytes alone.
+lopdf = { version = "0.48", default-features = false }
 
 [profile.release]
 lto = "thin"

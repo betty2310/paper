@@ -5,10 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
+use lopdf::{Dictionary, Document, Object, dictionary};
 use paper_engine::{
-    CitationStyle, Creator, Engine, EngineObserver, EngineOptions, Identification, ItemFields,
-    ItemKind, ItemQuery, LookupStatus, MetadataPatch, PaperError, PdfStatus, PdfStep, ReaderTabs,
-    ReferenceSource, Scope, Topic, TopicTags,
+    AnnotationKind, CitationStyle, Creator, Engine, EngineObserver, EngineOptions, ExportedPdf,
+    Identification, ItemFields, ItemKind, ItemQuery, LookupStatus, MetadataPatch, NewAnnotation,
+    PagePoint, PageRect, PaperError, PdfStatus, PdfStep, Quad, ReaderTabs, ReferenceSource, Scope,
+    Topic, TopicTags,
 };
 use paper_fetch::testing::FakeHttp;
 use pollster::block_on;
@@ -1985,6 +1987,165 @@ fn citation_keys_are_given_once_kept_and_used_by_every_export() {
         apa.text,
         "LeCun, Y., Bengio, Y., & Hinton, G. (2015). Learning deep networks. Nature, 521(7553), 436–444. https://doi.org/10.1038/nature14539"
     );
+}
+
+/// Two pages; the first has a link, in a list both pages share.
+fn linked_pdf(path: &std::path::Path) {
+    let mut pdf = Document::with_version("1.5");
+    let pages = pdf.new_object_id();
+    let link = pdf.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => vec![10.into(), 10.into(), 50.into(), 20.into()],
+    });
+    let links = pdf.add_object(vec![Object::Reference(link)]);
+    let kids: Vec<Object> = (0..2)
+        .map(|_| {
+            pdf.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "Annots" => links })
+                .into()
+        })
+        .collect();
+    pdf.set_object(
+        pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => 2,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        },
+    );
+    let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    pdf.trailer.set("Root", catalog);
+    pdf.save(path).unwrap();
+}
+
+/// The annotations of a page (from 1), in order.
+fn page_annotations(pdf: &Document, page: u32) -> Vec<Dictionary> {
+    let page = pdf.get_dictionary(pdf.get_pages()[&page]).unwrap();
+    let (_, list) = pdf.dereference(page.get(b"Annots").unwrap()).unwrap();
+    let list = list.as_array().unwrap().iter();
+    list.map(|entry| pdf.dereference(entry).unwrap().1.as_dict().unwrap().clone())
+        .collect()
+}
+
+fn subtypes(annotations: &[Dictionary]) -> Vec<&str> {
+    annotations
+        .iter()
+        .map(|entry| str::from_utf8(entry.get(b"Subtype").unwrap().as_name().unwrap()).unwrap())
+        .collect()
+}
+
+fn floats(entry: &Dictionary, key: &[u8]) -> Vec<f32> {
+    let values = entry.get(key).unwrap().as_array().unwrap().iter();
+    values.map(|value| value.as_float().unwrap()).collect()
+}
+
+#[test]
+fn an_exported_pdf_has_the_highlights_and_notes_and_the_library_keeps_its_own() {
+    let h = harness();
+    let source = h._dir.path().join("Linked.pdf");
+    linked_pdf(&source);
+    let item = h
+        .engine
+        .create_item(&ItemFields {
+            title: "Linked".to_string(),
+            ..ItemFields::default()
+        })
+        .unwrap();
+    let pdf = block_on(h.engine.attach_file(&item.id, source.to_str().unwrap())).unwrap();
+    let library_file = h.engine.attachment_file(&pdf.id).unwrap().path;
+    let original = std::fs::read(&library_file).unwrap();
+
+    let line = |left: f64, right: f64, bottom: f64| {
+        let at = |x, y| PagePoint { x, y };
+        Quad {
+            top_left: at(left, bottom + 12.),
+            top_right: at(right, bottom + 12.),
+            bottom_left: at(left, bottom),
+            bottom_right: at(right, bottom),
+        }
+    };
+    let highlight = NewAnnotation {
+        attachment_id: pdf.id.clone(),
+        kind: AnnotationKind::Highlight,
+        page_index: 1,
+        quads: vec![line(200., 500., 700.), line(100., 300., 690.)],
+        rect: None,
+        color: "#FF8000".to_string(),
+        selected_text: None,
+        comment: Some("See \u{a7}3 \u{2014} \u{3a3}(x)".to_string()),
+        text_before: None,
+        text_after: None,
+    };
+    let stored = h.engine.create_annotation(&highlight).unwrap();
+    // The same text highlighted again looks like one highlight.
+    h.engine
+        .create_annotation(&NewAnnotation {
+            comment: None,
+            ..highlight.clone()
+        })
+        .unwrap();
+    let note = NewAnnotation {
+        kind: AnnotationKind::Note,
+        quads: Vec::new(),
+        rect: Some(PageRect {
+            x0: 40.,
+            y0: 600.,
+            x1: 60.,
+            y1: 620.,
+        }),
+        ..highlight.clone()
+    };
+    h.engine.create_annotation(&note).unwrap();
+    h.engine
+        .create_annotation(&NewAnnotation {
+            page_index: 2,
+            ..note
+        })
+        .unwrap();
+
+    let target = h._dir.path().join("Copy.pdf");
+    let exported = block_on(h.engine.export_pdf(&pdf.id, target.to_str().unwrap())).unwrap();
+    assert_eq!(
+        exported,
+        ExportedPdf {
+            highlights: 1,
+            notes: 1,
+            left_out: 1
+        }
+    );
+    assert_eq!(std::fs::read(&library_file).unwrap(), original);
+
+    let copy = Document::load(&target).unwrap();
+    assert_eq!(subtypes(&page_annotations(&copy, 1)), ["Link"]);
+    let marks = page_annotations(&copy, 2);
+    assert_eq!(
+        subtypes(&marks),
+        ["Link", "Highlight", "Popup", "Text", "Popup"]
+    );
+    let mark = &marks[1];
+    assert_eq!(
+        floats(mark, b"QuadPoints"),
+        [
+            200., 712., 500., 712., 200., 700., 500., 700., //
+            100., 702., 300., 702., 100., 690., 300., 690.,
+        ]
+    );
+    assert_eq!(floats(mark, b"Rect"), [100., 690., 500., 712.]);
+    assert_eq!(floats(mark, b"C"), [1., 128. / 255., 0.]);
+    let text = |entry: &Dictionary, key: &[u8]| {
+        lopdf::decode_text_string(entry.get(key).unwrap()).unwrap()
+    };
+    assert_eq!(text(mark, b"Contents"), "See \u{a7}3 \u{2014} \u{3a3}(x)");
+    assert_eq!(text(mark, b"NM"), stored.id);
+    assert_eq!(floats(&marks[3], b"Rect"), [40., 600., 60., 620.]);
+
+    // The save dialog can point at the library's file, or at the file it was
+    // copied from, which a document follows.
+    for own in [std::path::Path::new(&library_file), &source] {
+        block_on(h.engine.export_pdf(&pdf.id, own.to_str().unwrap())).unwrap_err();
+        assert_eq!(std::fs::read(own).unwrap(), original);
+    }
 }
 
 fn tag_names(engine: &Engine, item_id: &str) -> Vec<String> {

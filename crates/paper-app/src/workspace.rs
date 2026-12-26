@@ -32,8 +32,9 @@ use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
-    CollectionNode, Engine, Identification, ItemDetail, ItemKind, ItemQuery, ItemRow, LookupStatus,
-    MetadataPatch, PaperError, PdfStatus, ReaderTabs, Scope, SortColumn, Tag, WindowState,
+    CollectionNode, Engine, ExportedPdf, Identification, ItemDetail, ItemKind, ItemQuery, ItemRow,
+    LookupStatus, MetadataPatch, PaperError, PdfStatus, ReaderTabs, Scope, SortColumn, Tag,
+    WindowState,
 };
 use paper_pdf::Pdf;
 
@@ -55,9 +56,9 @@ use crate::window_frame;
 use crate::works::OpenItem;
 use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, ChooseBeside, CloseTab, CopyBibtex, CopyDoi, DeletePaper,
-    EditPaper, Find, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, MergeDuplicates, NewCollection,
-    NewPaper, NextTab, OpenPdf, OpenSelected, PreviousTab, RenamePaper, RetryLookup, RevealPdf,
-    ShowCommands, TagWithTopics, ToggleCommandPalette, ToggleFavorite, ToggleFullScreen,
+    EditPaper, ExportPdf, Find, FindPdf, FitWidth, ImportPdfs, KeepAsDocument, MergeDuplicates,
+    NewCollection, NewPaper, NextTab, OpenPdf, OpenSelected, PreviousTab, RenamePaper, RetryLookup,
+    RevealPdf, ShowCommands, TagWithTopics, ToggleCommandPalette, ToggleFavorite, ToggleFullScreen,
     ToggleLeftPanel, ToggleNotePreview, ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
 };
 
@@ -2147,13 +2148,9 @@ impl Workspace {
             );
             return;
         }
-        let directory = directories::UserDirs::new()
-            .and_then(|dirs| dirs.document_dir().map(PathBuf::from))
-            .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
-            .unwrap_or_default();
         // A slash or colon would make the name a path.
         let file_name = format!("{}.bib", name.replace(['/', ':'], "-"));
-        let chosen = cx.prompt_for_new_path(&directory, Some(&file_name));
+        let chosen = cx.prompt_for_new_path(&export_folder(), Some(&file_name));
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |_, cx| {
             let Ok(Ok(Some(path))) = chosen.await else {
@@ -2184,6 +2181,57 @@ impl Workspace {
             _ = cx.update(|window, cx| {
                 window.push_notification(notification.title("Export BibTeX"), cx)
             });
+        })
+        .detach();
+    }
+
+    /// Asks where to save, then writes a copy of the paper's PDF with its
+    /// highlights and notes in it, for other apps. The library's PDF stays
+    /// as it is.
+    pub fn export_pdf(&mut self, item: &ItemRow, window: &mut Window, cx: &mut Context<Self>) {
+        const TITLE: &str = "Export PDF with Highlights";
+        let Some(pdf) = item.pdf_id.clone() else {
+            return;
+        };
+        let file = match self.engine.attachment_file(&pdf) {
+            Ok(file) => PathBuf::from(file.path),
+            Err(error) => {
+                window.push_notification(
+                    Notification::error(format!("Paper could not find the PDF: {error}"))
+                        .title(TITLE),
+                    cx,
+                );
+                return;
+            }
+        };
+        // The library named its file after the paper, without the characters
+        // that a file name cannot have.
+        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+        let file_name = format!("{stem} (highlighted).pdf");
+        let chosen = cx.prompt_for_new_path(&export_folder(), Some(&file_name));
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let file = path.display().to_string();
+            let written = cx
+                .background_executor()
+                .spawn(async move { engine.export_pdf(&pdf, &file).await })
+                .await;
+            let notification = match written {
+                Ok(exported) => {
+                    let file = path
+                        .file_name()
+                        .map_or_else(String::new, |name| name.to_string_lossy().to_string());
+                    Notification::success(exported_message(&file, exported))
+                        .on_click(move |_, _, cx| cx.reveal_path(&path))
+                }
+                Err(error) => {
+                    Notification::error(format!("Paper could not export the PDF: {error}"))
+                }
+            };
+            _ = cx.update(|window, cx| window.push_notification(notification.title(TITLE), cx));
         })
         .detach();
     }
@@ -2304,7 +2352,11 @@ impl Workspace {
             .justify_between()
             .when(panel == ReaderPanel::Notes, |label| {
                 label.child(self.note_preview_button(cx))
-            });
+            })
+            .when(
+                panel == ReaderPanel::Highlights && !reader.read(cx).annotations().is_empty(),
+                |label| label.child(Self::export_pdf_button()),
+            );
         let body = if panel.scrolls() {
             div()
                 .id("reader-panel")
@@ -2446,6 +2498,17 @@ impl Workspace {
                     .test_support()
             }))
             .into_any_element()
+    }
+
+    /// The button beside the Highlights label that saves a copy of the PDF
+    /// with them in it.
+    fn export_pdf_button() -> Button {
+        Button::new("export-pdf")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(Lucide::FileDown))
+            .tooltip_with_action("Export PDF with Highlights", &ExportPdf, None)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ExportPdf), cx))
     }
 
     /// The paper's note, to edit or rendered.
@@ -3901,6 +3964,11 @@ impl Render for Workspace {
                     this.reveal_pdf(&item.id, cx)
                 })
             }))
+            .on_action(cx.listener(|this, _: &ExportPdf, window, cx| {
+                this.with_target(window, cx, |this, item, window, cx| {
+                    this.export_pdf(&item, window, cx)
+                })
+            }))
             .on_action(cx.listener(|this, _: &TagWithTopics, window, cx| {
                 this.with_target(window, cx, |this, item, window, cx| {
                     this.tag_with_topics(vec![item.id], window, cx)
@@ -4068,6 +4136,41 @@ fn sidebar_row(
         // A flex item does not shrink below its text without min_w_0, so
         // the ellipsis needs this wrapper.
         .child(div().flex_1().min_w_0().truncate().child(label))
+}
+
+/// Where a save dialog starts: Documents, or else the home folder.
+fn export_folder() -> PathBuf {
+    directories::UserDirs::new()
+        .and_then(|dirs| dirs.document_dir().map(PathBuf::from))
+        .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
+        .unwrap_or_default()
+}
+
+/// What an exported copy holds, for its notification.
+fn exported_message(file: &str, exported: ExportedPdf) -> String {
+    let count = |count: u32, name: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {name}")),
+        count => Some(format!("{count} {name}s")),
+    };
+    let held: Vec<String> = [
+        count(exported.highlights, "highlight"),
+        count(exported.notes, "note"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut message = if held.is_empty() {
+        format!("Exported {file} without highlights.")
+    } else {
+        format!("Exported {file} with {}.", held.join(" and "))
+    };
+    if let Some(left_out) = count(exported.left_out, "mark") {
+        message.push_str(&format!(
+            " Left out {left_out} on pages the PDF no longer has."
+        ));
+    }
+    message
 }
 
 /// The small heading over a group of sidebar rows. A button it holds, such

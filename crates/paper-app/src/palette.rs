@@ -25,7 +25,7 @@ use crate::theme::{TypeScale as _, metrics};
 use crate::workspace::OpenIn;
 use crate::{
     AddByDoi, AddDoiToPaper, AttachPdf, CheckForUpdates, ChooseBeside, CloseTab, CopyBibtex,
-    CopyDoi, DeletePaper, EditPaper, FindPdf, FitWidth, ImportPdfs, KeepAsDocument,
+    CopyDoi, DeletePaper, EditPaper, ExportPdf, FindPdf, FitWidth, ImportPdfs, KeepAsDocument,
     MergeDuplicates, NewCollection, NewPaper, NextTab, OpenBeside, OpenPdf, OpenSelected,
     OpenSettings, PreviousTab, Quit, RenamePaper, RetryLookup, RevealPdf, SeparatePanes,
     SplitRight, SwapPanes, SwitchPane, TagWithTopics, ToggleFavorite, ToggleFullScreen, ToggleRead,
@@ -719,6 +719,11 @@ fn paper_commands(
             crate::item_menu::REVEAL_PDF_COMMAND,
             Lucide::FolderSearch,
             RevealPdf,
+        ));
+        commands.push(action(
+            "Export PDF with Highlights\u{2026}",
+            Lucide::FileDown,
+            ExportPdf,
         ));
     }
     for node in collections {

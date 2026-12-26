@@ -8,6 +8,7 @@
 //!
 //! Nothing here knows about a UI. `paper-app` and `paper-mcp` call this API.
 
+mod export;
 mod import;
 mod pool;
 mod reader;
@@ -37,6 +38,7 @@ pub use paper_fetch::HttpClient;
 use paper_fetch::{Contact, FetchError, PdfQuery, Resolver, UreqClient};
 pub use paper_ids::Identifier;
 
+pub use crate::export::ExportedPdf;
 use crate::pool::{PoolError, ThreadPool};
 pub use crate::reader::ReaderTabs;
 use crate::references::ReferenceJob;
@@ -1117,6 +1119,51 @@ impl Engine {
         self.library.delete_annotation(id)?;
         self.annotations_changed(&annotation.attachment_id);
         Ok(())
+    }
+
+    /// Writes a copy of an attachment's PDF with its highlights and notes in
+    /// it to `path`, replacing the file there. Other apps show them as their
+    /// own annotations. The library's PDF only gets read, and `path` cannot
+    /// be a file in the library, or the file the PDF was copied from.
+    pub async fn export_pdf(&self, attachment_id: &str, path: &str) -> Result<ExportedPdf> {
+        self.ensure_open()?;
+        let row = self.library.attachment(attachment_id)?;
+        let annotations = self.library.annotations(attachment_id)?;
+        let source = self.library.attachment_path(&row);
+        let files = self.library.files_dir();
+        let target = PathBuf::from(path);
+        let outcome = self
+            .run(move || -> Result<ExportedPdf> {
+                let folder = target.parent().unwrap_or(Path::new("")).canonicalize()?;
+                let name = target.file_name().unwrap_or_default().to_string_lossy();
+                let file = target
+                    .canonicalize()
+                    .unwrap_or_else(|_| folder.join(&*name));
+                let original = row
+                    .original_path
+                    .and_then(|original| Path::new(&original).canonicalize().ok());
+                if file.starts_with(files.canonicalize()?) || original.as_ref() == Some(&file) {
+                    return Err(PaperError::Io {
+                        message: "this is the paper\u{2019}s own PDF. Choose another name or \
+                                  folder for the copy."
+                            .to_string(),
+                    });
+                }
+                let (bytes, exported) = export::annotated(std::fs::read(&source)?, &annotations)
+                    .map_err(|error| PaperError::Io {
+                        message: format!("cannot add the highlights to this PDF: {error}"),
+                    })?;
+                let partial = folder.join(format!(".{name}.part"));
+                std::fs::write(&partial, bytes)?;
+                std::fs::rename(&partial, folder.join(&*name))?;
+                Ok(exported)
+            })
+            .await;
+        match outcome {
+            Ok(outcome) => outcome,
+            Err(PoolError::Closed) => Err(PaperError::Closed),
+            Err(PoolError::Panicked(message)) => Err(PaperError::Io { message }),
+        }
     }
 
     fn annotations_changed(&self, attachment_id: &str) {

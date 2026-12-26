@@ -14,8 +14,8 @@ use crate::palette::Membership;
 use crate::theme::metrics;
 use crate::workspace::Workspace;
 use crate::{
-    AddDoiToPaper, AttachPdf, DeletePaper, EditPaper, FindPdf, KeepAsDocument, OpenBeside,
-    OpenSelected, RenamePaper, RetryLookup,
+    AddDoiToPaper, AttachPdf, DeletePaper, EditPaper, ExportPdf, FindPdf, KeepAsDocument,
+    OpenBeside, OpenSelected, RenamePaper, RetryLookup,
 };
 
 /// The item that shows the PDF in the system's file manager.
@@ -120,6 +120,15 @@ pub fn build(
                     .on_click(run(workspace, {
                         let id = id.clone();
                         move |this, _, cx| this.copy_pdf_path(&id, cx)
+                    })),
+            )
+            .item(
+                PopupMenuItem::new("Export PDF with Highlights\u{2026}")
+                    .icon(crate::icons::menu(Lucide::FileDown))
+                    .action(Box::new(ExportPdf))
+                    .on_click(run(workspace, {
+                        let item = item.clone();
+                        move |this, window, cx| this.export_pdf(&item, window, cx)
                     })),
             )
             .separator();
