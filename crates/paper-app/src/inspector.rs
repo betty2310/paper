@@ -57,11 +57,10 @@ pub fn inspector(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (foreground, muted, link, accent, warning) = (
+    let (foreground, muted, link, warning) = (
         theme.foreground,
         theme.muted_foreground,
         theme.link,
-        theme.primary,
         theme.warning,
     );
     let (quiet, chip_surface) = (
@@ -255,7 +254,7 @@ pub fn inspector(
                         Button::new("favorite")
                             .outline()
                             .icon(if favorite {
-                                Icon::new(IconName::StarFill).text_color(accent)
+                                Icon::new(IconName::StarFill).text_color(crate::theme::star())
                             } else {
                                 Icon::new(IconName::Star).text_color(muted)
                             })

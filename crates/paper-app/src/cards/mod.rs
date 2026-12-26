@@ -28,21 +28,33 @@ const UNREAD_DOT: Pixels = px(6.);
 const CARD_DOT: Pixels = px(10.);
 /// The corners of a sheet of paper, sharper than a card's.
 const SHEET_RADIUS: Pixels = px(3.);
-/// How far each page under the first one sticks out at a top corner of the
-/// sheet, the nearer page first: to the right, then to the left.
-const PAGE_PEEKS: [f32; 2] = [6., -5.];
-/// How far the pages under the first one are pushed up, so that they show
+/// A paper has one page under its sheet for each this many pages, so a
+/// long paper is a thick pile.
+const PAGES_PER_SHEET: usize = 5;
+/// The most pages under a sheet. The pile stays inside the selected card's
+/// frame.
+const PILE_MAX: usize = 3;
+/// How far a page under the sheet sticks out to the right of the top right
+/// corner of the one above it.
+const PAGE_PEEK: f32 = 5.;
+/// How far a page's left edge is in from that of the one above it, so the
+/// pile steps to the right at its top left corner.
+const PAGE_INSET: f32 = 4.;
+/// How far a page is pushed up from the one above it, so that it shows
 /// along the whole top of the sheet and not below it.
-const PAGE_LIFT: f32 = 2.;
+const PAGE_LIFT: f32 = 1.5;
 /// The line around a sheet. A sheet is white under every theme, so its edge
 /// is ink, not the theme's border.
 const SHEET_EDGE: f32 = 0.12;
-/// A page under the sheet has its shadow in place of a line: ink this far
-/// around the page, and this strong, the widest first.
-const PAGE_SHADOW: [(f32, f32); 2] = [(2.5, 0.05), (1., 0.09)];
+/// How much darker than the one above it a page under the sheet is. The
+/// pages have no shadows: a page further down is a flat shade further back.
+const PAGE_SHADE: f32 = 0.01;
+/// The sides of the polygon that stands for a quarter circle at a page's
+/// corner. They are within a twentieth of a pixel of the curve.
+const ARC_STEPS: usize = 4;
 /// From a selected card's sheet to its frame, which clears the pages under
 /// the sheet.
-const FRAME_OUTSET: Pixels = px(10.);
+const FRAME_OUTSET: Pixels = px(20.);
 /// The most lines of a title printed on a sheet.
 const TITLE_LINES: usize = 4;
 /// The lines of text drawn under a sheet's figure, as shares of its width.
@@ -63,7 +75,7 @@ impl Labels {
     }
 }
 
-/// One card: the paper as a sheet of paper, then one line about it.
+/// One card: the paper as a sheet of paper, then two lines about it.
 ///
 /// The sheet is the paper's first page in small: its title and authors are
 /// printed on it, over its first figure and a few lines of text. The star
@@ -72,9 +84,11 @@ impl Labels {
 /// edge. A sheet is white under every theme, as the figures are, so what is
 /// printed on it is ink, not the theme's text color.
 ///
-/// The line under it has the authors, the journal, and the year. A paper
-/// without details has what Paper is doing about them there, or a button
-/// that asks for them.
+/// Under it are the authors, then the journal and the year on a line of
+/// their own. A document has its folder on the second line. A paper without
+/// details has what Paper is doing about them there, or a button that asks
+/// for them. Every card keeps the room of both lines, so the rows of the
+/// grid are level.
 pub fn card(
     index: usize,
     item: &ItemRow,
@@ -202,12 +216,9 @@ pub fn card(
         .relative()
         .w_full()
         .h(px(sheet_height(width)))
-        // The pages under the first one: one for a second page, two for
-        // a longer paper.
-        .when_some(
-            pages.map(|pages| (pages as usize).saturating_sub(1).min(PAGE_PEEKS.len())),
-            |stack, under| stack.child(pages_under(under)),
-        )
+        .when_some(pages.map(|pages| pile(pages as usize)), |stack, under| {
+            stack.child(pages_under(under))
+        })
         .child(sheet)
         .when_some(pages, |stack, pages| {
             stack.child(
@@ -237,8 +248,9 @@ pub fn card(
             stack.child(
                 div()
                     .absolute()
-                    .top(-metrics::CHIP_HEIGHT / 2.)
-                    .right(-metrics::CHIP_HEIGHT / 2.)
+                    // On the sheet's corner, clear of the selected card's frame.
+                    .top(-metrics::GAP)
+                    .right(-metrics::GAP)
                     .size(metrics::CHIP_HEIGHT)
                     .flex()
                     .items_center()
@@ -251,22 +263,33 @@ pub fn card(
                     .child(
                         Icon::new(IconName::StarFill)
                             .size(metrics::ICON_SMALL)
-                            .text_color(accent),
+                            .text_color(crate::theme::star()),
                     ),
             )
         });
     let caption = div()
         .w_full()
-        .h(metrics::CHIP_HEIGHT)
+        .h(metrics::SMALL_LINE * 2.)
         .flex()
+        .flex_col()
         .items_center()
         .justify_center()
         .text_small()
         .text_color(muted);
-    let caption = match (item.lookup_status, folder_line(item, cx)) {
-        (LookupStatus::Failed, _) => caption.child(identify_button(index, item, cx)),
-        (_, Some(folder)) => caption.child(folder),
-        _ => caption.child(div().min_w_0().truncate().child(meta_line(item))),
+    let line = |text: String| div().max_w_full().truncate().child(text);
+    let caption = if item.lookup_status == LookupStatus::Failed {
+        caption.child(identify_button(index, item, cx))
+    } else {
+        let (first, second) = caption_lines(item);
+        let caption = caption.justify_start();
+        match folder_line(item, cx) {
+            // A document's folder tells it from another draft, which
+            // "Document" does not: only its authors come before it.
+            Some(folder) => caption
+                .children(first.filter(|_| !item.authors.is_empty()).map(line))
+                .child(folder.max_w_full()),
+            None => caption.children(first.map(line)).children(second.map(line)),
+        }
     };
     div()
         .relative()
@@ -294,24 +317,43 @@ pub fn card(
         .child(caption)
 }
 
-/// The pages under a card's sheet, as loose sheets lie: each is turned a
-/// little about a bottom corner of the sheet, so it shows above the sheet
-/// and at one side of it, and none shows below. GPUI turns no element, so
-/// the pages are painted as paths, the lowest first.
+/// How many pages lie under the sheet of a paper of `pages` pages: none
+/// for a single page, then one for each `PAGES_PER_SHEET` pages or part of
+/// them, up to `PILE_MAX`.
+fn pile(pages: usize) -> usize {
+    if pages < 2 {
+        return 0;
+    }
+    pages.div_ceil(PAGES_PER_SHEET).min(PILE_MAX)
+}
+
+/// The pages under a card's sheet, as a pile that was not squared up lies:
+/// each is turned a little further clockwise about the sheet's bottom right
+/// corner and starts a little further right, so the pile steps up and to
+/// the right at the sheet's top left corner, fans out at its right, and
+/// shows nothing at its left or below it. A page is flat, with the sheet's
+/// hairline edge and no shadow. GPUI turns no element, so the pages are
+/// painted as paths, the lowest first.
 fn pages_under(count: usize) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |sheet, _, window, _| {
-            let reach = sheet.dilate(FRAME_OUTSET);
-            if !window.content_mask().bounds.intersects(&reach) {
+            if !window
+                .content_mask()
+                .bounds
+                .intersects(&sheet.dilate(FRAME_OUTSET))
+            {
                 return;
             }
-            let ink = gpui_kit::black();
-            for peek in PAGE_PEEKS[..count].iter().rev() {
-                let shadow = PAGE_SHADOW.map(|(grow, strength)| (grow, ink.opacity(strength)));
-                for (grow, color) in shadow.into_iter().chain([(0., gpui_kit::white())]) {
-                    if let Some(page) = turned_page(sheet, *peek, grow) {
-                        window.paint_path(page, color);
+            let edge = hsla(0., 0., 1. - SHEET_EDGE, 1.);
+            for depth in (1..=count).rev() {
+                let depth = depth as f32;
+                let paper = hsla(0., 0., 1. - PAGE_SHADE * depth, 1.);
+                for (grow, color) in [(0., edge), (-1., paper)] {
+                    let mut path = PathBuilder::fill();
+                    path.add_polygon(&turned_page(sheet, depth, grow), true);
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color);
                     }
                 }
             }
@@ -321,47 +363,43 @@ fn pages_under(count: usize) -> impl IntoElement {
     .size_full()
 }
 
-/// The sheet's outline, `grow` larger on each side, turned until its top
-/// corner is `peek` to the right of the sheet's: clockwise about the bottom
-/// right corner, or the other way about the bottom left one when `peek` is
-/// negative. It is then lifted by `PAGE_LIFT`.
-fn turned_page(sheet: Bounds<Pixels>, peek: f32, grow: f32) -> Option<Path> {
+/// The outline of the page `depth` pages under the sheet, `grow` larger on
+/// each side: the sheet's, with its left edge `PAGE_INSET` further in for
+/// each page, turned clockwise about the sheet's bottom right corner until
+/// its top right corner is `PAGE_PEEK` further right for each page, and
+/// then lifted by `PAGE_LIFT` for each. The outline is a polygon, clockwise,
+/// with `ARC_STEPS` sides around each corner.
+fn turned_page(sheet: Bounds<Pixels>, depth: f32, grow: f32) -> Vec<Point<Pixels>> {
     let (left, top) = (f32::from(sheet.left()), f32::from(sheet.top()));
     let (right, bottom) = (f32::from(sheet.right()), f32::from(sheet.bottom()));
-    let pivot = (if peek > 0. { right } else { left }, bottom);
-    let (sin, cos) = (peek / (bottom - top)).sin_cos();
-    let turn = |(x, y): (f32, f32)| {
-        let (x, y) = (x - pivot.0, y - pivot.1);
-        point(
-            px(pivot.0 + x * cos - y * sin),
-            px(pivot.1 + x * sin + y * cos - PAGE_LIFT),
-        )
-    };
-    let (left, top, right, bottom) = (left - grow, top - grow, right + grow, bottom + grow);
-    let radius = f32::from(SHEET_RADIUS) + grow;
-    // Each corner, with where its curve starts and ends, clockwise.
-    let corners = [
-        ((left, top), (left, top + radius), (left + radius, top)),
-        ((right, top), (right - radius, top), (right, top + radius)),
-        (
-            (right, bottom),
-            (right, bottom - radius),
-            (right - radius, bottom),
-        ),
-        (
-            (left, bottom),
-            (left + radius, bottom),
-            (left, bottom - radius),
-        ),
-    ];
-    let mut path = PathBuilder::fill();
-    path.move_to(turn(corners[0].1));
-    for (corner, from, to) in corners {
-        path.line_to(turn(from));
-        path.curve_to(turn(to), turn(corner));
-    }
-    path.close();
-    path.build().ok()
+    let pivot = (right, bottom);
+    let (sin, cos) = (depth * PAGE_PEEK / (bottom - top)).sin_cos();
+    let radius = (f32::from(SHEET_RADIUS) + grow).max(0.);
+    let (left, top, right, bottom) = (
+        left + depth * PAGE_INSET - grow + radius,
+        top - grow + radius,
+        right + grow - radius,
+        bottom + grow - radius,
+    );
+    // The centers of the corners' curves, from the top left one.
+    [(left, top), (right, top), (right, bottom), (left, bottom)]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(corner, center)| {
+            (0..=ARC_STEPS).map(move |step| {
+                let quarter = corner as f32 + 2. + step as f32 / ARC_STEPS as f32;
+                let (y, x) = (quarter * std::f32::consts::FRAC_PI_2).sin_cos();
+                (center.0 + radius * x, center.1 + radius * y)
+            })
+        })
+        .map(|(x, y)| {
+            let (x, y) = (x - pivot.0, y - pivot.1);
+            point(
+                px(pivot.0 + x * cos - y * sin),
+                px(pivot.1 + x * sin + y * cos - depth * PAGE_LIFT),
+            )
+        })
+        .collect()
 }
 
 /// A sheet is a Letter page: 8.5 by 11.
@@ -447,7 +485,27 @@ fn folder_line(item: &ItemRow, cx: &App) -> Option<Div> {
     )
 }
 
-/// The line under a title: the authors, the journal, and the year, or what
+/// The two lines under a card's sheet: the authors, then the journal and
+/// the year. A paper without authors starts with its journal, and one whose
+/// details are still looked up says so.
+fn caption_lines(item: &ItemRow) -> (Option<String>, Option<String>) {
+    if item.lookup_status != LookupStatus::Done {
+        return (Some(status_line(item, false).to_string()), None);
+    }
+    let source = [venue(item), item.year.map(|year| year.to_string())]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    let source = Some(source).filter(|source| !source.is_empty());
+    match Some(item.authors.clone()).filter(|authors| !authors.is_empty()) {
+        Some(authors) => (Some(authors), source),
+        None => (source, None),
+    }
+}
+
+/// The line under a title in the palette: the authors, the journal, and the year, or what
 /// Paper is doing about them.
 pub fn meta_line(item: &ItemRow) -> String {
     if item.lookup_status != LookupStatus::Done {
@@ -485,13 +543,13 @@ fn status_line(item: &ItemRow, short: bool) -> &'static str {
     }
 }
 
-/// The title, after an accent star when the paper is a favorite.
-fn title(item: &ItemRow, cx: &App) -> StyledText {
+/// The title, after a gold star when the paper is a favorite.
+fn title(item: &ItemRow) -> StyledText {
     if !item.favorite {
         return StyledText::new(item.title.clone());
     }
     let star = HighlightStyle {
-        color: Some(cx.theme().primary),
+        color: Some(crate::theme::star()),
         ..HighlightStyle::default()
     };
     StyledText::new(format!("★ {}", item.title)).with_highlights([(0.."★".len(), star)])
@@ -637,7 +695,7 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
                         // A paper without details is as easy to read as
                         // any other; its authors column says what it needs.
                         .text_color(theme.foreground)
-                        .child(title(item, cx)),
+                        .child(title(item)),
                 )
                 .when_some(labels_line(labels, cx), |cell, line| {
                     let mut line = line
@@ -673,4 +731,26 @@ pub fn list_row(item: &ItemRow, labels: &Labels, selected: bool, cx: &App) -> Di
 fn read_share(item: &ItemRow) -> Option<f32> {
     let (page, count) = (item.last_page?, item.page_count?);
     (count > 0).then(|| ((page + 1) as f32 / count as f32).clamp(0., 1.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pile;
+
+    #[test]
+    fn a_pile_has_a_page_for_each_five_pages_of_the_paper() {
+        // A single page has nothing under it, and a long paper stops at three.
+        for (pages, under) in [
+            (0, 0),
+            (1, 0),
+            (2, 1),
+            (5, 1),
+            (6, 2),
+            (10, 2),
+            (11, 3),
+            (400, 3),
+        ] {
+            assert_eq!(pile(pages), under, "{pages}");
+        }
+    }
 }

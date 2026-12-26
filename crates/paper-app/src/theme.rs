@@ -165,12 +165,12 @@ pub mod metrics {
     pub const NAME_FIELD_INSET: Pixels = px(6.);
     /// The library's margin around the cards, and the space between them.
     pub const LIBRARY_PADDING: Pixels = px(32.);
-    pub const CARD_GAP: f32 = 28.;
-    pub const ROW_GAP: Pixels = px(34.);
+    pub const CARD_GAP: f32 = 40.;
+    pub const ROW_GAP: Pixels = px(40.);
     /// A card's sheet of paper: the least width it has in the grid, and the
     /// most, which the one card of a narrow window stops at.
-    pub const SHEET_MIN_WIDTH: f32 = 164.;
-    pub const SHEET_MAX_WIDTH: f32 = 260.;
+    pub const SHEET_MIN_WIDTH: f32 = 184.;
+    pub const SHEET_MAX_WIDTH: f32 = 280.;
     /// Cards and panels.
     pub const CARD_RADIUS: Pixels = px(8.);
     /// The label column of the inspector's Details section.
@@ -416,6 +416,12 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
 
 /// How much of a tag's color its chip has.
 pub const CHIP_TINT: f32 = 0.2;
+
+/// The star of a favorite paper: gold under every theme, as a star is, on
+/// a card's white sheet and beside a title.
+pub fn star() -> Hsla {
+    rgb(0xE3A008).into()
+}
 
 /// The font families the user picked in Settings, `None` for the system's.
 #[derive(Default, Clone, PartialEq)]
