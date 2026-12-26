@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -81,17 +82,19 @@ actions!(
         FindPrevious,
         /// The next drag on a page draws a box that stays over the pages.
         PinBox,
+        /// Removes the clicked highlight, or those the selection touches.
+        RemoveHighlight,
         /// Escape: ends Pin a Box or the page number edit, clears the
         /// search, or clears the selection.
         Dismiss
     ]
 );
 
-/// The key context of a reader tab, for its Escape.
-const KEY_CONTEXT: &str = "Reader";
+/// The key context of a reader tab, for Escape and Remove Highlight.
+pub const KEY_CONTEXT: &str = "Reader";
 
-/// The reader's shortcuts. The workspace sends all but Escape to the reader
-/// in front, so they work wherever the focus is.
+/// The reader's shortcuts. The workspace sends those without a context to
+/// the reader in front, so they work wherever the focus is.
 pub fn key_bindings() -> Vec<KeyBinding> {
     // Safari's and Preview's keys on macOS; browsers' elsewhere.
     let mac = cfg!(target_os = "macos");
@@ -104,15 +107,19 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(pick("cmd-shift-g", "ctrl-shift-g"), FindPrevious, None),
         KeyBinding::new(pick("cmd-shift-b", "ctrl-shift-b"), PinBox, None),
         KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
+        // Delete Paper's key, which must not reach it with a highlight picked.
+        KeyBinding::new(
+            pick("cmd-backspace", "delete"),
+            RemoveHighlight,
+            Some(KEY_CONTEXT),
+        ),
+        KeyBinding::new("backspace", RemoveHighlight, Some(KEY_CONTEXT)),
     ]
 }
 
 /// Characters of page text kept before and after a highlight, so the
 /// library can find it again if the PDF is ever replaced.
 const CONTEXT: usize = 32;
-/// A click this close above or below a highlight's line still hits it, in
-/// points.
-const HIT_SLOP: f32 = 2.;
 
 /// At most this many pages render at once. The list asks again after each
 /// one arrives, so the pages on screen always come first.
@@ -417,8 +424,9 @@ pub struct Reader {
     pressed: Option<usize>,
     /// Focused when the user clicks a page, so ⌘C and ⇧⌘H reach the reader.
     focus: FocusHandle,
-    /// The highlight the user clicked; the bar recolors or removes it.
-    active: Option<String>,
+    /// The highlight the user clicked, and the copies of it underneath; the
+    /// bar recolors or removes them.
+    active: Vec<String>,
     /// Where each page was in the window in the last frame, to turn mouse
     /// positions into page points.
     page_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
@@ -643,7 +651,7 @@ impl Reader {
             gesture: None,
             pressed: None,
             focus: cx.focus_handle(),
-            active: None,
+            active: Vec::new(),
             page_bounds: Rc::default(),
             links: HashMap::new(),
             pressed_link: None,
@@ -762,11 +770,8 @@ impl Reader {
     /// Takes the highlights the user changed in the other pane.
     pub fn set_annotations(&mut self, annotations: Vec<Annotation>, cx: &mut Context<Self>) {
         self.annotations = annotations;
-        if let Some(id) = &self.active
-            && !self.annotations.iter().any(|a| &a.id == id)
-        {
-            self.active = None;
-        }
+        self.active
+            .retain(|id| self.annotations.iter().any(|a| &a.id == id));
         cx.notify();
     }
 
@@ -1251,7 +1256,7 @@ impl Reader {
         cx.stop_propagation();
         window.focus(&self.focus, cx);
         self.close_card();
-        self.active = None;
+        self.active.clear();
         self.selection = None;
         self.pressed = None;
         let point = self.page_point(page, event.position);
@@ -1344,9 +1349,10 @@ impl Reader {
         } else if let Some(page) = pressed {
             self.active = self
                 .page_point(page, event.position)
-                .and_then(|(x, y)| self.highlight_at(page, x, y));
+                .map(|(x, y)| markup::highlights_at(&self.annotations, page, x, y))
+                .unwrap_or_default();
             // A click on a printed DOI pins its card.
-            if self.active.is_none()
+            if self.active.is_empty()
                 && let Some(spot) = self.spot_under(event.position)
                 && matches!(spot.subject, Subject::Work(_))
             {
@@ -1358,10 +1364,10 @@ impl Reader {
 
     /// A click on the gray around the pages clears the selection.
     fn clear_marks(&mut self, cx: &mut Context<Self>) {
-        if self.selection.is_some() || self.active.is_some() || self.popover.is_some() {
+        if self.selection.is_some() || !self.active.is_empty() || self.popover.is_some() {
             self.close_card();
             self.selection = None;
-            self.active = None;
+            self.active.clear();
             cx.notify();
         }
     }
@@ -1707,25 +1713,6 @@ impl Reader {
         Some((anchor, card))
     }
 
-    /// The newest highlight under a page point.
-    fn highlight_at(&self, page: usize, x: f32, y: f32) -> Option<String> {
-        self.annotations
-            .iter()
-            .rev()
-            .filter(|annotation| {
-                annotation.kind == AnnotationKind::Highlight
-                    && annotation.page_index as usize == page
-            })
-            .find(|annotation| {
-                annotation.quads.iter().any(|quad| {
-                    let line = markup::quad_rect(quad);
-                    (line.left..=line.right).contains(&x)
-                        && (line.bottom - HIT_SLOP..=line.top + HIT_SLOP).contains(&y)
-                })
-            })
-            .map(|annotation| annotation.id.clone())
-    }
-
     /// The selected characters, when the selection is not empty.
     fn selected(&self) -> Option<(usize, Arc<Vec<TextChar>>, Range<usize>)> {
         let selection = self.selection?;
@@ -1744,21 +1731,23 @@ impl Reader {
     /// clicked highlight.
     pub fn pick(&mut self, swatch: usize, cx: &mut Context<Self>) {
         cx.set_global(LastColor(swatch));
-        let Some(id) = self.active.clone() else {
+        if self.active.is_empty() {
             self.highlight(swatch, cx);
             return;
-        };
+        }
         let patch = AnnotationPatch {
             color: Some(markup::SWATCHES[swatch].hex.to_string()),
             comment: None,
         };
-        match self.engine.update_annotation(&id, &patch) {
-            Ok(updated) => {
-                if let Some(old) = self.annotations.iter_mut().find(|old| old.id == id) {
-                    *old = updated;
+        for id in &self.active {
+            match self.engine.update_annotation(id, &patch) {
+                Ok(updated) => {
+                    if let Some(old) = self.annotations.iter_mut().find(|old| &old.id == id) {
+                        *old = updated;
+                    }
                 }
+                Err(error) => eprintln!("paper-app: cannot change the highlight: {error}"),
             }
-            Err(error) => eprintln!("paper-app: cannot change the highlight: {error}"),
         }
         cx.emit(ReaderEvent::AnnotationsChanged);
         cx.notify();
@@ -1811,14 +1800,63 @@ impl Reader {
         cx.notify();
     }
 
-    pub fn remove_highlight(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.active.take() else {
-            return;
-        };
-        match self.engine.delete_annotation(&id) {
-            Ok(()) => self.annotations.retain(|annotation| annotation.id != id),
-            Err(error) => eprintln!("paper-app: cannot remove the highlight: {error}"),
+    /// The highlights Remove takes away: the clicked one, or those the
+    /// selection touches.
+    fn picked_highlights(&self) -> Vec<String> {
+        match self.selected() {
+            Some((page, chars, range)) => {
+                markup::highlights_on(&self.annotations, page, &chars[range])
+            }
+            None => self.active.clone(),
         }
+    }
+
+    /// Removes the picked highlights. A comment is text the user wrote, so
+    /// one with a comment goes only after a yes.
+    pub fn remove_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.picked_highlights();
+        let comments: Vec<String> = self
+            .annotations
+            .iter()
+            .filter(|annotation| ids.contains(&annotation.id))
+            .filter_map(|annotation| annotation.comment.as_deref())
+            .map(|comment| format!("\u{201c}{}\u{201d}", comment.trim()))
+            .collect();
+        if comments.is_empty() {
+            self.delete_highlights(&ids, cx);
+            return;
+        }
+        let title = match (ids.len(), comments.len()) {
+            (1, _) => "Remove the highlight and its comment?".to_string(),
+            (count, 1) => format!("Remove {count} highlights and a comment?"),
+            (count, comments) => format!("Remove {count} highlights and {comments} comments?"),
+        };
+        let this = cx.entity().downgrade();
+        crate::paper_dialogs::confirm(
+            title,
+            format!(
+                "{}\n\nYou can\u{2019}t undo this action.",
+                comments.join("\n")
+            ),
+            "Remove",
+            ButtonVariant::Danger,
+            window,
+            cx,
+            move |_, cx| {
+                _ = this.update(cx, |reader, cx| reader.delete_highlights(&ids, cx));
+            },
+        );
+    }
+
+    fn delete_highlights(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        for id in ids {
+            match self.engine.delete_annotation(id) {
+                Ok(()) => self.annotations.retain(|annotation| &annotation.id != id),
+                Err(error) => eprintln!("paper-app: cannot remove the highlight: {error}"),
+            }
+        }
+        self.active.clear();
+        self.selection = None;
         cx.emit(ReaderEvent::AnnotationsChanged);
         cx.notify();
     }
@@ -1897,7 +1935,7 @@ impl Reader {
                 let stroke = markup::stroke(*line, &annotation.id, at, color, over);
                 place(over, stroke.into_any_element());
             }
-            if self.active.as_deref() == Some(annotation.id.as_str()) {
+            if self.active.first() == Some(&annotation.id) {
                 let target = BarTarget::Highlight {
                     color: annotation.color.clone(),
                 };
@@ -1939,7 +1977,8 @@ impl Reader {
             let color = cx.theme().selection;
             selection.extend(lines.iter().map(|line| mark(*line, color)));
             if self.pressed.is_none() {
-                bar = union(&lines).map(|bounds| (bounds, BarTarget::Selection));
+                let highlights = self.picked_highlights().len();
+                bar = union(&lines).map(|bounds| (bounds, BarTarget::Selection { highlights }));
             }
         }
         PageMarks {
@@ -2089,7 +2128,8 @@ impl Reader {
         // The bar acts on the pane in use, as its keys do.
         let bar = bar.filter(|_| self.pane.active);
         let card = self.page_card(index, &|line| to_box(line, size, page_box), cx);
-        // The pointing hand over what has a card on click or hover.
+        // The pointing hand over what a click opens: a card, or the bar of a
+        // highlight.
         let citations = match &self.references {
             ReferenceList::Read(references) => references
                 .citations
@@ -2106,6 +2146,7 @@ impl Reader {
             .flatten()
             .flat_map(|(lines, _)| lines.iter().copied())
             .chain(citations)
+            .chain(markup::lines(&self.annotations, index))
             .map(|line| {
                 let line = to_box(line, size, page_box);
                 div()
@@ -2383,6 +2424,13 @@ impl Render for Reader {
                 )
                 .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
                 .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_next(false, cx)))
+                .on_action(cx.listener(|this, _: &RemoveHighlight, window, cx| {
+                    if this.focus.is_focused(window) && !this.picked_highlights().is_empty() {
+                        this.remove_highlight(window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
                 .child(
                     div()
@@ -2496,7 +2544,7 @@ impl ScrollbarHandle for PageScroll {
 }
 
 /// True when `(x, y)` is inside `area`, both in PDF user space.
-fn contains(area: Rect, x: f32, y: f32) -> bool {
+pub fn contains(area: Rect, x: f32, y: f32) -> bool {
     (area.left..=area.right).contains(&x) && (area.bottom..=area.top).contains(&y)
 }
 

@@ -271,32 +271,24 @@ pub fn confirm_delete(
     cx: &mut App,
     on_delete: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    let title = SharedString::from(format!("Delete \u{201c}{name}\u{201d}?"));
-    let description = description.into();
-    let on_delete = std::rc::Rc::new(on_delete);
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let on_delete = on_delete.clone();
-        alert
-            .confirm()
-            .width(metrics::CONFIRM_WIDTH)
-            .text_prose()
-            .title(title.clone())
-            .description(description.clone())
-            .ok_text("Delete")
-            .ok_variant(ButtonVariant::Danger)
-            .on_ok(move |_, window, cx| {
-                on_delete(window, cx);
-                true
-            })
-    });
+    confirm(
+        format!("Delete \u{201c}{name}\u{201d}?"),
+        description,
+        "Delete",
+        ButtonVariant::Danger,
+        window,
+        cx,
+        on_delete,
+    );
 }
 
 /// Asks before a change the user should see first, such as merging
-/// papers. `ok` is the primary button; Cancel is one Escape away.
+/// papers. `ok` is the button that does it; Cancel is one Escape away.
 pub fn confirm(
     title: impl Into<SharedString>,
     description: impl Into<SharedString>,
     ok: &'static str,
+    variant: ButtonVariant,
     window: &mut Window,
     cx: &mut App,
     on_ok: impl Fn(&mut Window, &mut App) + 'static,
@@ -312,6 +304,7 @@ pub fn confirm(
             .title(title.clone())
             .description(description.clone())
             .ok_text(ok)
+            .ok_variant(variant)
             .on_ok(move |_, window, cx| {
                 on_ok(window, cx);
                 true

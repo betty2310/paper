@@ -9,10 +9,10 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{PagePoint, Quad};
-use paper_pdf::Rect;
+use paper_engine::{Annotation, AnnotationKind, PagePoint, Quad};
+use paper_pdf::{Rect, TextChar};
 
-use crate::reader::Reader;
+use crate::reader::{Reader, RemoveHighlight, contains};
 
 pub struct Swatch {
     pub name: &'static str,
@@ -90,6 +90,64 @@ pub fn quad_rect(quad: &Quad) -> Rect {
         bottom: ys.into_iter().fold(f32::INFINITY, f32::min),
         top: ys.into_iter().fold(f32::NEG_INFINITY, f32::max),
     }
+}
+
+/// A click this close above or below a highlight's line still hits it, in
+/// points.
+const HIT_SLOP: f32 = 2.;
+
+/// The highlights of a page, oldest first.
+fn on_page(
+    annotations: &[Annotation],
+    page: usize,
+) -> impl DoubleEndedIterator<Item = &Annotation> {
+    annotations.iter().filter(move |annotation| {
+        annotation.kind == AnnotationKind::Highlight && annotation.page_index as usize == page
+    })
+}
+
+/// The box of every highlighted line of a page.
+pub fn lines(annotations: &[Annotation], page: usize) -> impl Iterator<Item = Rect> {
+    on_page(annotations, page).flat_map(|highlight| highlight.quads.iter().map(quad_rect))
+}
+
+/// The newest highlight under a page point, then the others there in its
+/// color. Those look like one highlight, so a click picks all of them.
+pub fn highlights_at(annotations: &[Annotation], page: usize, x: f32, y: f32) -> Vec<String> {
+    let mut under = on_page(annotations, page)
+        .rev()
+        .filter(|highlight| {
+            highlight.quads.iter().map(quad_rect).any(|line| {
+                let line = Rect {
+                    bottom: line.bottom - HIT_SLOP,
+                    top: line.top + HIT_SLOP,
+                    ..line
+                };
+                contains(line, x, y)
+            })
+        })
+        .peekable();
+    let color = under.peek().map(|newest| newest.color.clone());
+    under
+        .filter(|highlight| Some(&highlight.color) == color.as_ref())
+        .map(|highlight| highlight.id.clone())
+        .collect()
+}
+
+/// The highlights with a character of `chars` in them. The middle of a
+/// character counts, because the boxes of two lines can overlap.
+pub fn highlights_on(annotations: &[Annotation], page: usize, chars: &[TextChar]) -> Vec<String> {
+    on_page(annotations, page)
+        .filter(|highlight| {
+            highlight.quads.iter().map(quad_rect).any(|line| {
+                chars
+                    .iter()
+                    .filter_map(|c| c.rect)
+                    .any(|c| contains(line, (c.left + c.right) / 2., (c.bottom + c.top) / 2.))
+            })
+        })
+        .map(|highlight| highlight.id.clone())
+        .collect()
 }
 
 /// Random numbers for a stroke's shape, the same ones every time for the
@@ -289,13 +347,14 @@ fn paint_stroke(
 /// What the bar edits.
 #[derive(Clone, PartialEq)]
 pub enum BarTarget {
-    /// The dots highlight the selection; Copy copies it.
-    Selection,
+    /// The dots highlight the selection; Copy copies it. The trash removes
+    /// the highlights the selection touches, if any.
+    Selection { highlights: usize },
     /// The dots recolor the highlight; the trash removes it.
     Highlight { color: String },
 }
 
-/// Five color dots, a divider, and Copy or Remove, in a small card.
+/// Five color dots, a divider, and Copy, Remove, or both, in a small card.
 pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
     let theme = cx.theme();
     let (accent, separator, hover_ring) =
@@ -304,9 +363,12 @@ pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
         BarTarget::Highlight { color } => SWATCHES
             .iter()
             .position(|swatch| swatch.hex.eq_ignore_ascii_case(color)),
-        BarTarget::Selection => None,
+        BarTarget::Selection { .. } => None,
     };
-    let highlighting = *target == BarTarget::Selection;
+    let (highlighting, highlights) = match target {
+        BarTarget::Selection { highlights } => (true, *highlights),
+        BarTarget::Highlight { .. } => (false, 1),
+    };
     let dots = SWATCHES.iter().enumerate().map(|(index, swatch)| {
         let group = SharedString::from(format!("swatch-{index}"));
         let (label, tip) = if highlighting {
@@ -358,21 +420,27 @@ pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
             )
             .test_support()
     });
-    let action = match target {
-        BarTarget::Selection => Button::new("markup-copy")
+    let copy = highlighting.then(|| {
+        Button::new("markup-copy")
             .label("Copy")
             .tooltip("Copy the selected text")
             .ghost()
             .small()
-            .on_click(cx.listener(|reader, _, _, cx| reader.copy(cx))),
-        BarTarget::Highlight { .. } => Button::new("markup-remove")
+            .on_click(cx.listener(|reader, _, _, cx| reader.copy(cx)))
+    });
+    let remove = (highlights > 0).then(|| {
+        let label = match highlights {
+            1 => "Remove the highlight".to_string(),
+            count => format!("Remove {count} highlights"),
+        };
+        Button::new("markup-remove")
             .icon(crate::icons::trash())
-            .tooltip("Remove the highlight")
+            .tooltip_with_action(label, &RemoveHighlight, Some(crate::reader::KEY_CONTEXT))
             .ghost()
             .small()
             .text_color(cx.theme().danger)
-            .on_click(cx.listener(|reader, _, _, cx| reader.remove_highlight(cx))),
-    };
+            .on_click(cx.listener(|reader, _, window, cx| reader.remove_highlight(window, cx)))
+    });
     div()
         .id("markup-bar")
         .occlude()
@@ -394,7 +462,8 @@ pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
                 .h(metrics::DOT)
                 .bg(separator),
         )
-        .child(action)
+        .children(copy)
+        .children(remove)
 }
 
 pub mod metrics {
@@ -411,4 +480,85 @@ pub mod metrics {
     pub const RING: Pixels = HAIR;
     /// A highlight over a dark fill: enough to see, and the text shows.
     pub const OVER_INK: f32 = 0.45;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use paper_engine::{Annotation, AnnotationKind, PageRect};
+    use paper_pdf::{Rect, TextChar};
+
+    use super::{SWATCHES, highlights_at, highlights_on, quad};
+
+    fn line(left: f32, bottom: f32, right: f32) -> Rect {
+        Rect {
+            left,
+            bottom,
+            right,
+            top: bottom + 12.,
+        }
+    }
+
+    fn highlight(id: &str, page_index: i32, swatch: usize, line: Rect) -> Annotation {
+        Annotation {
+            id: id.to_string(),
+            attachment_id: String::new(),
+            kind: AnnotationKind::Highlight,
+            page_index,
+            quads: vec![quad(line)],
+            rect: PageRect {
+                x0: 0.,
+                y0: 0.,
+                x1: 0.,
+                y1: 0.,
+            },
+            color: SWATCHES[swatch].hex.to_string(),
+            selected_text: None,
+            comment: None,
+            created_at: SystemTime::UNIX_EPOCH,
+            modified_at: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    /// Two copies of a highlight look like one, so removing it must take
+    /// both. A highlight in another color shows, and stays.
+    #[test]
+    fn a_click_picks_the_copies_under_a_highlight() {
+        let annotations = [
+            highlight("first", 0, 0, line(10., 100., 90.)),
+            highlight("other color", 0, 2, line(10., 100., 60.)),
+            highlight("copy", 0, 0, line(14., 100., 96.)),
+            highlight("other page", 1, 0, line(10., 100., 90.)),
+        ];
+        assert_eq!(highlights_at(&annotations, 0, 50., 105.), ["copy", "first"]);
+        // Only the copy reaches this far.
+        assert_eq!(highlights_at(&annotations, 0, 94., 105.), ["copy"]);
+        assert!(highlights_at(&annotations, 0, 50., 130.).is_empty());
+    }
+
+    /// The boxes of lines 10 pt apart overlap by 2 pt, and a selection on
+    /// one line must not pick a highlight on the next.
+    #[test]
+    fn a_selection_picks_only_the_highlights_it_touches() {
+        let annotations = [
+            highlight("same line", 0, 0, line(40., 100., 90.)),
+            highlight("line below", 0, 0, line(10., 90., 90.)),
+            highlight("other page", 1, 0, line(40., 100., 90.)),
+        ];
+        let letters = |from: f32, count: usize| -> Vec<TextChar> {
+            (0..count)
+                .map(|at| from + 6. * at as f32)
+                .map(|left| TextChar {
+                    ch: 'x',
+                    rect: Some(line(left, 100., left + 6.)),
+                })
+                .collect()
+        };
+        assert_eq!(
+            highlights_on(&annotations, 0, &letters(10., 6)),
+            ["same line"]
+        );
+        assert!(highlights_on(&annotations, 0, &letters(10., 5)).is_empty());
+    }
 }
