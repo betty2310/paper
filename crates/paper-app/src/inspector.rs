@@ -122,28 +122,41 @@ pub fn inspector(
         .filter(|pages| *pages > 0);
     // The venue, the year, and the links run on as one line that wraps
     // between them.
+    let (doi, arxiv) = (fields.doi.clone(), fields.arxiv_id.clone());
     let mut source = Vec::new();
     if !venue.is_empty() {
-        source.push(div().child(venue).into_any_element());
+        // The dot is in the text, so it stays after the last word of a venue
+        // that takes two lines.
+        let dot = if doi.is_some() || arxiv.is_some() {
+            " \u{b7}"
+        } else {
+            ""
+        };
+        source.push(
+            div()
+                .max_w_full()
+                .child(format!("{venue}{dot}"))
+                .into_any_element(),
+        );
     }
-    if let Some(doi) = fields.doi.clone() {
+    if let Some(doi) = doi {
         let url = format!("https://doi.org/{doi}");
-        source.push(link_line("doi", doi, url).into_any_element());
+        source.push(
+            div()
+                .max_w_full()
+                .flex()
+                .gap(metrics::TIGHT)
+                .child(link_line("doi", doi, url))
+                .when(arxiv.is_some(), |link| link.child("\u{b7}"))
+                .into_any_element(),
+        );
     }
-    if let Some(arxiv) = fields.arxiv_id.clone() {
+    if let Some(arxiv) = arxiv {
         let url = format!("https://arxiv.org/abs/{arxiv}");
-        source.push(link_line("arxiv", format!("arXiv:{arxiv}"), url).into_any_element());
+        let link = link_line("arxiv", format!("arXiv:{arxiv}"), url);
+        source.push(div().max_w_full().child(link).into_any_element());
     }
     let has_source = !source.is_empty();
-    let last = source.len().saturating_sub(1);
-    let source = source.into_iter().enumerate().map(|(index, part)| {
-        div()
-            .max_w_full()
-            .flex()
-            .gap(metrics::TIGHT)
-            .child(part)
-            .when(index < last, |part| part.child("\u{b7}"))
-    });
 
     let mut panel =
         div()
