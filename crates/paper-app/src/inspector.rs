@@ -54,7 +54,6 @@ pub fn inspector(
         theme.primary,
         theme.warning,
     );
-    let dark = theme.is_dark();
     let fields = &detail.fields;
     let section = |label: &'static str, cx: &App| {
         div()
@@ -353,7 +352,9 @@ pub fn inspector(
             .flex_wrap()
             .gap(metrics::TIGHT)
             .children(detail.tags.iter().map(|tag| {
-                let color = tag.color.as_deref().and_then(parse_hex).unwrap_or(muted);
+                let color = crate::theme::tag_color(tag.color.as_deref(), cx).unwrap_or(muted);
+                let chip =
+                    crate::theme::chip_surface(cx).blend(color.opacity(crate::theme::CHIP_TINT));
                 div()
                     .h(metrics::CHIP_HEIGHT)
                     .px(metrics::GAP)
@@ -361,8 +362,8 @@ pub fn inspector(
                     .items_center()
                     .rounded_full()
                     .text_small()
-                    .bg(color.opacity(0.16))
-                    .text_color(chip_text(color, dark))
+                    .bg(chip)
+                    .text_color(crate::theme::chip_text(color, chip, cx))
                     .child(tag.name.clone())
             }))
     }));
@@ -697,16 +698,6 @@ pub fn parse_hex(text: &str) -> Option<Hsla> {
         .then(|| u32::from_str_radix(digits, 16).ok())
         .flatten()
         .map(|value| rgb(value).into())
-}
-
-/// A tag's name on its chip: the tag color, moved toward black in Light Mode
-/// and toward white in Dark Mode, so even yellow reads.
-fn chip_text(color: Hsla, dark: bool) -> Hsla {
-    if dark {
-        color.blend(white().opacity(0.35))
-    } else {
-        color.blend(black().opacity(0.45))
-    }
 }
 
 #[cfg(test)]

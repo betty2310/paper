@@ -190,7 +190,7 @@ impl CommandPalette {
         let (commands, place) = if context.beside {
             (Vec::new(), OpenIn::Beside)
         } else {
-            (commands(&engine, &context), OpenIn::Tab)
+            (commands(&engine, &context, cx), OpenIn::Tab)
         };
         let mut palette = Self {
             engine,
@@ -541,7 +541,7 @@ fn action(label: &str, icon: impl Into<Icon>, action: impl Action) -> PaletteCom
 }
 
 /// Every command the window can run now.
-fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
+fn commands(engine: &Engine, context: &PaletteContext, cx: &App) -> Vec<PaletteCommand> {
     fn go_to(label: String, glyph: Glyph, scope: Scope) -> PaletteCommand {
         PaletteCommand {
             label: label.into(),
@@ -632,7 +632,7 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
     let collections = engine.collection_tree().unwrap_or_default();
     let tags = engine.tags().unwrap_or_default();
     if let Some(paper) = &context.paper {
-        commands.extend(paper_commands(paper, &collections, &tags));
+        commands.extend(paper_commands(paper, &collections, &tags, cx));
     }
     commands.extend(scope_commands(&context.scope, &collections, &tags));
     commands.extend(collections.into_iter().map(|node| {
@@ -643,7 +643,7 @@ fn commands(engine: &Engine, context: &PaletteContext) -> Vec<PaletteCommand> {
         )
     }));
     commands.extend(tags.into_iter().map(|tag| {
-        let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
+        let color = crate::theme::tag_color(tag.color.as_deref(), cx);
         go_to(
             format!("Go to Tag: {}", tag.name),
             Glyph::Dot(color),
@@ -664,6 +664,7 @@ fn paper_commands(
     paper: &ItemRow,
     collections: &[CollectionNode],
     tags: &[Tag],
+    cx: &App,
 ) -> Vec<PaletteCommand> {
     fn change(label: String, glyph: Glyph, change: Membership) -> PaletteCommand {
         PaletteCommand {
@@ -755,7 +756,7 @@ fn paper_commands(
         } else {
             format!("Remove Tag: {}", tag.name)
         };
-        let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
+        let color = crate::theme::tag_color(tag.color.as_deref(), cx);
         commands.push(change(
             label,
             Glyph::Dot(color),

@@ -14,6 +14,8 @@ use std::rc::Rc;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::*;
 
+use crate::inspector::parse_hex;
+
 /// The text steps of `docs/UI.md`. Each sets the size with its line height,
 /// so a font picked in Settings cannot change the height of a row.
 pub trait TypeScale: Styled {
@@ -70,7 +72,8 @@ pub mod metrics {
     /// or `LIBRARY_PADDING` and the card gaps for the library's own air.
     pub const HAIR: Pixels = px(2.);
     pub const TIGHT: Pixels = px(4.);
-    /// Above and below the lines of a row that holds several.
+    /// Between the sidebar's tag chips, and above and below the lines of a row
+    /// that holds several.
     pub const SNUG: Pixels = px(6.);
     pub const GAP: Pixels = px(8.);
     /// Inside a card, and the end of a row from the pane's edge.
@@ -140,6 +143,9 @@ pub mod metrics {
     /// Icons beside small text.
     pub const ICON_SMALL: Pixels = px(12.);
     pub const SIDEBAR_ROW_HEIGHT: Pixels = px(28.);
+    /// From the sidebar's edge to the tags' chips. A chip's round end looks
+    /// further in than it is, so it starts a little before the header.
+    pub const TAGS_INSET: Pixels = px(14.);
     /// A paper dragged to a collection: its pill, below and to the right
     /// of the pointer.
     pub const DRAG_PILL_OFFSET: gpui_kit::Point<Pixels> = gpui_kit::Point {
@@ -300,9 +306,10 @@ pub mod metrics {
     }
 }
 
-/// The colors a tag can take, by name. They are data, not part of a theme:
-/// the library stores the `#RRGGBB` value, and these are the values the
-/// Swift app stored, so a tag keeps its color in both apps.
+/// The colors a tag can take, by name. The library stores the `#RRGGBB`
+/// value, and these are the values the Swift app stored, so a tag keeps its
+/// color in both apps. A tag shows in the theme's color of the same name
+/// ([`tag_color`]).
 pub const TAG_COLORS: [(&str, &str); 8] = [
     ("Red", "#D25F55"),
     ("Orange", "#DE8A3E"),
@@ -313,6 +320,71 @@ pub const TAG_COLORS: [(&str, &str); 8] = [
     ("Purple", "#8C6CC6"),
     ("Pink", "#D3699A"),
 ];
+
+/// The theme's colors for tags, in the order of `TAG_COLORS`.
+#[derive(Clone)]
+struct TagColors([Hsla; TAG_COLORS.len()]);
+
+impl Global for TagColors {}
+
+/// How a tag with this stored color shows in the theme. A color that is not
+/// in `TAG_COLORS` shows as it is.
+pub fn tag_color(stored: Option<&str>, cx: &App) -> Option<Hsla> {
+    let stored = stored?;
+    TAG_COLORS
+        .iter()
+        .position(|(_, hex)| hex.eq_ignore_ascii_case(stored))
+        .map(|index| cx.global::<TagColors>().0[index])
+        .or_else(|| parse_hex(stored))
+}
+
+/// What a tag's chip tints. A light theme's is brighter than the side panels,
+/// so the chip is a clean pastel.
+pub fn chip_surface(cx: &App) -> Hsla {
+    let theme = cx.global::<Theme>();
+    if theme.mode.is_dark() {
+        theme.colors.sidebar
+    } else {
+        raised(cx)
+    }
+}
+
+/// A tag's name on its chip: the tag's color, moved toward black in Light
+/// Mode and toward white in Dark Mode only as far as it takes to read.
+pub fn chip_text(color: Hsla, chip: Hsla, cx: &App) -> Hsla {
+    let end = if cx.global::<Theme>().mode.is_dark() {
+        white()
+    } else {
+        black()
+    };
+    (0..=20)
+        .map(|step| color.blend(end.opacity(step as f32 / 20.)))
+        .find(|text| contrast(*text, chip) >= TEXT_CONTRAST)
+        .unwrap_or(end)
+}
+
+/// The least contrast of small text that WCAG calls readable.
+const TEXT_CONTRAST: f32 = 4.5;
+
+/// The WCAG contrast ratio of two opaque colors, from 1 to 21.
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let luminance = |color: Hsla| {
+        let color = color.to_rgb();
+        let linear = |part: f32| {
+            if part <= 0.04045 {
+                part / 12.92
+            } else {
+                ((part + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// How much of a tag's color its chip has.
+pub const CHIP_TINT: f32 = 0.2;
 
 /// The font families the user picked in Settings, `None` for the system's.
 #[derive(Default, Clone, PartialEq)]
@@ -439,7 +511,7 @@ impl ThemeChoice {
 
 /// Every theme of `themes.json`, in its order. Each mode's first theme is
 /// its default: Misty Forest and Orchard Breeze, Eldir's defaults.
-struct Themes(Vec<Rc<ThemeConfig>>);
+struct Themes(Vec<(Rc<ThemeConfig>, TagColors)>);
 
 impl Global for Themes {}
 
@@ -452,22 +524,27 @@ impl Themes {
             themes
                 .iter()
                 .map(|theme| {
-                    Rc::new(
-                        serde_json::from_value(theme.clone())
-                            .expect("themes.json holds theme configs"),
-                    )
+                    let config = serde_json::from_value(theme.clone())
+                        .expect("themes.json holds theme configs");
+                    let tags = TAG_COLORS.map(|(name, _)| {
+                        theme["tags"][name]
+                            .as_str()
+                            .and_then(parse_hex)
+                            .expect("each theme has a color for each tag color")
+                    });
+                    (Rc::new(config), TagColors(tags))
                 })
                 .collect(),
         )
     }
 
-    fn of_mode(&self, mode: ThemeMode) -> impl Iterator<Item = &Rc<ThemeConfig>> {
-        self.0.iter().filter(move |theme| theme.mode == mode)
+    fn of_mode(&self, mode: ThemeMode) -> impl Iterator<Item = &(Rc<ThemeConfig>, TagColors)> {
+        self.0.iter().filter(move |(theme, _)| theme.mode == mode)
     }
 
-    fn find(&self, name: Option<&str>, mode: ThemeMode) -> Rc<ThemeConfig> {
+    fn find(&self, name: Option<&str>, mode: ThemeMode) -> (Rc<ThemeConfig>, TagColors) {
         self.of_mode(mode)
-            .find(|theme| Some(theme.name.as_ref()) == name)
+            .find(|(theme, _)| Some(theme.name.as_ref()) == name)
             .or_else(|| self.of_mode(mode).next())
             .expect("themes.json has a light and a dark theme")
             .clone()
@@ -483,7 +560,7 @@ pub fn theme_names(dark: bool, cx: &mut App) -> Vec<SharedString> {
     };
     themes(cx)
         .of_mode(mode)
-        .map(|theme| theme.name.clone())
+        .map(|(theme, _)| theme.name.clone())
         .collect()
 }
 
@@ -549,9 +626,10 @@ fn apply(cx: &mut App) {
     let system = cx.try_global::<SystemDark>().is_some_and(|system| system.0);
     let dark = choice.dark.unwrap_or(system);
     let themes = themes(cx);
-    let light = themes.find(choice.light_theme.as_deref(), ThemeMode::Light);
-    let dark_theme = themes.find(choice.dark_theme.as_deref(), ThemeMode::Dark);
+    let (light, light_tags) = themes.find(choice.light_theme.as_deref(), ThemeMode::Light);
+    let (dark_theme, dark_tags) = themes.find(choice.dark_theme.as_deref(), ThemeMode::Dark);
     cx.set_global(Applied(dark));
+    cx.set_global(if dark { dark_tags } else { light_tags });
     // `Theme::change` loads the colors of the mode's config again, also when
     // the mode stays the same.
     Theme::update(cx, |theme| {
@@ -591,5 +669,26 @@ fn load_system_serif(cx: &mut App) {
             }
         }
         Err(error) => eprintln!("paper-app: cannot read {NEW_YORK}: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TAG_COLORS, Themes};
+
+    #[test]
+    fn every_theme_tells_the_tag_colors_apart() {
+        // `load` panics when a theme lacks a tag color.
+        for (theme, tags) in Themes::load().0 {
+            for (index, color) in tags.0.iter().enumerate() {
+                let same = tags.0[..index].iter().position(|other| other == color);
+                assert_eq!(
+                    same.map(|same| (TAG_COLORS[same].0, TAG_COLORS[index].0)),
+                    None,
+                    "{}",
+                    theme.name
+                );
+            }
+        }
     }
 }

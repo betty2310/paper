@@ -15,6 +15,7 @@ mod presentation;
 pub use panes::OpenIn;
 use panes::{ReaderTab, tab_title};
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -28,7 +29,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{Icon, Sizable as _, TitleBar, WindowExt as _};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
@@ -213,6 +214,13 @@ struct NameField {
     _events: Subscription,
 }
 
+/// The field over the sidebar's tags. Only the tags whose names hold its text
+/// show.
+struct TagFilter {
+    input: Entity<InputState>,
+    _events: Subscription,
+}
+
 /// The side panels as the settings keep them: the sidebar, then the inspector.
 #[derive(Clone, Copy, PartialEq)]
 struct Panels {
@@ -271,6 +279,8 @@ pub struct Workspace {
     /// The name field of a collection the user adds, or of the collection
     /// or tag the user renames.
     name_field: Option<NameField>,
+    /// The field that filters the sidebar's tags by name, while it shows.
+    tag_filter: Option<TagFilter>,
     rows: Vec<layout::Row>,
     /// The center width the rows were made for.
     rows_width: f32,
@@ -457,6 +467,7 @@ impl Workspace {
             view: LibraryView::Grid,
             list_scroll: UniformListScrollHandle::new(),
             name_field: None,
+            tag_filter: None,
             rows: Vec::new(),
             rows_width: 0.,
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -1255,7 +1266,7 @@ impl Workspace {
                 self.previews
                     .update(cx, |previews, cx| previews.picture(id, cx))
             });
-            let labels = self.labels(item);
+            let labels = self.labels(item, cx);
             let menu = self.paper_menu(&item.id, cx);
             let id = item.id.clone();
             line = line.child(
@@ -1294,10 +1305,11 @@ impl Workspace {
         line.into_any_element()
     }
 
-    /// The names of the item's collections and tags, in the sidebar's order.
+    /// The names of the item's collections, in the sidebar's order, and of
+    /// its tags, in alphabetical order.
     /// The collection or tag the library shows is left out, since every
     /// paper in it would repeat it.
-    fn labels(&self, item: &ItemRow) -> cards::Labels {
+    fn labels(&self, item: &ItemRow, cx: &App) -> cards::Labels {
         let shown = |id: &str| match &self.query.scope {
             Scope::Collection { id: scope } | Scope::Tag { id: scope } => scope == id,
             _ => false,
@@ -1314,7 +1326,7 @@ impl Workspace {
                 .iter()
                 .filter(|tag| item.tag_ids.contains(&tag.id) && !shown(&tag.id))
                 .map(|tag| {
-                    let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
+                    let color = crate::theme::tag_color(tag.color.as_deref(), cx);
                     (tag.name.clone().into(), color)
                 })
                 .collect(),
@@ -1335,30 +1347,35 @@ impl Workspace {
                 this.drop_on_paper(&id, paths, window, cx)
             }))
             .child(
-                cards::list_row(item, &self.labels(item), self.selected == Some(index), cx)
-                    // A PDF dropped on a paper without one is attached to it.
-                    .when(!has_pdf, |row| {
-                        row.drag_over::<ExternalPaths>(move |row, _, _, _| row.bg(drop_target))
-                    })
-                    .id(index)
-                    .role(Role::ListItem)
-                    .aria_label(item.title.clone())
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                cards::list_row(
+                    item,
+                    &self.labels(item, cx),
+                    self.selected == Some(index),
+                    cx,
+                )
+                // A PDF dropped on a paper without one is attached to it.
+                .when(!has_pdf, |row| {
+                    row.drag_over::<ExternalPaths>(move |row, _, _, _| row.bg(drop_target))
+                })
+                .id(index)
+                .role(Role::ListItem)
+                .aria_label(item.title.clone())
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    this.selected = Some(index);
+                    if event.click_count() == 2 {
+                        this.open(index, cx);
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| {
                         this.selected = Some(index);
-                        if event.click_count() == 2 {
-                            this.open(index, cx);
-                        }
                         cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| {
-                            this.selected = Some(index);
-                            cx.notify();
-                        }),
-                    )
-                    .on_drag(DraggedPaper::of(item), DraggedPaper::view)
-                    .test_support(),
+                    }),
+                )
+                .on_drag(DraggedPaper::of(item), DraggedPaper::view)
+                .test_support(),
             )
             .context_menu(menu)
             .occlude(true)
@@ -1795,13 +1812,12 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let scope_row = |id: ElementId,
                          icon: Lucide,
-                         tint: Option<Hsla>,
                          label: SharedString,
                          count: usize,
                          scope: Scope,
                          depth: i64| {
             let selected = self.query.scope == scope;
-            sidebar_row(id, Some(icon), tint, label, selected, depth, cx)
+            sidebar_row(id, Some(icon), label, selected, depth, cx)
                 .child(count_label(count, muted))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope.clone(), cx)))
                 .test_support()
@@ -1813,8 +1829,8 @@ impl Workspace {
         let renaming =
             |scope: &Scope| matches!(field, Some((Naming::Rename(renamed), _)) if renamed == scope);
         // Escape drops the name.
-        let field_row = |input, icon, tint, depth| {
-            name_field_row(input, icon, tint, depth, cx)
+        let escapable = |field: Div| {
+            field
                 // The field's own Escape, which would clear its selection.
                 .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                     cx.stop_propagation();
@@ -1822,6 +1838,7 @@ impl Workspace {
                 }))
                 .into_any_element()
         };
+        let field_row = |input, icon, depth| escapable(name_field_row(input, icon, depth, cx));
         // A new collection's field shows where the collection will: after
         // the last collection in its parent.
         let new_collection_at = match field {
@@ -1845,7 +1862,7 @@ impl Workspace {
                 && at == index
                 && let Some((_, input)) = field
             {
-                collections.push(field_row(input, Lucide::Folder, None, depth));
+                collections.push(field_row(input, Lucide::Folder, depth));
             }
             let scope = Scope::Collection {
                 id: node.id.clone(),
@@ -1857,7 +1874,7 @@ impl Workspace {
             };
             if renaming(&scope) {
                 if let Some((_, input)) = field {
-                    collections.push(field_row(input, icon, None, node.depth));
+                    collections.push(field_row(input, icon, node.depth));
                 }
                 continue;
             }
@@ -1872,7 +1889,6 @@ impl Workspace {
                 scope_row(
                     ElementId::Name(format!("collection-{id}").into()),
                     icon,
-                    None,
                     node.name.clone().into(),
                     node.item_count.max(0) as usize,
                     scope,
@@ -1890,17 +1906,32 @@ impl Workspace {
             && at == self.collections.len()
             && let Some((_, input)) = field
         {
-            collections.push(field_row(input, Lucide::Folder, None, depth));
+            collections.push(field_row(input, Lucide::Folder, depth));
         }
-        let tags = self.tags.iter().map(|tag| {
-            let scope = Scope::Tag { id: tag.id.clone() };
-            // A tag's own color tints its icon; a tag without one keeps
-            // the row's color.
-            let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
+        let filter = self.tag_filter.as_ref().map(|filter| &filter.input);
+        let wanted = filter.map_or(String::new(), |input| {
+            input.read(cx).value().trim().to_lowercase()
+        });
+        let mut tags: Vec<(&Tag, Scope)> = self
+            .tags
+            .iter()
+            .map(|tag| (tag, Scope::Tag { id: tag.id.clone() }))
+            // The tag being renamed shows whatever the filter, since its
+            // field is in its chip.
+            .filter(|(tag, scope)| tag.name.to_lowercase().contains(&wanted) || renaming(scope))
+            .collect();
+        // The engine lists tags by name, and tags with as many papers stay
+        // in that order.
+        tags.sort_by_key(|(tag, _)| Reverse(tag.item_count));
+        let no_match = tags.is_empty();
+        let tags = tags.into_iter().map(|(tag, scope)| {
+            let color = crate::theme::tag_color(tag.color.as_deref(), cx).unwrap_or(muted);
+            let count = tag.item_count.max(0) as usize;
             if renaming(&scope)
                 && let Some((_, input)) = field
             {
-                return field_row(input, Lucide::Tag, color, 0);
+                let width = self.sidebar_width - (metrics::TAGS_INSET + metrics::GAP) * 2.;
+                return escapable(tag_name_field(input, count, color, width, cx));
             }
             let menu = {
                 let (workspace, id) = (workspace.clone(), tag.id.clone());
@@ -1919,17 +1950,30 @@ impl Workspace {
                     }
                 }
             };
-            scope_row(
-                ElementId::Name(format!("tag-{}", tag.id).into()),
-                Lucide::Tag,
-                color,
-                tag.name.clone().into(),
-                tag.item_count.max(0) as usize,
-                scope,
-                0,
-            )
-            .context_menu(menu)
-            .into_any_element()
+            let name = SharedString::from(&tag.name);
+            let selected = self.query.scope == scope;
+            tag_chip(tag_label(name.clone(), count), color, selected, cx)
+                .id(ElementId::Name(format!("tag-{}", tag.id).into()))
+                .role(Role::Link)
+                .aria_label(name)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope.clone(), cx)))
+                .test_support()
+                .context_menu(menu)
+                .into_any_element()
+        });
+        let filter_tags = Self::toolbar_button("filter-tags", Lucide::Search, "Filter Tags")
+            .xsmall()
+            .selected(filter.is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_tag_filter(window, cx)));
+        let filter = filter.map(|input| {
+            div()
+                .px(metrics::TAGS_INSET)
+                .py(metrics::TIGHT)
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    this.toggle_tag_filter(window, cx);
+                }))
+                .child(Input::new(input).small())
         });
         div()
             .child(group_label("Library", cx))
@@ -1938,7 +1982,6 @@ impl Workspace {
                     scope_row(
                         ElementId::Name(format!("scope-{label}").into()),
                         icon,
-                        None,
                         label.into(),
                         count,
                         scope,
@@ -1949,10 +1992,43 @@ impl Workspace {
             .child(group_label("Collections", cx).child(add_collection))
             .children(collections)
             .when(!self.tags.is_empty(), |list| {
-                list.child(group_label("Tags", cx))
+                list.child(group_label("Tags", cx).child(filter_tags))
+                    .children(filter)
+                    .child(
+                        div()
+                            .px(metrics::TAGS_INSET)
+                            .pt(metrics::TIGHT)
+                            .flex()
+                            .flex_wrap()
+                            .gap(metrics::SNUG)
+                            .children(tags),
+                    )
+                    .when(no_match, |list| {
+                        list.child(empty_note("No tags match.", cx))
+                    })
             })
-            .children(tags)
             .into_any_element()
+    }
+
+    /// Shows the field that filters the tags, or closes it, which shows all
+    /// tags again.
+    fn toggle_tag_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.tag_filter.take().is_some() {
+            window.focus(&self.focus, cx);
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter Tags"));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let events = cx.subscribe(&input, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        self.tag_filter = Some(TagFilter {
+            input,
+            _events: events,
+        });
     }
 
     /// Does a command of a collection's or a tag's menu, or of the palette.
@@ -2005,7 +2081,9 @@ impl Workspace {
         }
         let (placeholder, name) = match &naming {
             Naming::NewCollection { .. } => ("Collection Name", String::new()),
-            Naming::Rename(scope @ Scope::Tag { .. }) => ("Tag Name", self.scope_name(scope)),
+            Naming::Rename(scope @ Scope::Tag { .. }) => {
+                (TAG_NAME_PLACEHOLDER, self.scope_name(scope))
+            }
             Naming::Rename(scope) => ("Collection Name", self.scope_name(scope)),
         };
         let input = cx.new(|cx| {
@@ -2018,11 +2096,16 @@ impl Workspace {
             input.select_all(window, cx);
         });
         let events = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let typed = input.read(cx).value().trim().to_string();
-                if let Some(field) = this.end_naming(window, cx) {
-                    this.save_name(field.naming, &typed, cx);
+            match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    let typed = input.read(cx).value().trim().to_string();
+                    if let Some(field) = this.end_naming(window, cx) {
+                        this.save_name(field.naming, &typed, cx);
+                    }
                 }
+                // A tag's chip is as wide as the name typed in it.
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }
         });
         self.name_field = Some(NameField {
@@ -2425,7 +2508,6 @@ impl Workspace {
                 sidebar_row(
                     ("outline", index).into(),
                     None,
-                    None,
                     item.title.into(),
                     Some(index) == active,
                     item.depth as i64,
@@ -2552,22 +2634,29 @@ impl Workspace {
         note.update(cx, |note, cx| note.view(preview, window, cx))
     }
 
-    /// Gives the keyboard back to the window when it is in a note editor
-    /// that no longer shows, after a tab switch or a change of view. Keys
-    /// reach the window's shortcuts only through the element in focus, so
-    /// a hidden editor would keep them all.
-    fn release_hidden_note(&self, window: &mut Window, cx: &mut App) {
+    /// Gives the keyboard back to the window when it is in a note editor or
+    /// in the tags' filter and that no longer shows, after a tab switch, a
+    /// change of view, or with the sidebar hidden. Keys reach the window's
+    /// shortcuts only through the element in focus, so a hidden field would
+    /// keep them all.
+    fn release_hidden_field(&self, window: &mut Window, cx: &mut App) {
         let shown = self
             .front_reader()
             .filter(|_| {
                 self.left_open && self.reader_panel == ReaderPanel::Notes && !self.note_preview
             })
             .map(|reader| reader.read(cx).item_id.as_str());
-        let hidden_focus = self.notes.iter().any(|note| {
+        let hidden_note = self.notes.iter().any(|note| {
             let note = note.read(cx);
             Some(note.item_id()) != shown && note.focus_handle(cx).is_focused(window)
         });
-        if hidden_focus {
+        let filter_shows = self.left_open && self.front.is_none() && !self.tags.is_empty();
+        let hidden_filter = !filter_shows
+            && self
+                .tag_filter
+                .as_ref()
+                .is_some_and(|filter| filter.input.focus_handle(cx).is_focused(window));
+        if hidden_note || hidden_filter {
             window.focus(&self.focus, cx);
         }
     }
@@ -3844,7 +3933,7 @@ impl Render for Workspace {
         }
         self.save_panels(cx);
         self.sync_pane_focus(window, cx);
-        self.release_hidden_note(window, cx);
+        self.release_hidden_field(window, cx);
         self.release_hidden_strip(window, cx);
         let content_width = self.content_width(window);
         let center = content_width - 2. * f32::from(metrics::LIBRARY_PADDING);
@@ -4109,11 +4198,9 @@ impl Render for Workspace {
 }
 
 /// A sidebar row: an optional icon, then the label, cut with an ellipsis.
-/// `tint` colors the icon, as a tag's color does.
 fn sidebar_row(
     id: ElementId,
     icon: Option<Lucide>,
-    tint: Option<Hsla>,
     label: SharedString,
     selected: bool,
     depth: i64,
@@ -4126,7 +4213,7 @@ fn sidebar_row(
         theme.sidebar_accent_foreground,
         theme.list_hover,
     );
-    let icon_color = tint.unwrap_or(if selected { accent_fg } else { muted });
+    let icon_color = if selected { accent_fg } else { muted };
     div()
         .id(id)
         .role(Role::Link)
@@ -4221,14 +4308,7 @@ fn count_label(count: usize, color: Hsla) -> Div {
 
 /// A name field in the place of a sidebar row: the row's icon, then the
 /// field, its text where the row's label is.
-fn name_field_row(
-    input: &Entity<InputState>,
-    icon: Lucide,
-    tint: Option<Hsla>,
-    depth: i64,
-    cx: &App,
-) -> Div {
-    let icon_color = tint.unwrap_or(cx.theme().muted_foreground);
+fn name_field_row(input: &Entity<InputState>, icon: Lucide, depth: i64, cx: &App) -> Div {
     div()
         .h(metrics::SIDEBAR_ROW_HEIGHT)
         .mx(metrics::GAP)
@@ -4238,7 +4318,7 @@ fn name_field_row(
         .child(
             Icon::new(icon)
                 .size(metrics::ICON_SIZE)
-                .text_color(icon_color),
+                .text_color(cx.theme().muted_foreground),
         )
         .child(
             div()
@@ -4252,6 +4332,94 @@ fn name_field_row(
                         .small()
                         .px(metrics::NAME_FIELD_INSET - px(1.)),
                 ),
+        )
+}
+
+/// How much of a tag's color its chip has under the pointer.
+const TAG_HOVER_TINT: f32 = 0.32;
+/// What a tag's name field says while it is empty.
+const TAG_NAME_PLACEHOLDER: &str = "Tag Name";
+
+/// What a tag's chip says: the name, cut with an ellipsis, then its number of
+/// papers.
+fn tag_label(name: SharedString, count: usize) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(metrics::SNUG)
+        .child(div().min_w_0().truncate().child(name))
+        .child(div().flex_none().opacity(0.85).child(count.to_string()))
+}
+
+/// A tag in the sidebar: `label` on a tint of the tag's color. The tag the
+/// library shows trades the colors of text and chip.
+fn tag_chip(label: Div, color: Hsla, selected: bool, cx: &App) -> Div {
+    let surface = crate::theme::chip_surface(cx);
+    let tint = |amount| surface.blend(color.opacity(amount));
+    let chip = tint(crate::theme::CHIP_TINT);
+    let strong = crate::theme::chip_text(color, chip, cx);
+    let (chip, text) = if selected {
+        (strong, surface)
+    } else {
+        (chip, strong)
+    };
+    div()
+        .max_w_full()
+        .h(metrics::CHIP_HEIGHT)
+        .px(metrics::GAP)
+        .flex()
+        .items_center()
+        .rounded_full()
+        .text_small()
+        .bg(chip)
+        .when(!selected, |chip| {
+            chip.hover(|chip| chip.bg(tint(TAG_HOVER_TINT)))
+        })
+        .text_color(text)
+        .child(label)
+}
+
+/// A name field in a tag's chip. The chip is as wide as the name typed so far
+/// needs, so the chips around it stay where they are. The field itself is
+/// `width` wide, the most a chip has room for, and scrolls only past that.
+fn tag_name_field(
+    input: &Entity<InputState>,
+    count: usize,
+    color: Hsla,
+    width: Pixels,
+    cx: &App,
+) -> Div {
+    let mut typed = input.read(cx).value();
+    if typed.is_empty() {
+        typed = TAG_NAME_PLACEHOLDER.into();
+    }
+    let field = Input::new(input)
+        .appearance(false)
+        .small()
+        .p_0()
+        .h_full()
+        .w(width)
+        .text_small();
+    tag_chip(tag_label(typed, count).invisible(), color, false, cx)
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(metrics::GAP)
+                .right(metrics::GAP)
+                .overflow_hidden()
+                .child(field),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .border_1()
+                .border_color(cx.theme().ring),
         )
 }
 

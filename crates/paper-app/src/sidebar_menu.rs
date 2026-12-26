@@ -9,7 +9,7 @@ use gpui_kit::*;
 use paper_engine::{Scope, Tag};
 
 use crate::item_menu::{dot, marked_item, run};
-use crate::theme::TAG_COLORS;
+use crate::theme::{TAG_COLORS, tag_color};
 use crate::workspace::Workspace;
 
 /// What a sidebar menu or the palette does to a collection or a tag.
@@ -141,9 +141,8 @@ pub fn tag_menu(
 /// A color's row: its dot, as the sidebar shows it, then its name. No
 /// color gets the dot of a tag without one.
 fn swatch(name: &'static str, hex: Option<&'static str>) -> PopupMenuItem {
-    let color = hex.and_then(crate::inspector::parse_hex);
     marked_item(name, move |cx| {
-        dot(color.unwrap_or(cx.theme().muted_foreground))
+        dot(tag_color(hex, cx).unwrap_or(cx.theme().muted_foreground))
     })
 }
 

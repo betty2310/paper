@@ -10,6 +10,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#cf7a70",
+        "Orange": "#d0926a",
+        "Yellow": "#c9ad72",
+        "Green": "#8fbf8f",
+        "Teal": "#7cb5a3",
+        "Blue": "#77a3b5",
+        "Purple": "#a793bb",
+        "Pink": "#cb8dab"
+      },
       "colors": {
         "background": "#131a16",
         "foreground": "#c4d2c5",
@@ -138,6 +148,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#be4135",
+        "Orange": "#ae5418",
+        "Yellow": "#8a6400",
+        "Green": "#2e791b",
+        "Teal": "#37897a",
+        "Blue": "#2f6eae",
+        "Purple": "#90569c",
+        "Pink": "#b3467c"
+      },
       "colors": {
         "background": "#f4f9ef",
         "foreground": "#3a4a35",
@@ -266,6 +286,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#d07277",
+        "Orange": "#d19a66",
+        "Yellow": "#dec184",
+        "Green": "#a1c181",
+        "Teal": "#6eb4bf",
+        "Blue": "#74ade8",
+        "Purple": "#b477cf",
+        "Pink": "#d67fae"
+      },
       "colors": {
         "background": "#282c33",
         "foreground": "#dce0e5",
@@ -394,6 +424,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#d36151",
+        "Orange": "#bc7535",
+        "Yellow": "#a48819",
+        "Green": "#669f59",
+        "Teal": "#3882b7",
+        "Blue": "#5c78e2",
+        "Purple": "#a449ab",
+        "Pink": "#c9508b"
+      },
       "colors": {
         "background": "#fafafa",
         "foreground": "#242529",
@@ -522,6 +562,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#f85149",
+        "Orange": "#db6d28",
+        "Yellow": "#d29922",
+        "Green": "#3fb950",
+        "Teal": "#1cb0ab",
+        "Blue": "#4493f8",
+        "Purple": "#ab7df8",
+        "Pink": "#db61a2"
+      },
       "colors": {
         "background": "#0d1117",
         "foreground": "#f0f6fc",
@@ -650,6 +700,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#d1242f",
+        "Orange": "#bc4c00",
+        "Yellow": "#9a6700",
+        "Green": "#1a7f37",
+        "Teal": "#1b7c83",
+        "Blue": "#0969da",
+        "Purple": "#8250df",
+        "Pink": "#bf3989"
+      },
       "colors": {
         "background": "#ffffff",
         "foreground": "#1f2328",
@@ -778,6 +838,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#f7768e",
+        "Orange": "#ff9e64",
+        "Yellow": "#e0af68",
+        "Green": "#9ece6a",
+        "Teal": "#7dcfff",
+        "Blue": "#7aa2f7",
+        "Purple": "#bb9af7",
+        "Pink": "#e58ac8"
+      },
       "colors": {
         "background": "#1a1b26",
         "foreground": "#c0caf5",
@@ -906,6 +976,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#f7768e",
+        "Orange": "#ff9e64",
+        "Yellow": "#e0af68",
+        "Green": "#9ece6a",
+        "Teal": "#7dcfff",
+        "Blue": "#7aa2f7",
+        "Purple": "#bb9af7",
+        "Pink": "#e58ac8"
+      },
       "colors": {
         "background": "#24283b",
         "foreground": "#c0caf5",
@@ -1034,6 +1114,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#eb0b4c",
+        "Orange": "#b15c00",
+        "Yellow": "#8c6c3e",
+        "Green": "#587539",
+        "Teal": "#007197",
+        "Blue": "#2074e8",
+        "Purple": "#954ff1",
+        "Pink": "#c02d9f"
+      },
       "colors": {
         "background": "#e1e2e7",
         "foreground": "#365fbd",
@@ -1162,6 +1252,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#f38ba8",
+        "Orange": "#fab387",
+        "Yellow": "#f9e2af",
+        "Green": "#a6e3a1",
+        "Teal": "#94e2d5",
+        "Blue": "#89b4fa",
+        "Purple": "#cba6f7",
+        "Pink": "#f5c2e7"
+      },
       "colors": {
         "background": "#1e1e2e",
         "foreground": "#cdd6f4",
@@ -1290,6 +1390,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#d20f39",
+        "Orange": "#fe640b",
+        "Yellow": "#b27117",
+        "Green": "#3a9027",
+        "Teal": "#168c92",
+        "Blue": "#1e66f5",
+        "Purple": "#8839ef",
+        "Pink": "#ea76cb"
+      },
       "colors": {
         "background": "#eff1f5",
         "foreground": "#4c4f69",
@@ -1418,6 +1528,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#ff5555",
+        "Orange": "#ffb86c",
+        "Yellow": "#f1fa8c",
+        "Green": "#50fa7b",
+        "Teal": "#8be9fd",
+        "Blue": "#a4befb",
+        "Purple": "#bd93f9",
+        "Pink": "#ff79c6"
+      },
       "colors": {
         "background": "#282a36",
         "foreground": "#f8f8f2",
@@ -1546,6 +1666,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#c7757d",
+        "Orange": "#d08770",
+        "Yellow": "#ebcb8b",
+        "Green": "#a3be8c",
+        "Teal": "#8fbcbb",
+        "Blue": "#81a1c1",
+        "Purple": "#9a91c4",
+        "Pink": "#c08bb0"
+      },
       "colors": {
         "background": "#2e3440",
         "foreground": "#eceff4",
@@ -1674,6 +1804,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#fb4934",
+        "Orange": "#fe8019",
+        "Yellow": "#fabd2f",
+        "Green": "#b8bb26",
+        "Teal": "#8ec07c",
+        "Blue": "#83a598",
+        "Purple": "#a48bc0",
+        "Pink": "#d3869b"
+      },
       "colors": {
         "background": "#282828",
         "foreground": "#ebdbb2",
@@ -1802,6 +1942,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#9d0006",
+        "Orange": "#af3a03",
+        "Yellow": "#ac7013",
+        "Green": "#79740e",
+        "Teal": "#427b58",
+        "Blue": "#076678",
+        "Purple": "#6f4a8e",
+        "Pink": "#a5437a"
+      },
       "colors": {
         "background": "#fbf1c7",
         "foreground": "#3c3836",
@@ -1930,6 +2080,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#de3f3c",
+        "Orange": "#cb4b16",
+        "Yellow": "#b58900",
+        "Green": "#859900",
+        "Teal": "#2aa198",
+        "Blue": "#268bd2",
+        "Purple": "#6c71c4",
+        "Pink": "#d53e87"
+      },
       "colors": {
         "background": "#002b36",
         "foreground": "#93a1a1",
@@ -2058,6 +2218,16 @@
       "radius": 5,
       "radius.lg": 8,
       "shadow": false,
+      "tags": {
+        "Red": "#dc322f",
+        "Orange": "#cb4b16",
+        "Yellow": "#a87f00",
+        "Green": "#7a8c00",
+        "Teal": "#26938b",
+        "Blue": "#268bd2",
+        "Purple": "#6c71c4",
+        "Pink": "#d33682"
+      },
       "colors": {
         "background": "#fdf6e3",
         "foreground": "#586e75",

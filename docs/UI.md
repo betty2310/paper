@@ -28,7 +28,9 @@ The toolbar draws no background or separator of its own, and nothing scrolls und
 
 ### Sidebar
 
-Three groups with section headers: Library (All papers, Unread, Recently added, Documents, No PDF), Collections (a tree with disclosure chevrons and folder icons, a "+" at the group label), and Tags (color dot and name, a "+" at the group label; a tag's context menu lists the tag colors with a checkmark on its own and changes it). Rows are 28 px tall and inset 8 px from the sidebar's edges, so their icons start 16 px in, on the line of the headers; each nesting level adds 16 px. The selected row has the accent tint background and accent text. The bottom of the sidebar shows the library path in muted text with a switch icon that opens the library chooser.
+Three groups with section headers: Library (All papers, Unread, Recently added, Documents, No PDF), Collections (a tree with disclosure chevrons and folder icons, a "+" at the group label), and Tags (wrapped chips, with a search icon at the group label). Rows are 28 px tall and inset 8 px from the sidebar's edges, so their icons start 16 px in, on the line of the headers; each nesting level adds 16 px. The selected row has the accent tint background and accent text. The bottom of the sidebar shows the library path in muted text with a switch icon that opens the library chooser.
+
+A tag's chip holds its name, cut with an ellipsis when it is wider than the sidebar, and its paper count, on a 20% tint of its color in the theme, with the text darkened or lightened only until it has a contrast of 4.5; a tag without a color is gray. The tags with the most papers come first, and tags with as many papers are in alphabetical order. Chips are 22 px tall, 6 px apart, and start 14 px in, so their round ends line up with the headers by eye. The chip of the tag the library shows trades its colors: the text's color fills it. A tag's context menu renames it in its chip, which grows with the name, lists the tag colors with a checkmark on its own and changes it, and deletes it. The search icon opens a field over the chips that keeps only the tags whose names hold its text; the icon again, or Escape, closes it and shows every tag.
 
 ### Library tab
 
@@ -129,7 +131,7 @@ Light theme is the default and the only theme in the MVP. A dark theme uses the 
 | tag.purple | #8C6CC6 | |
 | tag.pink | #D3699A | |
 
-The tag colors are the highlight hues plus red, orange, and teal, deep enough that a 10 px dot stands out in Light and Dark Mode. A new tag gets the tag color that the fewest tags have, so tags look different without the user picking; ties go through the palette in steps of three (red, green, purple, orange, teal, pink, yellow, blue), so the first tags are far apart in hue. Tags made before tags had colors get theirs the same way when the library opens. The user changes a tag's color from its context menu in the sidebar or from the dot on its chip in the detail panel, and the color shows everywhere the tag does. Colors are stored by hex with the tag, so a tag keeps its color across launches, and removing a tag from its last paper deletes it with its color.
+The tag colors are the highlight hues plus red, orange, and teal, deep enough that a 10 px dot stands out in Light and Dark Mode. A new tag gets the tag color that the fewest tags have, so tags look different without the user picking; ties go through the palette in steps of three (red, green, purple, orange, teal, pink, yellow, blue), so the first tags are far apart in hue. Tags made before tags had colors get theirs the same way when the library opens. The user changes a tag's color from its context menu in the sidebar or from the dot on its chip in the detail panel, and the color shows everywhere the tag does. Each theme in `themes.json` has its own color for each of these eight names under `tags`, and a tag shows in that color everywhere: a Green tag is the theme's green. Red, yellow, green, teal, blue, and purple are the theme's base colors where those have that hue; the others come from the scheme's published palette, or from between two of its colors where it has none. The values in the table are what the library stores. Colors are stored by hex with the tag, so a tag keeps its color across launches, and removing a tag from its last paper deletes it with its color.
 
 ## Spacing and shape
 
@@ -138,8 +140,8 @@ Every margin, padding, and gap is one of six steps. The library view adds 32 px 
 | Step | Size | Use |
 |---|---|---|
 | `HAIR` | 2 px | Between a title and its second line |
-| `TIGHT` | 4 px | Between chips, and between small parts of one thing |
-| `SNUG` | 6 px | Above and below the lines of a row that holds several |
+| `TIGHT` | 4 px | Between the detail panel's chips, and between small parts of one thing |
+| `SNUG` | 6 px | Between the sidebar's tag chips, and above and below the lines of a row that holds several |
 | `GAP` | 8 px | Between an icon and its label, two buttons, or a header and its content |
 | `INSET` | 12 px | Inside a card or a floating panel |
 | `PADDING` | 16 px | From a pane's edge to its text, and between its sections |

@@ -364,8 +364,9 @@ pub fn build(
 
 /// A tag's row: its color dot, as in the sidebar, then its name.
 fn tag_item(tag: &Tag) -> PopupMenuItem {
-    let color = tag.color.as_deref().and_then(crate::inspector::parse_hex);
+    let color = tag.color.clone();
     marked_item(tag.name.clone(), move |cx| {
+        let color = crate::theme::tag_color(color.as_deref(), cx);
         dot(color.unwrap_or(cx.theme().muted_foreground))
     })
 }
