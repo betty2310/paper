@@ -550,6 +550,10 @@ pub fn inspector(
             let color = crate::theme::tag_color(tag.color.as_deref(), cx).unwrap_or(muted);
             let chip = chip_surface.blend(color.opacity(crate::theme::CHIP_TINT));
             label_chip()
+                // The gap less the border.
+                .px(metrics::GAP - px(1.))
+                .border_1()
+                .border_color(crate::theme::chip_border(color, cx))
                 .bg(chip)
                 .text_color(crate::theme::chip_text(color, chip, cx))
                 .child(div().min_w_0().truncate().child(tag.name.clone()))

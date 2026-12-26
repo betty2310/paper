@@ -356,9 +356,28 @@ pub fn chip_surface(cx: &App) -> Hsla {
     }
 }
 
-/// A tag's name on its chip: the tag's color, moved toward black in Light
-/// Mode and toward white in Dark Mode only as far as it takes to read.
+/// A tag's name on its chip: the tag's color, moved only as far as it takes
+/// to read.
 pub fn chip_text(color: Hsla, chip: Hsla, cx: &App) -> Hsla {
+    readable(color, chip, TEXT_CONTRAST, cx)
+}
+
+/// The outline of a tag's chip on a side panel. A light theme's chips are
+/// nearly as bright as the panel, so the tag's color draws their edge, darker
+/// where it is too pale to see on [`SHADED_PANEL`]. A dark theme's chips stand
+/// out without one.
+pub fn chip_border(color: Hsla, cx: &App) -> Hsla {
+    let theme = cx.global::<Theme>();
+    if theme.mode.is_dark() {
+        transparent_black()
+    } else {
+        readable(color, rgb(SHADED_PANEL).into(), EDGE_CONTRAST, cx)
+    }
+}
+
+/// `color`, moved toward black in Light Mode and toward white in Dark Mode
+/// only until it has the contrast `least` on `background`.
+fn readable(color: Hsla, background: Hsla, least: f32, cx: &App) -> Hsla {
     let end = if cx.global::<Theme>().mode.is_dark() {
         white()
     } else {
@@ -366,12 +385,17 @@ pub fn chip_text(color: Hsla, chip: Hsla, cx: &App) -> Hsla {
     };
     (0..=20)
         .map(|step| color.blend(end.opacity(step as f32 / 20.)))
-        .find(|text| contrast(*text, chip) >= TEXT_CONTRAST)
+        .find(|color| contrast(*color, background) >= least)
         .unwrap_or(end)
 }
 
 /// The least contrast of small text that WCAG calls readable.
 const TEXT_CONTRAST: f32 = 4.5;
+/// The least contrast WCAG asks of the edge of a control.
+const EDGE_CONTRAST: f32 = 3.;
+/// A neutral gray about as dark as the darkest side panel of a light theme,
+/// so an edge that shows on it shows on every theme's panels.
+const SHADED_PANEL: u32 = 0xd8d8d8;
 
 /// The WCAG contrast ratio of two opaque colors, from 1 to 21.
 fn contrast(a: Hsla, b: Hsla) -> f32 {

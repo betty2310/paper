@@ -4507,18 +4507,21 @@ fn tag_chip(label: Div, color: Hsla, selected: bool, cx: &App) -> Div {
     let tint = |amount| surface.blend(color.opacity(amount));
     let chip = tint(crate::theme::CHIP_TINT);
     let strong = crate::theme::chip_text(color, chip, cx);
-    let (chip, text) = if selected {
-        (strong, surface)
+    let (chip, text, border) = if selected {
+        (strong, surface, transparent_black())
     } else {
-        (chip, strong)
+        (chip, strong, crate::theme::chip_border(color, cx))
     };
     div()
         .max_w_full()
         .h(metrics::CHIP_HEIGHT)
-        .px(metrics::GAP)
+        // The gap less the border.
+        .px(metrics::GAP - px(1.))
         .flex()
         .items_center()
         .rounded_full()
+        .border_1()
+        .border_color(border)
         .text_small()
         .bg(chip)
         .when(!selected, |chip| {
@@ -4551,23 +4554,18 @@ fn tag_name_field(
         .text_small();
     tag_chip(tag_label(typed, count).invisible(), color, false, cx)
         .relative()
+        .border_color(cx.theme().ring)
         .child(
             div()
                 .absolute()
-                .top_0()
-                .bottom_0()
-                .left(metrics::GAP)
-                .right(metrics::GAP)
+                // From inside the border, so the text stays where the label
+                // was.
+                .top(px(-1.))
+                .bottom(px(-1.))
+                .left(metrics::GAP - px(1.))
+                .right(metrics::GAP - px(1.))
                 .overflow_hidden()
                 .child(field),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded_full()
-                .border_1()
-                .border_color(cx.theme().ring),
         )
 }
 
