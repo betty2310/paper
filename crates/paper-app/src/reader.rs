@@ -1733,13 +1733,17 @@ impl Reader {
         cx.set_global(LastColor(swatch));
         if self.active.is_empty() {
             self.highlight(swatch, cx);
-            return;
+        } else {
+            self.recolor(&self.active.clone(), swatch, cx);
         }
+    }
+
+    fn recolor(&mut self, ids: &[String], swatch: usize, cx: &mut Context<Self>) {
         let patch = AnnotationPatch {
             color: Some(markup::SWATCHES[swatch].hex.to_string()),
             comment: None,
         };
-        for id in &self.active {
+        for id in ids {
             match self.engine.update_annotation(id, &patch) {
                 Ok(updated) => {
                     if let Some(old) = self.annotations.iter_mut().find(|old| &old.id == id) {
@@ -1759,11 +1763,30 @@ impl Reader {
     }
 
     /// Saves the selection as a highlight in the library: one quad per line
-    /// and the page text around it.
+    /// and the page text around it. No text gets two layers of ink: a
+    /// selection inside a highlight recolors that highlight, and one that
+    /// touches highlights and goes past them becomes one highlight with all
+    /// of their text and comments.
     fn highlight(&mut self, swatch: usize, cx: &mut Context<Self>) {
         let Some((page, chars, range)) = self.selected() else {
             return;
         };
+        let mut touched = markup::highlights_on(&self.annotations, page, &chars[range.clone()]);
+        if let [highlight] = touched[..]
+            && markup::covers(highlight, &chars[range.clone()])
+        {
+            let id = highlight.id.clone();
+            self.selection = None;
+            self.recolor(&[id], swatch, cx);
+            return;
+        }
+        let range = markup::grow(&touched, &chars, range);
+        // Comments join in the order of the text.
+        touched.sort_by_key(|highlight| markup::start(highlight, &chars));
+        let comments: Vec<&str> = touched
+            .iter()
+            .filter_map(|highlight| highlight.comment.as_deref())
+            .collect();
         let lines = text::line_rects(&chars, range.clone());
         let selected = text::text_in(&chars, range.clone());
         if lines.is_empty() || selected.trim().is_empty() {
@@ -1782,22 +1805,22 @@ impl Reader {
             rect: None,
             color: markup::SWATCHES[swatch].hex.to_string(),
             selected_text: Some(words.join(" ")),
-            comment: None,
+            comment: (!comments.is_empty()).then(|| comments.join("\n\n")),
             text_before: Some(text::text_in(
                 &chars,
                 range.start.saturating_sub(CONTEXT)..range.start,
             )),
             text_after: Some(text::text_in(&chars, range.end..range.end + CONTEXT)),
         };
+        let replaced: Vec<String> = touched.iter().map(|old| old.id.clone()).collect();
+        // The new one first: if it cannot be saved, the old ones stay.
         match self.engine.create_annotation(&new) {
             Ok(annotation) => {
                 self.annotations.push(annotation);
-                self.selection = None;
+                self.delete_highlights(&replaced, cx);
             }
             Err(error) => eprintln!("paper-app: cannot save the highlight: {error}"),
         }
-        cx.emit(ReaderEvent::AnnotationsChanged);
-        cx.notify();
     }
 
     /// The highlights Remove takes away: the clicked one, or those the
@@ -1806,6 +1829,9 @@ impl Reader {
         match self.selected() {
             Some((page, chars, range)) => {
                 markup::highlights_on(&self.annotations, page, &chars[range])
+                    .into_iter()
+                    .map(|highlight| highlight.id.clone())
+                    .collect()
             }
             None => self.active.clone(),
         }

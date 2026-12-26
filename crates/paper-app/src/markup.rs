@@ -3,6 +3,8 @@
 //! quads the library stores. The PDF file never changes; highlights live in
 //! the library.
 
+use std::ops::Range;
+
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -134,20 +136,69 @@ pub fn highlights_at(annotations: &[Annotation], page: usize, x: f32, y: f32) ->
         .collect()
 }
 
-/// The highlights with a character of `chars` in them. The middle of a
-/// character counts, because the boxes of two lines can overlap.
-pub fn highlights_on(annotations: &[Annotation], page: usize, chars: &[TextChar]) -> Vec<String> {
+/// True when a highlight has a character in it. The middle of the character
+/// counts, because the boxes of two lines can overlap.
+fn holds(highlight: &Annotation, char: &TextChar) -> bool {
+    char.rect.is_some_and(|c| {
+        let (x, y) = ((c.left + c.right) / 2., (c.bottom + c.top) / 2.);
+        highlight
+            .quads
+            .iter()
+            .any(|line| contains(quad_rect(line), x, y))
+    })
+}
+
+/// The characters that show: not the spaces and line breaks.
+fn printed(chars: &[TextChar]) -> impl Iterator<Item = &TextChar> {
+    chars
+        .iter()
+        .filter(|char| char.rect.is_some() && !char.ch.is_whitespace())
+}
+
+/// The highlights with a printed character of `chars` in them. A selection
+/// often starts at the space before a word, which may end a highlight.
+pub fn highlights_on<'a>(
+    annotations: &'a [Annotation],
+    page: usize,
+    chars: &[TextChar],
+) -> Vec<&'a Annotation> {
     on_page(annotations, page)
-        .filter(|highlight| {
-            highlight.quads.iter().map(quad_rect).any(|line| {
-                chars
-                    .iter()
-                    .filter_map(|c| c.rect)
-                    .any(|c| contains(line, (c.left + c.right) / 2., (c.bottom + c.top) / 2.))
-            })
-        })
-        .map(|highlight| highlight.id.clone())
+        .filter(|highlight| printed(chars).any(|char| holds(highlight, char)))
         .collect()
+}
+
+/// True when all the printed characters of `chars` are in the highlight.
+pub fn covers(highlight: &Annotation, chars: &[TextChar]) -> bool {
+    printed(chars).all(|char| holds(highlight, char))
+}
+
+/// The index of a highlight's first character on its page.
+pub fn start(highlight: &Annotation, chars: &[TextChar]) -> Option<usize> {
+    chars.iter().position(|char| holds(highlight, char))
+}
+
+/// `range` and the rest of the highlights it touches, as one range of the
+/// page's characters.
+pub fn grow(highlights: &[&Annotation], chars: &[TextChar], range: Range<usize>) -> Range<usize> {
+    let held = |char: &TextChar| highlights.iter().any(|highlight| holds(highlight, char));
+    // Generated spaces and line breaks have no box, so a highlight goes on
+    // over them, but does not start or end with them.
+    let start = chars[..range.start]
+        .iter()
+        .enumerate()
+        .rev()
+        .take_while(|(_, char)| char.rect.is_none() || held(char))
+        .filter(|(_, char)| char.rect.is_some())
+        .last()
+        .map_or(range.start, |(at, _)| at);
+    let end = chars[range.end..]
+        .iter()
+        .enumerate()
+        .take_while(|(_, char)| char.rect.is_none() || held(char))
+        .filter(|(_, char)| char.rect.is_some())
+        .last()
+        .map_or(range.end, |(at, _)| range.end + at + 1);
+    start..end
 }
 
 /// Random numbers for a stroke's shape, the same ones every time for the
@@ -347,8 +398,8 @@ fn paint_stroke(
 /// What the bar edits.
 #[derive(Clone, PartialEq)]
 pub enum BarTarget {
-    /// The dots highlight the selection; Copy copies it. The trash removes
-    /// the highlights the selection touches, if any.
+    /// The dots highlight the selection, in place of the highlights it
+    /// touches; Copy copies it. The trash removes those highlights, if any.
     Selection { highlights: usize },
     /// The dots recolor the highlight; the trash removes it.
     Highlight { color: String },
@@ -489,7 +540,7 @@ mod tests {
     use paper_engine::{Annotation, AnnotationKind, PageRect};
     use paper_pdf::{Rect, TextChar};
 
-    use super::{SWATCHES, highlights_at, highlights_on, quad};
+    use super::{SWATCHES, covers, grow, highlights_at, highlights_on, quad};
 
     fn line(left: f32, bottom: f32, right: f32) -> Rect {
         Rect {
@@ -546,19 +597,51 @@ mod tests {
             highlight("line below", 0, 0, line(10., 90., 90.)),
             highlight("other page", 1, 0, line(40., 100., 90.)),
         ];
-        let letters = |from: f32, count: usize| -> Vec<TextChar> {
-            (0..count)
-                .map(|at| from + 6. * at as f32)
-                .map(|left| TextChar {
-                    ch: 'x',
-                    rect: Some(line(left, 100., left + 6.)),
-                })
+        let picked = |chars: &[TextChar]| -> Vec<String> {
+            highlights_on(&annotations, 0, chars)
+                .iter()
+                .map(|highlight| highlight.id.clone())
                 .collect()
         };
-        assert_eq!(
-            highlights_on(&annotations, 0, &letters(10., 6)),
-            ["same line"]
-        );
-        assert!(highlights_on(&annotations, 0, &letters(10., 5)).is_empty());
+        assert_eq!(picked(&letters("abcdef", 10., 100.)), ["same line"]);
+        assert!(picked(&letters("abcde", 10., 100.)).is_empty());
+        // Only the space before the next word is in the highlight.
+        assert!(picked(&letters("abcde ", 10., 100.)).is_empty());
+    }
+
+    /// Text on one line, each character 6 pt wide.
+    fn letters(text: &str, from: f32, bottom: f32) -> Vec<TextChar> {
+        text.chars()
+            .zip(0..)
+            .map(|(ch, at)| (ch, from + 6. * at as f32))
+            .map(|(ch, left)| TextChar {
+                ch,
+                rect: Some(line(left, bottom, left + 6.)),
+            })
+            .collect()
+    }
+
+    /// "abcdefgh" over "ijklmnop", with the line break PDFium adds, and a
+    /// highlight on "fgh" and "ijk".
+    #[test]
+    fn a_selection_grows_over_the_highlights_it_touches() {
+        let mut chars = letters("abcdefgh", 0., 100.);
+        chars.extend(['\r', '\n'].map(|ch| TextChar { ch, rect: None }));
+        chars.extend(letters("ijklmnop", 0., 86.));
+        let mut highlight = highlight("two lines", 0, 0, line(30., 100., 48.));
+        highlight.quads.push(quad(line(0., 86., 18.)));
+
+        // "gh" is inside: the highlight itself changes.
+        assert!(covers(&highlight, &chars[6..8]));
+        // "defg" and "kl" go past an end each, and take the rest along.
+        assert!(!covers(&highlight, &chars[3..7]));
+        assert_eq!(grow(&[&highlight], &chars, 3..7), 3..13);
+        assert!(!covers(&highlight, &chars[12..14]));
+        assert_eq!(grow(&[&highlight], &chars, 12..14), 5..14);
+        // All of it and more: nothing to add.
+        assert_eq!(grow(&[&highlight], &chars, 2..15), 2..15);
+        // A selection that ends at a line's end does not take the break.
+        assert_eq!(grow(&[], &chars, 3..8), 3..8);
+        assert_eq!(grow(&[], &chars, 10..12), 10..12);
     }
 }
