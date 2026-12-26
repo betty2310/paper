@@ -848,34 +848,29 @@ impl Engine {
     /// Counts the pages of each PDF that has no count yet, so the app can
     /// say how long a paper is and how far the user read. A PDF that cannot
     /// be read counts 0 pages and is not read again; a file that is missing
-    /// now is tried again next time. Reading a PDF takes a moment, so the
-    /// observer hears of the items a few at a time. Returns how many PDFs
-    /// got a count.
+    /// now is tried again next time. The observer hears of all the items at
+    /// once at the end: the app reads its whole list again each time, which
+    /// would hold up its window while a large library is counted. Returns
+    /// how many PDFs got a count.
     pub async fn count_pages(&self) -> Result<usize> {
-        /// PDFs counted between two calls of the observer.
-        const BATCH: usize = 16;
         self.ensure_open()?;
         let library = Arc::clone(&self.library);
         let observer = Arc::clone(&self.observer);
         let outcome = self
             .run(move || {
-                let pdfs = library.uncounted_pdfs()?;
-                let mut counted = 0;
-                for batch in pdfs.chunks(BATCH) {
-                    let mut items = Vec::new();
-                    for pdf in batch {
-                        let Ok(bytes) = std::fs::read(library.attachment_path(pdf)) else {
-                            continue;
-                        };
-                        let pages = paper_identify::PdfFile::open(bytes)
-                            .map_or(0, |file| file.page_count());
-                        library.set_page_count(&pdf.id, pages as i32)?;
-                        items.push(pdf.item_id.clone());
-                    }
-                    counted += items.len();
-                    if !items.is_empty() {
-                        notify(&observer, |observer| observer.items_changed(items));
-                    }
+                let mut items = Vec::new();
+                for pdf in library.uncounted_pdfs()? {
+                    let Ok(bytes) = std::fs::read(library.attachment_path(&pdf)) else {
+                        continue;
+                    };
+                    let pages =
+                        paper_identify::PdfFile::open(bytes).map_or(0, |file| file.page_count());
+                    library.set_page_count(&pdf.id, pages as i32)?;
+                    items.push(pdf.item_id);
+                }
+                let counted = items.len();
+                if !items.is_empty() {
+                    notify(&observer, |observer| observer.items_changed(items));
                 }
                 Ok(counted)
             })
