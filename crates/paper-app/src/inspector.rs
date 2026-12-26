@@ -1,19 +1,24 @@
 //! The right pane: everything about one paper. The kind, title, authors,
-//! venue, and links come first, then how its lookup stands when it has no
-//! details yet, a notice when its PDF is in the library twice, the actions,
-//! the PDF (where its file is, or how to get one), the abstract, the
-//! related works, the tags, the collections, and the details. Each section
-//! opens with a hairline and a small uppercase label.
+//! venue, and links come first, then the actions: one main button that
+//! opens the PDF where reading stopped, the Cite menu, and the star. Under
+//! them are what the paper needs (how its lookup stands, a notice when its
+//! PDF is in the library twice, how to get a PDF), then what the user
+//! reads: the abstract, the notes and highlights, and the related works.
+//! The tags and collections, the details, and where the file is come last.
+//! Each section opens with a small label.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::progress::ProgressCircle;
-use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use paper_engine::{CollectionNode, Identifier, ItemDetail, ItemKind, LookupStatus};
+use paper_engine::{
+    Annotation, AnnotationKind, CollectionNode, Identifier, ItemDetail, ItemKind, LookupStatus, Tag,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +30,10 @@ use crate::workspace::Workspace;
 const ABSTRACT_LINES: usize = 6;
 /// How far the PDF section's drop highlight reaches past its text.
 const DROP_INSET: Pixels = metrics::SNUG;
+/// The notes and highlights listed before the line that counts the rest.
+const MARKS_SHOWN: usize = 5;
+/// Lines of one note or highlight.
+const MARK_LINES: usize = 3;
 
 /// Where the paper's PDF is.
 pub struct PdfFiles {
@@ -37,32 +46,35 @@ pub struct PdfFiles {
 #[allow(clippy::too_many_arguments)]
 pub fn inspector(
     detail: &ItemDetail,
+    marks: &[Annotation],
     favorite: bool,
     abstract_expanded: bool,
     collections: &[CollectionNode],
+    tags: &[Tag],
     search: Option<&PdfSearch>,
     files: Option<&PdfFiles>,
     copies: usize,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (foreground, muted, border, link, accent, warning) = (
+    let (foreground, muted, link, accent, warning) = (
         theme.foreground,
         theme.muted_foreground,
-        theme.border,
         theme.link,
         theme.primary,
         theme.warning,
     );
+    let (quiet, chip_surface) = (
+        theme.foreground.opacity(0.07),
+        crate::theme::chip_surface(cx),
+    );
+    let workspace = cx.entity().downgrade();
     let fields = &detail.fields;
-    let section = |label: &'static str, cx: &App| {
+    let section = |label: SharedString, cx: &App| {
         div()
             .flex()
             .flex_col()
             .gap(metrics::GAP)
-            .pt(metrics::GAP)
-            .border_t_1()
-            .border_color(border.opacity(0.6))
             .child(section_header(label, cx))
     };
     let link_line = |id: &'static str, text: String, url: String| {
@@ -70,7 +82,7 @@ pub fn inspector(
             .id(id)
             .role(Role::Link)
             .aria_label(text.clone())
-            .text_small()
+            .max_w_full()
             .text_color(link)
             .cursor_pointer()
             .truncate()
@@ -96,14 +108,42 @@ pub fn inspector(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>()
-    .join(" · ");
+    .join(" \u{b7} ");
     let id = detail.id.clone();
     let pending = detail.lookup_status == LookupStatus::Pending;
     let has_identifier = fields.doi.is_some() || fields.arxiv_id.is_some();
-    let has_pdf = detail
+    let pdf = detail
         .attachments
         .iter()
-        .any(|attachment| attachment.mime == "application/pdf");
+        .find(|attachment| attachment.mime == "application/pdf");
+    let has_pdf = pdf.is_some();
+    let pages = pdf
+        .and_then(|pdf| pdf.page_count)
+        .filter(|pages| *pages > 0);
+    // The venue, the year, and the links run on as one line that wraps
+    // between them.
+    let mut source = Vec::new();
+    if !venue.is_empty() {
+        source.push(div().child(venue).into_any_element());
+    }
+    if let Some(doi) = fields.doi.clone() {
+        let url = format!("https://doi.org/{doi}");
+        source.push(link_line("doi", doi, url).into_any_element());
+    }
+    if let Some(arxiv) = fields.arxiv_id.clone() {
+        let url = format!("https://arxiv.org/abs/{arxiv}");
+        source.push(link_line("arxiv", format!("arXiv:{arxiv}"), url).into_any_element());
+    }
+    let has_source = !source.is_empty();
+    let last = source.len().saturating_sub(1);
+    let source = source.into_iter().enumerate().map(|(index, part)| {
+        div()
+            .max_w_full()
+            .flex()
+            .gap(metrics::TIGHT)
+            .child(part)
+            .when(index < last, |part| part.child("\u{b7}"))
+    });
 
     let mut panel =
         div()
@@ -118,34 +158,102 @@ pub fn inspector(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(metrics::GAP)
+                    .gap(metrics::TIGHT)
                     .child(section_header(kind_label(fields.kind), cx))
                     .child(
                         div()
                             .font_family(crate::theme::title_font(cx))
-                            .text_display()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_heading()
                             .text_color(foreground)
                             .child(fields.title.clone()),
                     )
                     .when(!authors.is_empty(), |header| {
-                        header.child(div().text_prose().child(authors))
+                        header.child(div().text_prose().text_color(muted).child(authors))
                     })
-                    .when(!venue.is_empty(), |header| {
-                        header.child(div().text_small().text_color(muted).child(venue))
+                    .when(has_source, |header| {
+                        header.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_x(metrics::TIGHT)
+                                .text_prose()
+                                .text_color(muted)
+                                .children(source),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(metrics::GAP)
+                    .when_some(pdf, |row, pdf| {
+                        // The main button: back to where reading stopped.
+                        let label = match (pdf.last_page, pages) {
+                            (Some(page), Some(pages)) => {
+                                format!(
+                                    "Continue \u{b7} p. {} of {pages}",
+                                    (page.max(0) + 1).min(pages)
+                                )
+                            }
+                            (Some(page), None) => format!("Continue \u{b7} p. {}", page.max(0) + 1),
+                            (None, _) => "Read".to_string(),
+                        };
+                        let id = id.clone();
+                        row.child(
+                            Button::new("read").primary().label(label).on_click(
+                                cx.listener(move |this, _, _, cx| this.show_item(&id, cx)),
+                            ),
+                        )
                     })
-                    .when_some(fields.doi.clone(), |header, doi| {
-                        header.child(link_line(
-                            "doi",
-                            doi.clone(),
-                            format!("https://doi.org/{doi}"),
-                        ))
+                    .child({
+                        let (workspace, id) = (workspace.clone(), id.clone());
+                        Button::new("cite")
+                            .outline()
+                            .label("Cite")
+                            .dropdown_caret(true)
+                            // A paper still being looked up has no metadata to
+                            // cite yet.
+                            .disabled(pending)
+                            .dropdown_menu(move |menu, _, _| {
+                                let (citation, bibtex) = (id.clone(), id.clone());
+                                menu.item(
+                                    PopupMenuItem::new("Copy Citation")
+                                        .icon(crate::icons::menu(Lucide::Quote))
+                                        .on_click(crate::item_menu::run(
+                                            &workspace,
+                                            move |this, _, cx| this.copy_citation(&citation, cx),
+                                        )),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Copy BibTeX")
+                                        .icon(crate::icons::menu(IconName::Copy))
+                                        .on_click(crate::item_menu::run(
+                                            &workspace,
+                                            move |this, _, cx| this.copy_bibtex(&bibtex, cx),
+                                        )),
+                                )
+                            })
                     })
-                    .when_some(fields.arxiv_id.clone(), |header, arxiv| {
-                        header.child(link_line(
-                            "arxiv",
-                            format!("arXiv:{arxiv}"),
-                            format!("https://arxiv.org/abs/{arxiv}"),
-                        ))
+                    .child({
+                        let id = id.clone();
+                        Button::new("favorite")
+                            .outline()
+                            .icon(if favorite {
+                                Icon::new(IconName::StarFill).text_color(accent)
+                            } else {
+                                Icon::new(IconName::Star).text_color(muted)
+                            })
+                            .tooltip(if favorite {
+                                "Remove from Favorites"
+                            } else {
+                                "Add to Favorites"
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_favorite(&id, !favorite, cx)
+                            }))
                     }),
             )
             .when(pending, |panel| {
@@ -165,7 +273,7 @@ pub fn inspector(
                 } else {
                     (
                         "Paper could not identify this PDF. Add its DOI to look it up, \
-                         or keep it as a document.",
+                     or keep it as a document.",
                         "Add DOI\u{2026}",
                     )
                 };
@@ -179,6 +287,7 @@ pub fn inspector(
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(metrics::GAP)
                             .child({
                                 let id = id.clone();
@@ -229,7 +338,7 @@ pub fn inspector(
                         Icon::new(Lucide::Files).text_color(muted),
                         format!(
                             "This PDF is in the library {copies} times. Merging keeps one \
-                             copy with every highlight and note."
+                         copy with every highlight and note."
                         )
                         .into(),
                         cx,
@@ -244,48 +353,11 @@ pub fn inspector(
                             })),
                     ),
                 )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(metrics::GAP)
-                    .child({
-                        let id = id.clone();
-                        Button::new("copy-bibtex")
-                            .label("Copy BibTeX")
-                            .icon(IconName::Copy)
-                            .small()
-                            .disabled(pending)
-                            .on_click(cx.listener(move |this, _, _, cx| this.copy_bibtex(&id, cx)))
-                    })
-                    .child({
-                        let id = id.clone();
-                        Button::new("favorite")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Star).text_color(if favorite {
-                                accent
-                            } else {
-                                muted
-                            }))
-                            .selected(favorite)
-                            .tooltip(if favorite {
-                                "Remove from Favorites"
-                            } else {
-                                "Add to Favorites"
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_favorite(&id, !favorite, cx)
-                            }))
-                    }),
-            );
+            });
 
-    if let Some(files) = files.filter(|_| has_pdf) {
-        panel = panel.child(file_section(section("PDF", cx), files, cx));
-    } else if !has_pdf && !pending {
+    if !has_pdf && !pending {
         panel = panel.child(pdf_section(
-            section("PDF", cx),
+            section("PDF".into(), cx),
             &id,
             has_identifier,
             search,
@@ -299,7 +371,7 @@ pub fn inspector(
         .filter(|text| !text.is_empty())
     {
         panel = panel.child(
-            section("Abstract", cx)
+            section("Abstract".into(), cx)
                 .child(
                     div()
                         .text_prose()
@@ -331,6 +403,92 @@ pub fn inspector(
         );
     }
 
+    // What the user wrote on the PDF, in reading order. A row opens the PDF
+    // at its page.
+    let marks: Vec<(&Annotation, String, Option<String>)> = marks
+        .iter()
+        .filter_map(|mark| {
+            let (text, comment) = mark_text(mark)?;
+            Some((mark, text, comment))
+        })
+        .collect();
+    if !marks.is_empty() {
+        let hover = cx.theme().list_hover;
+        let shown = marks.iter().take(MARKS_SHOWN).enumerate();
+        let rows = shown.map(|(index, (mark, text, comment))| {
+            let (id, page) = (id.clone(), mark.page_index.max(0) as usize);
+            let kind = match mark.kind {
+                AnnotationKind::Highlight => "highlight",
+                AnnotationKind::Note => "note",
+                AnnotationKind::Text => "text box",
+            };
+            div()
+                .id(("mark", index))
+                .role(Role::Link)
+                .flex()
+                .gap(metrics::GAP)
+                .py(metrics::HAIR)
+                .pr(metrics::GAP)
+                .rounded_r(metrics::RADIUS)
+                .cursor_pointer()
+                .hover(|row| row.bg(hover))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(metrics::MARK_WIDTH)
+                        .rounded_full()
+                        .bg(crate::markup::color(&mark.color)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_prose()
+                                .line_clamp(MARK_LINES)
+                                .text_ellipsis()
+                                .child(text.clone()),
+                        )
+                        .when_some(comment.clone(), |lines, comment| {
+                            lines.child(
+                                div()
+                                    .text_small()
+                                    .line_clamp(MARK_LINES)
+                                    .text_ellipsis()
+                                    .child(comment),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_small()
+                                .text_color(muted)
+                                .child(format!("p. {} \u{b7} {kind}", page + 1)),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.show_item_at(&id, page, cx)))
+                .test_support()
+        });
+        let rest = marks.len().saturating_sub(MARKS_SHOWN);
+        panel = panel.child(
+            section(
+                format!("Notes & highlights \u{b7} {}", marks.len()).into(),
+                cx,
+            )
+            .child(div().flex().flex_col().gap(metrics::SNUG).children(rows))
+            .when(rest > 0, |section| {
+                section.child(
+                    div()
+                        .text_small()
+                        .text_color(muted)
+                        .child(format!("{rest} more in the PDF")),
+                )
+            }),
+        );
+    }
+
     // Works on the same subject, as OpenAlex relates them, to add or open.
     if let Some(doi) = fields.doi.clone().filter(|_| !pending) {
         let works = crate::works::works(cx);
@@ -339,53 +497,84 @@ pub fn inspector(
             && !work.related.is_empty()
         {
             let related = works.update(cx, |works, cx| works.related(&work, cx));
-            panel = panel
-                .child(section("Related", cx).child(crate::works::related_list(related, None, cx)));
+            panel = panel.child(
+                section("Related".into(), cx).child(crate::works::related_list(related, None, cx)),
+            );
         }
     }
 
-    panel = panel.child(section("Tags", cx).child(if detail.tags.is_empty() {
-        div().text_small().text_color(muted).child("No tags.")
-    } else {
+    // The chips of the paper's collections and tags, then the chip that
+    // opens the menu to change them.
+    let label_chip = || {
         div()
+            .h(metrics::CHIP_HEIGHT)
+            .max_w_full()
+            .px(metrics::GAP)
             .flex()
-            .flex_wrap()
+            .items_center()
             .gap(metrics::TIGHT)
-            .children(detail.tags.iter().map(|tag| {
-                let color = crate::theme::tag_color(tag.color.as_deref(), cx).unwrap_or(muted);
-                let chip =
-                    crate::theme::chip_surface(cx).blend(color.opacity(crate::theme::CHIP_TINT));
-                div()
-                    .h(metrics::CHIP_HEIGHT)
-                    .px(metrics::GAP)
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .text_small()
-                    .bg(chip)
-                    .text_color(crate::theme::chip_text(color, chip, cx))
-                    .child(tag.name.clone())
-            }))
-    }));
-
-    let in_collections: Vec<&CollectionNode> = collections
+            .rounded_full()
+            .text_small()
+    };
+    let in_collections = collections
         .iter()
         .filter(|node| detail.collection_ids.contains(&node.id))
+        .map(|node| {
+            label_chip()
+                .bg(quiet)
+                .child(
+                    Icon::new(Lucide::Folder)
+                        .size(metrics::ICON_SMALL)
+                        .text_color(muted),
+                )
+                .child(div().min_w_0().truncate().child(node.name.clone()))
+        });
+    // A tag shows in the theme's own color of its name, as in the sidebar.
+    let tagged: Vec<Div> = detail
+        .tags
+        .iter()
+        .map(|tag| {
+            let color = crate::theme::tag_color(tag.color.as_deref(), cx).unwrap_or(muted);
+            let chip = chip_surface.blend(color.opacity(crate::theme::CHIP_TINT));
+            label_chip()
+                .bg(chip)
+                .text_color(crate::theme::chip_text(color, chip, cx))
+                .child(div().min_w_0().truncate().child(tag.name.clone()))
+        })
         .collect();
+    let menu = crate::item_menu::Labels {
+        id: id.clone().into(),
+        collections: collections
+            .iter()
+            .map(|node| (node.clone(), detail.collection_ids.contains(&node.id)))
+            .collect(),
+        tags: tags
+            .iter()
+            .map(|tag| (tag.clone(), detail.tags.iter().any(|own| own.id == tag.id)))
+            .collect(),
+    };
     panel = panel.child(
-        section("Collections", cx).child(if in_collections.is_empty() {
-            div()
-                .text_small()
-                .text_color(muted)
-                .child("Not in a collection.")
-        } else {
+        section("Tags & collections".into(), cx).child(
             div()
                 .flex()
-                .flex_col()
+                .flex_wrap()
                 .gap(metrics::TIGHT)
-                .text_body()
-                .children(in_collections.into_iter().map(|node| node.name.clone()))
-        }),
+                .children(in_collections)
+                .children(tagged)
+                .child(
+                    Button::new("add-label")
+                        .outline()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .label("Add")
+                        .h(metrics::CHIP_HEIGHT)
+                        .rounded_full()
+                        .border_dashed()
+                        .text_color(muted)
+                        .tooltip("Add to a Collection or Tag")
+                        .dropdown_menu(move |popup, _, _| menu.build(popup, &workspace)),
+                ),
+        ),
     );
 
     let rows = [
@@ -396,8 +585,9 @@ pub fn inspector(
         ("Pages", fields.pages.clone()),
         ("Citation key", detail.citation_key.clone()),
     ];
-    panel = panel.child(section("Details", cx).children(rows.into_iter().filter_map(
-        |(label, value)| {
+    let rows: Vec<Div> = rows
+        .into_iter()
+        .filter_map(|(label, value)| {
             let value = value.filter(|value| !value.is_empty())?;
             Some(
                 div()
@@ -413,9 +603,38 @@ pub fn inspector(
                     )
                     .child(div().flex_1().min_w_0().truncate().child(value)),
             )
-        },
-    )));
+        })
+        .collect();
+    if !rows.is_empty() {
+        panel = panel.child(section("Details".into(), cx).children(rows));
+    }
+
+    if let Some(files) = files.filter(|_| has_pdf) {
+        let length = match pages {
+            Some(1) => "PDF \u{b7} 1 page".to_string(),
+            Some(pages) => format!("PDF \u{b7} {pages} pages"),
+            None => "PDF".to_string(),
+        };
+        panel = panel.child(file_section(
+            section("File".into(), cx).child(div().text_small().child(length)),
+            files,
+            cx,
+        ));
+    }
     panel.into_any_element()
+}
+
+/// What a note or highlight says: the text a highlight marks, then the
+/// user's comment on it, or the text of a note or a text box alone.
+fn mark_text(mark: &Annotation) -> Option<(String, Option<String>)> {
+    let line = |text: &Option<String>| {
+        let text = text.as_deref()?.split_whitespace().collect::<Vec<_>>();
+        (!text.is_empty()).then(|| text.join(" "))
+    };
+    match (line(&mark.selected_text), line(&mark.comment)) {
+        (Some(marked), comment) => Some((marked, comment)),
+        (None, comment) => Some((comment?, None)),
+    }
 }
 
 /// A quiet card with an icon and a sentence, for something the paper needs.
@@ -658,6 +877,7 @@ fn pdf_section(
                 .when(has_identifier, |row| {
                     row.child(
                         Button::new("find-pdf")
+                            .primary()
                             .label(find_label)
                             .icon(Lucide::FileSearch)
                             .small()
@@ -670,6 +890,9 @@ fn pdf_section(
                 })
                 .child(
                     Button::new("attach-pdf")
+                        // The main button of a paper nothing can be
+                        // searched for.
+                        .when(!has_identifier, |button| button.primary())
                         .label("Attach PDF\u{2026}")
                         .icon(Lucide::Paperclip)
                         .small()

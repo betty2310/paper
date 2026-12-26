@@ -64,6 +64,66 @@ pub fn can_retry(item: &ItemRow) -> bool {
     item.lookup_status == LookupStatus::Failed && (item.doi.is_some() || item.has_pdf)
 }
 
+/// The collections and tags of the library, each with whether one paper
+/// has it. A click on a name adds the paper to it or takes it out.
+pub struct Labels {
+    /// The paper.
+    pub id: SharedString,
+    pub collections: Vec<(CollectionNode, bool)>,
+    pub tags: Vec<(Tag, bool)>,
+}
+
+impl Labels {
+    /// The collections, then the tags, each under its name: the menu of
+    /// the inspector's Add chip.
+    pub fn build(&self, menu: PopupMenu, workspace: &WeakEntity<Workspace>) -> PopupMenu {
+        let menu = menu.max_w(NAMES_MAX_WIDTH).label("Collections");
+        let menu = self.collections(menu, workspace);
+        self.tags(menu.separator().label("Tags"), workspace)
+    }
+
+    fn collections(&self, mut menu: PopupMenu, workspace: &WeakEntity<Workspace>) -> PopupMenu {
+        for (node, member) in &self.collections {
+            let change = Membership::Collection {
+                id: node.id.clone(),
+                add: !member,
+            };
+            menu = menu.item(
+                PopupMenuItem::new(node.name.clone())
+                    .checked(*member)
+                    .on_click(change_run(workspace, &self.id, change)),
+            );
+        }
+        menu.separator().item(
+            PopupMenuItem::new("New Collection\u{2026}").on_click(change_run(
+                workspace,
+                &self.id,
+                Membership::NewCollection,
+            )),
+        )
+    }
+
+    fn tags(&self, mut menu: PopupMenu, workspace: &WeakEntity<Workspace>) -> PopupMenu {
+        for (tag, tagged) in &self.tags {
+            let change = Membership::Tag {
+                name: tag.name.clone(),
+                add: !tagged,
+            };
+            menu = menu.item(
+                tag_item(tag)
+                    .checked(*tagged)
+                    .on_click(change_run(workspace, &self.id, change)),
+            );
+        }
+        menu.separator()
+            .item(marked_item("New Tag\u{2026}", plus).on_click(change_run(
+                workspace,
+                &self.id,
+                Membership::NewTag,
+            )))
+    }
+}
+
 /// The menu of one paper.
 pub fn build(
     menu: PopupMenu,
@@ -252,6 +312,23 @@ pub fn build(
         );
     }
 
+    let labels = Rc::new(Labels {
+        id: id.clone(),
+        collections: collections
+            .into_iter()
+            .map(|node| {
+                let member = item.collection_ids.contains(&node.id);
+                (node, member)
+            })
+            .collect(),
+        tags: tags
+            .into_iter()
+            .map(|tag| {
+                let tagged = item.tag_ids.contains(&tag.id);
+                (tag, tagged)
+            })
+            .collect(),
+    });
     menu = menu
         .separator()
         .submenu_with_icon(
@@ -260,66 +337,13 @@ pub fn build(
             window,
             cx,
             {
-                let (workspace, id) = (workspace.clone(), id.clone());
-                let member: Vec<(CollectionNode, bool)> = collections
-                    .into_iter()
-                    .map(|node| {
-                        let member = item.collection_ids.contains(&node.id);
-                        (node, member)
-                    })
-                    .collect();
-                move |menu, _, _| {
-                    let mut menu = menu.max_w(NAMES_MAX_WIDTH);
-                    for (node, member) in &member {
-                        let change = Membership::Collection {
-                            id: node.id.clone(),
-                            add: !member,
-                        };
-                        menu = menu.item(
-                            PopupMenuItem::new(node.name.clone())
-                                .checked(*member)
-                                .on_click(change_run(&workspace, &id, change)),
-                        );
-                    }
-                    menu.separator().item(
-                        PopupMenuItem::new("New Collection\u{2026}").on_click(change_run(
-                            &workspace,
-                            &id,
-                            Membership::NewCollection,
-                        )),
-                    )
-                }
+                let (workspace, labels) = (workspace.clone(), labels.clone());
+                move |menu, _, _| labels.collections(menu.max_w(NAMES_MAX_WIDTH), &workspace)
             },
         )
         .submenu_with_icon(Some(crate::icons::menu(Lucide::Tag)), "Tags", window, cx, {
-            let (workspace, id) = (workspace.clone(), id.clone());
-            let tagged: Vec<(Tag, bool)> = tags
-                .into_iter()
-                .map(|tag| {
-                    let tagged = item.tag_ids.contains(&tag.id);
-                    (tag, tagged)
-                })
-                .collect();
-            move |menu, _, _| {
-                let mut menu = menu.max_w(NAMES_MAX_WIDTH);
-                for (tag, tagged) in &tagged {
-                    let change = Membership::Tag {
-                        name: tag.name.clone(),
-                        add: !tagged,
-                    };
-                    menu = menu.item(
-                        tag_item(tag)
-                            .checked(*tagged)
-                            .on_click(change_run(&workspace, &id, change)),
-                    );
-                }
-                menu.separator()
-                    .item(marked_item("New Tag\u{2026}", plus).on_click(change_run(
-                        &workspace,
-                        &id,
-                        Membership::NewTag,
-                    )))
-            }
+            let (workspace, labels) = (workspace.clone(), labels.clone());
+            move |menu, _, _| labels.tags(menu.max_w(NAMES_MAX_WIDTH), &workspace)
         })
         .item(
             PopupMenuItem::new("Tag with Topics")

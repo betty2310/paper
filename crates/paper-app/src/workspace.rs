@@ -33,9 +33,9 @@ use gpui_kit::component::{Icon, Selectable as _, Sizable as _, TitleBar, WindowE
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{
-    AnnotationKind, CollectionNode, Engine, ExportedPdf, Identification, ItemDetail, ItemKind,
-    ItemQuery, ItemRow, LookupStatus, MetadataPatch, PaperError, PdfStatus, ReaderTabs, Scope,
-    SortColumn, Tag, WindowState,
+    Annotation, AnnotationKind, CitationStyle, CollectionNode, Engine, ExportedPdf, Identification,
+    ItemDetail, ItemKind, ItemQuery, ItemRow, LookupStatus, MetadataPatch, PaperError, PdfStatus,
+    ReaderTabs, Scope, SortColumn, Tag, WindowState,
 };
 use paper_pdf::Pdf;
 
@@ -240,13 +240,19 @@ fn saved_width(saved: Option<f64>, default: Pixels, min: Pixels, max: Pixels) ->
     })
 }
 
-/// The Library rows of the sidebar, with their label and icon.
-const LIBRARY_SCOPES: [(&str, Lucide, Scope); 5] = [
+/// The Library rows of the sidebar, with their label and icon. All Papers
+/// always shows; each other row shows while it has papers.
+const LIBRARY_SCOPES: [(&str, Lucide, Scope); 6] = [
     ("All Papers", Lucide::LibraryBig, Scope::All),
     ("Unread", Lucide::CircleDot, Scope::Unread),
     ("Recently Added", Lucide::Clock, Scope::RecentlyAdded),
     ("Documents", Lucide::FilePen, Scope::Documents),
     ("No PDF", Lucide::FileX, Scope::NoPdf),
+    (
+        "Needs Metadata",
+        Lucide::TriangleAlert,
+        Scope::NeedsMetadata,
+    ),
 ];
 
 /// The sort menu's columns, in its order.
@@ -262,13 +268,11 @@ pub struct Workspace {
     engine: Arc<Engine>,
     pdf: Option<Pdf>,
     previews: Entity<Previews>,
-    /// The previews' shapes version the rows were made with.
-    rows_shapes: u64,
     /// What the library shows: the sidebar's scope and the search text.
     query: ItemQuery,
     items: Vec<ItemRow>,
     /// The papers in each of `LIBRARY_SCOPES`, for the sidebar.
-    scope_counts: [usize; 5],
+    scope_counts: [usize; LIBRARY_SCOPES.len()],
     /// Items that hold the same PDF, oldest first in each group.
     duplicates: Vec<Vec<String>>,
     collections: Vec<CollectionNode>,
@@ -281,8 +285,9 @@ pub struct Workspace {
     name_field: Option<NameField>,
     /// The field that filters the sidebar's tags by name, while it shows.
     tag_filter: Option<TagFilter>,
-    rows: Vec<layout::Row>,
-    /// The center width the rows were made for.
+    /// The grid view's columns and the width of its cards.
+    grid: layout::Grid,
+    /// The center width the grid was made for.
     rows_width: f32,
     list_state: ListState,
     selected: Option<usize>,
@@ -315,9 +320,16 @@ pub struct Workspace {
     /// strip that leaves the screen gives back its bitmaps.
     strip: Option<WeakEntity<Reader>>,
     focus: FocusHandle,
-    /// The inspector's paper, read once per paper and engine change instead
-    /// of on each frame.
-    detail: Option<ItemDetail>,
+    /// The inspector's paper and the highlights and text boxes of its PDF,
+    /// read once per paper and engine change instead of on each frame.
+    detail: Option<(ItemDetail, Vec<Annotation>)>,
+    /// The engine counts the pages of new PDFs now, and whether the library
+    /// changed since it began, so it looks once more when it ends.
+    /// The paper to open next and the page (0 based) its reader starts at,
+    /// in place of the page it was left at.
+    landing: Option<(String, usize)>,
+    counting_pages: bool,
+    recount_pages: bool,
     abstract_expanded: bool,
     /// The open command palette, and what had focus before it opened.
     palette: Option<(Entity<CommandPalette>, Option<FocusHandle>, Subscription)>,
@@ -373,6 +385,7 @@ impl Workspace {
                         this.reload(&events);
                         if events.contains(&EngineEvent::Items) {
                             this.count_scopes();
+                            this.count_pages(cx);
                             this.retitle_tabs(cx);
                             for note in &this.notes {
                                 note.update(cx, |note, _| note.library_changed());
@@ -418,7 +431,7 @@ impl Workspace {
             .map(|options| crate::bench::Bench::start(options, launch.started, cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let previews = cx.new(|cx| Previews::new(engine.clone(), pdf.clone(), cx));
+        let previews = cx.new(|_| Previews::new(engine.clone(), pdf.clone()));
         cx.observe(&previews, |_, _, cx| cx.notify()).detach();
         let works = crate::works::works(cx);
         cx.observe(&works, |_, _, cx| cx.notify()).detach();
@@ -457,10 +470,9 @@ impl Workspace {
             engine,
             pdf,
             previews,
-            rows_shapes: 0,
             query: ItemQuery::default(),
             items: Vec::new(),
-            scope_counts: [0; 5],
+            scope_counts: [0; LIBRARY_SCOPES.len()],
             duplicates: Vec::new(),
             collections: Vec::new(),
             tags: Vec::new(),
@@ -468,7 +480,12 @@ impl Workspace {
             list_scroll: UniformListScrollHandle::new(),
             name_field: None,
             tag_filter: None,
-            rows: Vec::new(),
+            grid: layout::Grid::new(
+                0.,
+                metrics::SHEET_MIN_WIDTH,
+                metrics::SHEET_MAX_WIDTH,
+                metrics::CARD_GAP,
+            ),
             rows_width: 0.,
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
             selected: Some(0),
@@ -492,6 +509,9 @@ impl Workspace {
             strip: None,
             focus,
             detail: None,
+            landing: None,
+            counting_pages: false,
+            recount_pages: false,
             abstract_expanded: false,
             palette: None,
             add_doi: None,
@@ -522,6 +542,7 @@ impl Workspace {
             EngineEvent::Tags,
         ]);
         workspace.count_scopes();
+        workspace.count_pages(cx);
         // Closing the window drops the workspace before the app quits.
         cx.on_release(|this, cx| this.save_layout(cx)).detach();
         // Drafts compiled while Paper was closed or in the background show
@@ -570,6 +591,34 @@ impl Workspace {
         self.duplicates = self.engine.duplicate_groups().unwrap_or_default();
     }
 
+    /// Has the engine count the pages of the PDFs it has not counted yet,
+    /// such as one just added, so their cards can say how long they are.
+    /// The rows that got a count come back as changed items.
+    fn count_pages(&mut self, cx: &mut Context<Self>) {
+        if self.counting_pages {
+            self.recount_pages = true;
+            return;
+        }
+        self.counting_pages = true;
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let counted = cx
+                .background_executor()
+                .spawn(async move { engine.count_pages().await })
+                .await;
+            if let Err(error) = counted {
+                eprintln!("paper-app: cannot count the pages of the PDFs: {error}");
+            }
+            _ = this.update(cx, |this, cx| {
+                this.counting_pages = false;
+                if std::mem::take(&mut this.recount_pages) {
+                    this.count_pages(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn reload(&mut self, events: &[EngineEvent]) {
         if events.contains(&EngineEvent::Items) || events.contains(&EngineEvent::Tags) {
             self.detail = None;
@@ -597,41 +646,27 @@ impl Workspace {
         }
     }
 
-    /// Makes the rows again when the center's width changed.
-    fn layout_rows(&mut self, width: f32, cx: &App) {
-        let previews = self.previews.read(cx);
-        if (width - self.rows_width).abs() < 0.5 && previews.shapes_version == self.rows_shapes {
+    /// Makes the grid again when the center's width or the papers changed.
+    fn layout_rows(&mut self, width: f32) {
+        if (width - self.rows_width).abs() < 0.5 {
             return;
         }
-        self.rows_shapes = previews.shapes_version;
-        let scroll_top = self.list_state.logical_scroll_top();
-        let top = self
-            .rows
-            .get(scroll_top.item_ix)
-            .map(|row| (row.cards.start, scroll_top.offset_in_item));
-        let shapes: Vec<f32> = self
-            .items
-            .iter()
-            .map(|item| cards::shape(item, previews))
-            .collect();
-        self.rows = layout::justify(
-            &shapes,
+        let top = self.list_state.logical_scroll_top();
+        let card = top.item_ix * self.grid.columns;
+        self.grid = layout::Grid::new(
             width,
-            metrics::CARD_TARGET_HEIGHT,
+            metrics::SHEET_MIN_WIDTH,
+            metrics::SHEET_MAX_WIDTH,
             metrics::CARD_GAP,
         );
         self.rows_width = width;
-        self.list_state.reset(self.rows.len());
+        self.list_state.reset(self.grid.rows(self.items.len()));
         // `reset` forgets the scroll position. Keep the card at the top of
         // the screen at the top.
-        if let Some((card, offset)) = top
-            && let Some(row) = self.rows.iter().position(|row| row.cards.contains(&card))
-        {
-            self.list_state.scroll_to(ListOffset {
-                item_ix: row,
-                offset_in_item: offset,
-            });
-        }
+        self.list_state.scroll_to(ListOffset {
+            item_ix: card / self.grid.columns,
+            offset_in_item: top.offset_in_item,
+        });
     }
 
     /// Opens the paper's PDF in a reader tab, or brings its tab to the front.
@@ -696,9 +731,11 @@ impl Workspace {
             }
             None => Source::File(file.path),
         };
-        let start = file
-            .last_page
-            .map(|page| (page.max(0) as usize, file.last_zoom.unwrap_or(0.) as f32));
+        let zoom = file.last_zoom.unwrap_or(0.) as f32;
+        let start = match self.landing.take_if(|(landing, _)| *landing == item.id) {
+            Some((_, page)) => Some((page, zoom)),
+            None => file.last_page.map(|page| (page.max(0) as usize, zoom)),
+        };
         let (pdf, engine) = (self.pdf.clone(), self.engine.clone());
         let (item_id, title) = (item.id.clone(), SharedString::from(item.title.clone()));
         let reader =
@@ -723,6 +760,20 @@ impl Workspace {
             self.bring_to_front(None, cx);
         }
         cx.notify();
+    }
+
+    /// Opens the paper's PDF at a page (0 based), such as the page of a
+    /// highlight.
+    pub fn show_item_at(&mut self, id: &str, page: usize, cx: &mut Context<Self>) {
+        self.landing = Some((id.to_string(), page));
+        self.show_item(id, cx);
+        // A PDF that was open already did not take the page as it opened.
+        if let Some(reader) = self.front_reader().cloned()
+            && reader.read(cx).item_id == id
+            && let Some((_, page)) = self.landing.take()
+        {
+            reader.update(cx, |reader, cx| reader.go_to_page(page, cx));
+        }
     }
 
     fn bring_to_front(&mut self, tab: Option<usize>, cx: &mut Context<Self>) {
@@ -795,10 +846,14 @@ impl Workspace {
         }
     }
 
-    fn save_reading_position(&self, cx: &App) {
+    /// Saves where the front tab's readers are. The engine keeps quiet
+    /// about a page turn, so the paper's card and the inspector take the
+    /// new page here.
+    fn save_reading_position(&mut self, cx: &App) {
         let Some(tab) = self.front.and_then(|tab| self.tabs.get(tab)) else {
             return;
         };
+        let mut saved = Vec::new();
         // The pane in use last, so its place stays when both show one PDF.
         for reader in tab.panes().iter().chain([tab.active()]) {
             let reader = reader.read(cx);
@@ -807,13 +862,23 @@ impl Workspace {
             }
             let page = reader.current_page() as i32;
             let zoom = f64::from(reader.saved_zoom());
-            if let Err(error) = self
+            match self
                 .engine
                 .set_reading_position(&reader.attachment_id, page, zoom)
             {
-                eprintln!("paper-app: cannot save the reading position: {error}");
+                Ok(()) => saved.push((reader.attachment_id.clone(), page)),
+                Err(error) => {
+                    eprintln!("paper-app: cannot save the reading position: {error}")
+                }
             }
         }
+        for (attachment, page) in saved {
+            let read = |item: &&mut ItemRow| item.pdf_id.as_deref() == Some(&attachment);
+            if let Some(item) = self.items.iter_mut().find(read) {
+                item.last_page = Some(page);
+            }
+        }
+        self.detail = None;
     }
 
     /// Tells programs beside the app, such as the MCP server, what is open.
@@ -1244,29 +1309,25 @@ impl Workspace {
     }
 
     fn render_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(row) = self.rows.get(index).cloned() else {
-            return div().into_any_element();
-        };
+        let cards = self.grid.row(index, self.items.len());
+        let width = self.grid.sheet_width;
         let mut line = div()
             .flex()
             .gap(px(metrics::CARD_GAP))
             .px(metrics::LIBRARY_PADDING)
             .pb(metrics::ROW_GAP)
-            // Inside the list, so a selected card's ring is not clipped.
+            // Inside the list, so a selected card's frame is not clipped.
             .when(index == 0, |line| line.pt(metrics::LIBRARY_PADDING))
-            .when(index + 1 == self.rows.len(), |line| {
+            .when(cards.end == self.items.len(), |line| {
                 line.pb(metrics::LIBRARY_PADDING)
             });
-        for card_index in row.cards.clone() {
+        for card_index in cards {
             let item = &self.items[card_index];
-            let width =
-                layout::clamp_shape(cards::shape(item, self.previews.read(cx))) * row.height;
             let selected = self.selected == Some(card_index);
             let picture = item.pdf_id.as_deref().and_then(|id| {
                 self.previews
                     .update(cx, |previews, cx| previews.picture(id, cx))
             });
-            let labels = self.labels(item, cx);
             let menu = self.paper_menu(&item.id, cx);
             let id = item.id.clone();
             line = line.child(
@@ -1277,7 +1338,7 @@ impl Workspace {
                         this.drop_on_paper(&id, paths, window, cx)
                     }))
                     .child(
-                        cards::card(item, &labels, picture, width, row.height, selected, cx)
+                        cards::card(card_index, item, picture, width, selected, cx)
                             .id(card_index)
                             .role(Role::ListItem)
                             .aria_label(item.title.clone())
@@ -1467,6 +1528,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
+        let accent = theme.primary;
         let (bar, border, idle_fg, active_fg, hover) = (
             theme.background,
             theme.border,
@@ -1540,6 +1602,11 @@ impl Workspace {
             let group = SharedString::from(format!("tab-{index}"));
             let titles = open.titles(cx);
             let active = open.active().read(cx);
+            // How far into the PDF the reader is, once its pages are in.
+            let read = match active.page_count() {
+                0 => None,
+                pages => Some((active.current_page() + 1) as f32 / pages as f32),
+            };
             // Dropped on the pages, it shows there beside the PDF in front.
             let dragged = DraggedPaper {
                 id: active.item_id.clone(),
@@ -1558,6 +1625,7 @@ impl Workspace {
                     front,
                 )
                 .group(group.clone())
+                .relative()
                 .flex_shrink(1.)
                 .min_w(metrics::TAB_MIN_WIDTH)
                 // The tab of a split names both PDFs.
@@ -1590,6 +1658,26 @@ impl Workspace {
                                 })),
                         ),
                 )
+                // The reading progress, a thin line along the tab's bottom.
+                .when_some(read, |tab, read| {
+                    tab.child(
+                        div()
+                            .absolute()
+                            .left(metrics::GAP)
+                            .right(metrics::GAP)
+                            .bottom(metrics::HAIR)
+                            .h(metrics::HAIR)
+                            .rounded_full()
+                            .bg(border.opacity(0.7))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(read.min(1.)))
+                                    .rounded_full()
+                                    .bg(accent),
+                            ),
+                    )
+                })
                 .on_drag(dragged, DraggedPaper::view)
                 .test_support()
                 .context_menu(self.tab_menu(index, cx))
@@ -1807,7 +1895,7 @@ impl Workspace {
     }
 
     fn library_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
         let drop_target = cx.theme().drop_target;
         let workspace = cx.entity().downgrade();
         let scope_row = |id: ElementId,
@@ -1977,18 +2065,34 @@ impl Workspace {
         });
         div()
             .child(group_label("Library", cx))
-            .children(LIBRARY_SCOPES.into_iter().zip(self.scope_counts).map(
-                |((label, icon, scope), count)| {
-                    scope_row(
-                        ElementId::Name(format!("scope-{label}").into()),
-                        icon,
-                        label.into(),
-                        count,
-                        scope,
-                        0,
-                    )
-                },
-            ))
+            .children(
+                LIBRARY_SCOPES
+                    .into_iter()
+                    .zip(self.scope_counts)
+                    .filter_map(|((label, icon, scope), count)| {
+                        // An empty list is not worth a row, unless it is the
+                        // list that shows.
+                        if count == 0 && scope != Scope::All && self.query.scope != scope {
+                            return None;
+                        }
+                        let id = ElementId::Name(format!("scope-{label}").into());
+                        if scope != Scope::NeedsMetadata {
+                            let row = scope_row(id, icon, label.into(), count, scope, 0);
+                            return Some(row.into_any_element());
+                        }
+                        // These papers wait for the user, so their count stands
+                        // out.
+                        let selected = self.query.scope == scope;
+                        let row =
+                            sidebar_row(id, Some(icon), label.into(), selected, 0, cx)
+                                .child(count_badge(count, warning))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_scope(scope.clone(), cx)
+                                }))
+                                .test_support();
+                        Some(row.into_any_element())
+                    }),
+            )
             .child(group_label("Collections", cx).child(add_collection))
             .children(collections)
             .when(!self.tags.is_empty(), |list| {
@@ -2760,6 +2864,7 @@ impl Workspace {
             Scope::RecentlyAdded => "Recently Added".to_string(),
             Scope::NoPdf => "No PDF".to_string(),
             Scope::Documents => "Documents".to_string(),
+            Scope::NeedsMetadata => "Needs Metadata".to_string(),
             Scope::Collection { id } => self
                 .collections
                 .iter()
@@ -3505,7 +3610,7 @@ impl Workspace {
     /// Lists the items for the query again, from the top.
     fn show_new_items(&mut self, cx: &mut Context<Self>) {
         self.reload(&[EngineEvent::Items]);
-        self.rows.clear();
+        self.list_state.reset(0);
         self.selected = (!self.items.is_empty()).then_some(0);
         self.bring_to_front(None, cx);
         cx.notify();
@@ -3528,14 +3633,27 @@ impl Workspace {
             return div().into_any_element();
         };
         let (id, favorite) = (item.id.clone(), item.favorite);
-        if self.detail.as_ref().is_none_or(|detail| detail.id != id) {
+        if self
+            .detail
+            .as_ref()
+            .is_none_or(|(detail, _)| detail.id != id)
+        {
             self.abstract_expanded = false;
-            self.detail = self.engine.item_detail(&id).ok();
+            self.detail = self.engine.item_detail(&id).ok().map(|detail| {
+                // The highlights and notes of its PDF, in reading order.
+                let marks = detail
+                    .attachments
+                    .iter()
+                    .find(|attachment| attachment.mime == "application/pdf")
+                    .and_then(|pdf| self.engine.annotations(&pdf.id).ok())
+                    .unwrap_or_default();
+                (detail, marks)
+            });
         }
-        let Some(detail) = self.detail.clone() else {
+        let Some((detail, marks)) = self.detail.clone() else {
             return div().into_any_element();
         };
-        let collections = self.collections.clone();
+        let (collections, tags) = (self.collections.clone(), self.tags.clone());
         let search = self.pdf_searches.get(&id).cloned();
         let files = detail
             .attachments
@@ -3551,9 +3669,11 @@ impl Workspace {
         let copies = self.duplicate_group(&id).map_or(1, Vec::len);
         crate::inspector::inspector(
             &detail,
+            &marks,
             favorite,
             self.abstract_expanded,
             &collections,
+            &tags,
             search.as_ref(),
             files.as_ref(),
             copies,
@@ -3571,6 +3691,24 @@ impl Workspace {
         if let Err(error) = self.engine.set_favorite(&[id.to_string()], favorite) {
             eprintln!("paper-app: cannot change the favorite: {error}");
         }
+    }
+
+    /// Copies the paper's entry for a reference list, in APA style.
+    pub fn copy_citation(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (engine, ids) = (self.engine.clone(), vec![id.to_string()]);
+        cx.spawn(async move |_, cx| {
+            let citation = cx
+                .background_executor()
+                .spawn(async move { engine.citation(&ids, CitationStyle::Apa).await })
+                .await;
+            match citation {
+                Ok(citation) => {
+                    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(citation.text)))
+                }
+                Err(error) => eprintln!("paper-app: cannot make the citation: {error}"),
+            }
+        })
+        .detach();
     }
 
     pub fn copy_bibtex(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -3937,20 +4075,14 @@ impl Render for Workspace {
         self.release_hidden_strip(window, cx);
         let content_width = self.content_width(window);
         let center = content_width - 2. * f32::from(metrics::LIBRARY_PADDING);
-        self.layout_rows(center.max(100.), cx);
+        self.layout_rows(center.max(100.));
         if std::mem::take(&mut self.reveal_selected)
             && let Some(selected) = self.selected
         {
             match self.view {
-                LibraryView::Grid => {
-                    if let Some(row) = self
-                        .rows
-                        .iter()
-                        .position(|row| row.cards.contains(&selected))
-                    {
-                        self.list_state.scroll_to_reveal_item(row);
-                    }
-                }
+                LibraryView::Grid => self
+                    .list_state
+                    .scroll_to_reveal_item(selected / self.grid.columns),
                 LibraryView::List => self
                     .list_scroll
                     .scroll_to_item(selected, ScrollStrategy::Nearest),
@@ -4304,6 +4436,22 @@ fn count_label(count: usize, color: Hsla) -> Div {
         .text_small()
         .text_color(color)
         .child(count.to_string())
+}
+
+/// The same number as a tinted pill, for papers that need the user.
+fn count_badge(count: usize, color: Hsla) -> Div {
+    count_label(count, color)
+        .h(metrics::SMALL_LINE)
+        .min_w(metrics::CHIP_HEIGHT)
+        .px(metrics::SNUG)
+        // The digits end where the other rows' counts do.
+        .mr(-metrics::SNUG)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(color.opacity(0.16))
+        .font_weight(FontWeight::MEDIUM)
 }
 
 /// A name field in the place of a sidebar row: the row's icon, then the

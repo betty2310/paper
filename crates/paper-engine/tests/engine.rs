@@ -1290,6 +1290,58 @@ fn one_file_makes_one_document_even_after_it_is_compiled_again() {
 }
 
 #[test]
+fn pages_are_counted_once_and_again_when_a_draft_changes() {
+    let h = harness();
+    let path = write_pdf(h._dir.path(), "Draft.pdf", "# Draft\n\nFirst version.");
+    let file = path.to_str().unwrap().to_string();
+    let item = block_on(h.engine.open_pdf(&file)).unwrap().item;
+    assert_eq!(item.page_count, None);
+    // Something that only starts like a PDF cannot be read.
+    let broken = h._dir.path().join("broken.pdf");
+    std::fs::write(&broken, b"%PDF-1.7\nnot a document").unwrap();
+    let other = h
+        .engine
+        .create_item(&ItemFields {
+            title: "Broken".into(),
+            ..ItemFields::default()
+        })
+        .unwrap();
+    block_on(h.engine.attach_file(&other.id, broken.to_str().unwrap())).unwrap();
+    h.events.take();
+
+    assert_eq!(block_on(h.engine.count_pages()).unwrap(), 2);
+    let pages = |id: &str| {
+        let rows = h.engine.list_items(&ItemQuery::default()).unwrap();
+        rows.iter().find(|row| row.id == id).unwrap().page_count
+    };
+    assert_eq!((pages(&item.id), pages(&other.id)), (Some(1), Some(0)));
+    let mut told: Vec<String> = h
+        .events
+        .take()
+        .into_iter()
+        .flat_map(|event| match event {
+            Event::Items(ids) => ids,
+            _ => Vec::new(),
+        })
+        .collect();
+    told.sort();
+    let mut both = vec![item.id.clone(), other.id.clone()];
+    both.sort();
+    assert_eq!(told, both);
+    assert_eq!(block_on(h.engine.count_pages()).unwrap(), 0, "counted once");
+    assert!(h.events.take().is_empty());
+
+    // The draft grows to several pages: its count is taken again.
+    let long =
+        "# Draft\n\n".to_string() + &"A long paragraph of the second version.\n\n".repeat(400);
+    write_pdf(h._dir.path(), "Draft.pdf", &long);
+    assert!(block_on(h.engine.refresh_document(item.pdf_id.as_deref().unwrap())).unwrap());
+    assert_eq!(pages(&item.id), None);
+    assert_eq!(block_on(h.engine.count_pages()).unwrap(), 1);
+    assert!(pages(&item.id).unwrap() > 1, "{:?} pages", pages(&item.id));
+}
+
+#[test]
 fn a_document_copy_follows_its_original_and_keeps_its_highlights() {
     let h = harness();
     let path = write_pdf(h._dir.path(), "Draft.pdf", "# Draft\n\nFirst version.");

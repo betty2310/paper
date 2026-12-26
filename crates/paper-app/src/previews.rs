@@ -8,11 +8,6 @@
 //! `FIGURE_SEARCH` into `.none`. A figure is never made again. A paper
 //! whose `.none` came from an older figure search is searched once more,
 //! so a picture costs its PDF one read per figure search version.
-//!
-//! A card's shape is its picture's shape, so the rows must know the shapes
-//! before the pictures load: the app reads the size of every cached PNG at
-//! start (only the header), and a paper whose picture is not made yet gets
-//! `UNKNOWN_SHAPE` until it is.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,16 +17,14 @@ use gpui_kit::*;
 use paper_engine::Engine;
 use paper_pdf::{Area, PageSize, Pdf, Rect};
 
-/// The shape (width to height) of a card whose picture is not made yet.
-pub const UNKNOWN_SHAPE: f32 = 1.6;
 /// The shape of the top of a first page, for a paper without a figure.
 const PAGE_TOP_SHAPE: f32 = 1.3;
 /// The longer side of a cached picture, and the most pixels per point it is
 /// drawn at. Paper 0.12.0 and older cached at the same size.
 const CACHE_PIXELS: f32 = 720.;
 const CACHE_MAX_SCALE: f32 = 4.;
-/// Pictures are kept this tall in memory: a 140 pt card row on a 2x display,
-/// with room for a justified row that grows.
+/// Pictures are kept at most this tall in memory: more than the room a
+/// sheet has for its figure on a 2x display.
 const DISPLAY_HEIGHT: u32 = 360;
 /// Pictures made or read at once.
 const MAX_LOADING: usize = 2;
@@ -47,10 +40,6 @@ pub struct Previews {
     dir: PathBuf,
     engine: Arc<Engine>,
     pdf: Option<Pdf>,
-    /// Picture shapes by attachment id.
-    shapes: HashMap<String, f32>,
-    /// Changes whenever a shape is added, so the rows know to lay out again.
-    pub shapes_version: u64,
     images: HashMap<String, (Arc<RenderImage>, u64)>,
     loading: HashSet<String>,
     failed: HashSet<String>,
@@ -59,40 +48,16 @@ pub struct Previews {
 }
 
 impl Previews {
-    pub fn new(engine: Arc<Engine>, pdf: Option<Pdf>, cx: &mut Context<Self>) -> Self {
-        let dir = engine.library_path().join("cache").join("previews");
-        let scan_dir = dir.clone();
-        cx.spawn(async move |this, cx| {
-            let shapes = cx
-                .background_executor()
-                .spawn(async move { read_shapes(&scan_dir) })
-                .await;
-            this.update(cx, |previews, cx| {
-                for (id, shape) in shapes {
-                    previews.shapes.entry(id).or_insert(shape);
-                }
-                previews.shapes_version += 1;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+    pub fn new(engine: Arc<Engine>, pdf: Option<Pdf>) -> Self {
         Self {
-            dir,
+            dir: engine.library_path().join("cache").join("previews"),
             engine,
             pdf,
-            shapes: HashMap::new(),
-            shapes_version: 0,
             images: HashMap::new(),
             loading: HashSet::new(),
             failed: HashSet::new(),
             clock: 0,
         }
-    }
-
-    /// The picture's shape, once it is known.
-    pub fn shape(&self, attachment_id: &str) -> Option<f32> {
-        self.shapes.get(attachment_id).copied()
     }
 
     /// The picture for a card on screen, or `None` while it loads. Starts
@@ -118,8 +83,7 @@ impl Previews {
     }
 
     /// Drops the picture of a PDF whose copy changed, such as a draft
-    /// compiled again, so the card shows the new one. The card keeps its
-    /// shape until the new picture is made.
+    /// compiled again, so the card shows the new one.
     pub fn forget(&mut self, attachment_id: &str, cx: &mut Context<Self>) {
         for name in [".png", ".top.png", ".none"] {
             std::fs::remove_file(self.dir.join(format!("{attachment_id}{name}"))).ok();
@@ -146,10 +110,7 @@ impl Previews {
             this.update(cx, |previews, cx| {
                 previews.loading.remove(&id);
                 match loaded {
-                    Ok((shape, image)) => {
-                        if previews.shapes.insert(id.clone(), shape) != Some(shape) {
-                            previews.shapes_version += 1;
-                        }
+                    Ok(image) => {
                         previews.images.insert(id, (image, previews.clock));
                         previews.forget_old_images(cx);
                     }
@@ -182,55 +143,23 @@ impl Previews {
     }
 }
 
-/// The shapes of the cached pictures, from their PNG headers.
-fn read_shapes(dir: &Path) -> HashMap<String, f32> {
-    let mut shapes = HashMap::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return shapes;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(stem) = name.strip_suffix(".png") else {
-            continue;
-        };
-        let Ok((width, height)) = image::image_dimensions(entry.path()) else {
-            continue;
-        };
-        let shape = width as f32 / height.max(1) as f32;
-        // A figure wins over the top of the page: only one of them is made.
-        match stem.strip_suffix(".top") {
-            Some(id) => {
-                shapes.entry(id.to_string()).or_insert(shape);
-            }
-            None => {
-                shapes.insert(stem.to_string(), shape);
-            }
-        }
-    }
-    shapes
-}
-
-/// Reads the cached picture, or makes and caches it. Returns its shape and
-/// the picture at display size. Slow: runs on a background thread.
+/// Reads the cached picture, or makes and caches it. Returns the picture at
+/// display size. Slow: runs on a background thread.
 async fn make_picture(
     dir: &Path,
     engine: &Engine,
     pdf: &Pdf,
     id: &str,
-) -> Result<(f32, Arc<RenderImage>), String> {
+) -> Result<Arc<RenderImage>, String> {
     let figure_png = dir.join(format!("{id}.png"));
     let top_png = dir.join(format!("{id}.top.png"));
     let none = dir.join(format!("{id}.none"));
-    let shaped = |rgba: image::RgbaImage| {
-        let shape = rgba.width() as f32 / rgba.height().max(1) as f32;
-        (shape, display_image(rgba))
-    };
     if let Ok(image) = image::open(&figure_png) {
-        return Ok(shaped(image.to_rgba8()));
+        return Ok(display_image(image.to_rgba8()));
     }
     let searched = std::fs::read(&none).is_ok_and(|search| search == FIGURE_SEARCH);
     if searched && let Ok(image) = image::open(&top_png) {
-        return Ok(shaped(image.to_rgba8()));
+        return Ok(display_image(image.to_rgba8()));
     }
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let figure = if searched {
@@ -270,7 +199,7 @@ async fn make_picture(
             rgba
         }
     };
-    Ok(shaped(rgba))
+    Ok(display_image(rgba))
 }
 
 /// Renders the figure, given as a page and a region on it, or the top of

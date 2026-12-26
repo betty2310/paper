@@ -26,6 +26,8 @@ const ABSTRACT_LINES: usize = 4;
 const ENTRY_LINES: usize = 3;
 /// Related works listed in a card and in the inspector.
 pub const MAX_RELATED_ROWS: usize = 6;
+/// The most lines of a related work's title.
+const RELATED_TITLE_LINES: usize = 3;
 const SCHOLAR: &str = "https://scholar.google.com/scholar?q=";
 
 /// A preview as it loads.
@@ -630,11 +632,12 @@ pub fn card(card: Card, chrome: bool, on: CardHandler, cx: &mut App) -> Stateful
 }
 
 /// The related works as rows: title, then authors and year. A row opens
-/// the work in the card (with `on`) or in the browser. Each row has an
-/// Add or an In Library button.
+/// the work in the card (with `on`) or in the browser. Each row ends with
+/// an Add button, or with "In library" for a work the library has, which
+/// opens it.
 pub fn related_list(related: Related, on: Option<CardHandler>, cx: &mut App) -> AnyElement {
     let theme = cx.theme();
-    let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+    let (muted, hover, success) = (theme.muted_foreground, theme.list_hover, theme.success);
     let works = works(cx);
     let list = match related {
         Related::Loading => {
@@ -693,29 +696,45 @@ pub fn related_list(related: Related, on: Option<CardHandler>, cx: &mut App) -> 
                 (Some(item), _) => {
                     let (works, item) = (works.clone(), item.clone());
                     Some(
-                        Button::new(("related-open", index))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Check)
-                            .tooltip("In your library. Open it.")
+                        div()
+                            .id(("related-open", index))
+                            .role(Role::Button)
+                            .aria_label("In library. Open it.")
+                            .flex_none()
+                            .h(metrics::CHIP_HEIGHT)
+                            .px(metrics::GAP)
+                            .flex()
+                            .items_center()
+                            .rounded(metrics::RADIUS)
+                            .bg(success.opacity(0.14))
+                            .hover(|chip| chip.bg(success.opacity(0.24)))
+                            .text_small()
+                            .text_color(success)
+                            .child("In library")
                             .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
                                 works.update(cx, |_, cx| cx.emit(OpenItem(item.clone())))
-                            }),
+                            })
+                            .into_any_element(),
                     )
                 }
                 (None, Some(identifier)) => {
                     let works = works.clone();
                     Some(
                         Button::new(("related-add", index))
-                            .ghost()
+                            .outline()
                             .xsmall()
                             .icon(IconName::Plus)
+                            .label("Add")
+                            .h(metrics::CHIP_HEIGHT)
                             .loading(adding)
                             .tooltip("Add to Library")
                             .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
                                 let identifier = identifier.clone();
                                 works.update(cx, |works, cx| works.add(identifier, cx).detach())
-                            }),
+                            })
+                            .into_any_element(),
                     )
                 }
                 (None, None) => None,
@@ -727,10 +746,8 @@ pub fn related_list(related: Related, on: Option<CardHandler>, cx: &mut App) -> 
                 .aria_label(work.title.clone())
                 .flex()
                 .items_start()
-                .gap(metrics::TIGHT)
-                // The button's icon ends where the text above does.
-                .pl(metrics::GAP)
-                .pr(metrics::TIGHT)
+                .gap(metrics::GAP)
+                .px(metrics::GAP)
                 .py(metrics::TIGHT)
                 .mx(-metrics::GAP)
                 .rounded(metrics::RADIUS)
@@ -746,8 +763,9 @@ pub fn related_list(related: Related, on: Option<CardHandler>, cx: &mut App) -> 
                         .child(
                             div()
                                 .font_family(title_font.clone())
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_body()
-                                .line_clamp(2)
+                                .line_clamp(RELATED_TITLE_LINES)
                                 .text_ellipsis()
                                 .child(work.title.clone()),
                         )

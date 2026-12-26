@@ -206,7 +206,9 @@ pub struct ItemRow {
     /// The PDF attachment the reader opens, if the item has one.
     pub pdf_id: Option<String>,
     /// Where the reader left that PDF (0 based), and its page count, so a
-    /// card can show how far the user read. `None` until it was opened.
+    /// card can show how far the user read. `last_page` is `None` until the
+    /// PDF was opened, and `page_count` until the engine counted its pages;
+    /// 0 pages means the PDF could not be read.
     pub last_page: Option<i32>,
     pub page_count: Option<i32>,
     /// The file on this computer the PDF was copied from, as an absolute
@@ -369,6 +371,9 @@ pub enum Scope {
     NoPdf,
     /// Items of kind `Document`.
     Documents,
+    /// Items whose lookup failed: a PDF nothing identified, or a DOI no
+    /// source answered for. They wait for the user's DOI or a retry.
+    NeedsMetadata,
     /// Items directly in one collection.
     Collection { id: String },
     /// Items with one tag.

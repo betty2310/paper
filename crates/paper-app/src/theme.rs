@@ -48,6 +48,12 @@ pub trait TypeScale: Styled {
     }
 
     /// The inspector's paper title.
+    fn text_heading(self) -> Self {
+        self.text_size(px(17.)).line_height(px(22.))
+    }
+
+    /// The largest text: the title font's sample in Settings and the page
+    /// number of a presentation.
     fn text_display(self) -> Self {
         self.text_size(px(20.)).line_height(px(26.))
     }
@@ -117,9 +123,10 @@ pub mod metrics {
     /// The top row of each column: the traffic lights over the sidebar, the
     /// tabs over the content, and the panel button over the inspector.
     pub const TITLE_BAR_HEIGHT: Pixels = px(44.);
-    /// A reader tab shrinks to its minimum before the tabs scroll.
+    /// A reader tab is as wide as its title, up to its maximum, and shrinks
+    /// to its minimum before the tabs scroll.
     pub const TAB_MIN_WIDTH: Pixels = px(96.);
-    pub const TAB_MAX_WIDTH: Pixels = px(220.);
+    pub const TAB_MAX_WIDTH: Pixels = px(320.);
     /// A pane of a split. Its controls and its search field still fit.
     pub const PANE_MIN_WIDTH: Pixels = px(240.);
     /// The split menu lists the titles of the open PDFs.
@@ -160,16 +167,16 @@ pub mod metrics {
     pub const LIBRARY_PADDING: Pixels = px(32.);
     pub const CARD_GAP: f32 = 28.;
     pub const ROW_GAP: Pixels = px(34.);
-    /// The figure well height a row starts from before it is justified.
-    pub const CARD_TARGET_HEIGHT: f32 = 150.;
+    /// A card's sheet of paper: the least width it has in the grid, and the
+    /// most, which the one card of a narrow window stops at.
+    pub const SHEET_MIN_WIDTH: f32 = 164.;
+    pub const SHEET_MAX_WIDTH: f32 = 260.;
     /// Cards and panels.
     pub const CARD_RADIUS: Pixels = px(8.);
     /// The label column of the inspector's Details section.
     pub const DETAIL_LABEL_WIDTH: Pixels = px(88.);
-    /// Between a selected card's well and its selection ring.
+    /// Between the current page's thumbnail and its ring.
     pub const RING_GAP: Pixels = px(3.);
-    /// Between a card's well and its picture.
-    pub const CARD_INSET: Pixels = px(4.);
     /// The serif for paper titles. macOS hides its system serif behind a
     /// dot, as it does `.SystemUIFont`. Windows ships Georgia, and nearly
     /// every Linux desktop ships DejaVu.

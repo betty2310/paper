@@ -782,6 +782,10 @@ impl Library {
             }
             Scope::NoPdf => clauses.push(format!("NOT {HAS_PDF}")),
             Scope::Documents => clauses.push(format!("i.kind = '{}'", ItemKind::Document.as_str())),
+            Scope::NeedsMetadata => clauses.push(format!(
+                "i.lookup_status = '{}'",
+                LookupStatus::Failed.as_str()
+            )),
             Scope::Collection { id } => {
                 clauses.push(
                     "EXISTS (SELECT 1 FROM collection_items ci WHERE ci.item_id = i.id AND ci.collection_id = ?)"
@@ -1506,7 +1510,9 @@ impl Library {
         let now = time::now();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE attachments SET sha256 = ?2, byte_size = ?3, modified_at = ?4 WHERE id = ?1",
+            // The new bytes may have more or fewer pages.
+            "UPDATE attachments SET sha256 = ?2, byte_size = ?3, page_count = NULL, modified_at = ?4
+             WHERE id = ?1",
             params![attachment_id, sha256, bytes.len() as i64, now],
         )?;
         conn.execute(
@@ -1530,6 +1536,29 @@ impl Library {
         ))?;
         let rows = statement.query_map([], read_attachment)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The live PDFs of live items whose pages were never counted.
+    pub fn uncounted_pdfs(&self) -> Result<Vec<AttachmentRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut statement = conn.prepare_cached(&format!(
+            "{ATTACHMENT_SELECT}
+             WHERE deleted_at IS NULL AND mime = 'application/pdf' AND page_count IS NULL
+               AND item_id IN (SELECT id FROM items WHERE deleted_at IS NULL)
+             ORDER BY created_at, id"
+        ))?;
+        let rows = statement.query_map([], read_attachment)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Stores how many pages a PDF has; 0 for one that cannot be read.
+    pub fn set_page_count(&self, attachment_id: &str, pages: i32) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE attachments SET page_count = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            params![attachment_id, pages],
+        )?;
+        not_found_if_zero(changed, attachment_id)
     }
 
     pub fn attachment(&self, id: &str) -> Result<AttachmentRow> {
@@ -3230,6 +3259,19 @@ mod tests {
             };
             assert_eq!(titles(&library, &query).len(), 3, "{scope:?}");
         }
+        // Only a failed lookup needs the user; a running one does not.
+        let (library, deep, attention, _) = seeded();
+        library
+            .set_lookup_status(&deep, LookupStatus::Failed)
+            .unwrap();
+        library
+            .set_lookup_status(&attention, LookupStatus::Pending)
+            .unwrap();
+        let waiting = ItemQuery {
+            scope: Scope::NeedsMetadata,
+            ..ItemQuery::default()
+        };
+        assert_eq!(titles(&library, &waiting), ["Deep learning"]);
         // Items without attachments can be neither read nor have a PDF.
         {
             let conn = library.conn.lock().unwrap();

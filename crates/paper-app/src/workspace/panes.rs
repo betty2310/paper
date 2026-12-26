@@ -187,6 +187,8 @@ impl Workspace {
     ) {
         match event {
             ReaderEvent::AnnotationsChanged => {
+                // The inspector lists the paper's highlights and notes.
+                self.detail = None;
                 let changed = reader.read(cx);
                 let (attachment, annotations) = (
                     changed.attachment_id.clone(),

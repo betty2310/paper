@@ -615,7 +615,7 @@ fn commands(engine: &Engine, context: &PaletteContext, cx: &App) -> Vec<PaletteC
         action("New Collection", Lucide::FolderPlus, NewCollection),
         action("Toggle Full Screen", Lucide::Fullscreen, ToggleFullScreen),
     ]);
-    let fixed: [(&str, Icon, Scope); 5] = [
+    let fixed: [(&str, Icon, Scope); 6] = [
         ("All Papers", IconName::BookOpen.into(), Scope::All),
         ("Unread", IconName::Eye.into(), Scope::Unread),
         (
@@ -625,6 +625,11 @@ fn commands(engine: &Engine, context: &PaletteContext, cx: &App) -> Vec<PaletteC
         ),
         ("Documents", Lucide::FilePen.into(), Scope::Documents),
         ("No PDF", IconName::File.into(), Scope::NoPdf),
+        (
+            "Needs Metadata",
+            IconName::TriangleAlert.into(),
+            Scope::NeedsMetadata,
+        ),
     ];
     commands.extend(fixed.into_iter().map(|(name, icon, scope)| {
         go_to(format!("Go to {name}"), Glyph::Icon(Box::new(icon)), scope)
