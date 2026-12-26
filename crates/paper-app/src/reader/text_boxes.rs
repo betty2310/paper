@@ -206,10 +206,10 @@ impl Reader {
                     window.focus(&this.focus, cx);
                 }
                 // Switching to another app keeps the box open.
-                InputEvent::Blur if window.is_window_active() => {
-                    if !std::mem::take(&mut edit.in_menu) {
-                        this.close_text(cx);
-                    }
+                InputEvent::Blur
+                    if window.is_window_active() && !std::mem::take(&mut edit.in_menu) =>
+                {
+                    this.close_text(cx);
                 }
                 _ => {}
             }
