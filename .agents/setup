@@ -33,8 +33,23 @@ source "$HOME/.cargo/env"
 rustup toolchain install stable --profile minimal --component rustfmt,clippy
 done_step
 
+step "Cargo config"
+# Full debug info makes the cold build about a third slower and `target` twice
+# as large. Line tables keep file and line numbers in backtraces. This lives in
+# the orb's home, not the repository, so later cargo commands here reuse the
+# warm build and other machines keep full debug info.
+cargo_config="$HOME/.cargo/config.toml"
+if ! grep -Fqx "[profile.dev]" "$cargo_config" 2>/dev/null; then
+  cat >> "$cargo_config" <<'EOT'
+[profile.dev]
+debug = "line-tables-only"
+EOT
+fi
+done_step
+
 step "Fetch crates"
-cargo fetch --locked
+# Only this system's crates: the lockfile also lists those for macOS and Windows.
+cargo fetch --locked --target host-tuple
 done_step
 
 step "Warm build (tests)"
