@@ -1,7 +1,5 @@
-//! The grid of cards: every card is one sheet of paper wide, each row holds
-//! as many as fit, and the sheets share the width that is left, so a full
-//! row fills the pane exactly. The cards keep the sort order, left to right
-//! and then down.
+//! The grid of cards: each row holds as many sheets as fit, centered in
+//! equal columns. Even a short last row starts in the first column.
 
 use std::ops::Range;
 
@@ -12,19 +10,22 @@ pub struct Grid {
     pub columns: usize,
     /// The width of each card's sheet, in whole pixels.
     pub sheet_width: f32,
+    /// Extra space on either side of each sheet once it stops growing.
+    pub inset: f32,
 }
 
 impl Grid {
-    /// The grid for a pane `width` wide, with `gap` between cards. A sheet
-    /// is at least `min` wide, unless the pane is narrower than one sheet,
-    /// and at most `max`, so the one card of a narrow pane does not fill it.
+    /// The grid for a pane `width` wide, with at least `gap` between cards.
+    /// Only a pane narrower than one sheet can shrink a sheet below `min`.
     pub fn new(width: f32, min: f32, max: f32, gap: f32) -> Self {
         let columns = (((width + gap) / (min + gap)).floor() as usize).max(1);
         let gaps = gap * (columns - 1) as f32;
-        let sheet_width = ((width - gaps) / columns as f32).floor().clamp(1., max);
+        let column = (width - gaps) / columns as f32;
+        let sheet_width = column.floor().clamp(1., max);
         Self {
             columns,
             sheet_width,
+            inset: (column - sheet_width).max(0.) / 2.,
         }
     }
 
@@ -72,6 +73,18 @@ mod tests {
         // Too narrow for two: one sheet, which stops growing at its limit.
         let grid = Grid::new(355., 164., 260., 28.);
         assert_eq!((grid.columns, grid.sheet_width), (1, 260.));
+        assert_eq!(grid.inset, 47.5);
+    }
+
+    #[test]
+    fn capped_sheets_share_the_spare_width_until_another_column_fits() {
+        let grid = Grid::new(1140., 150., 156., 48.);
+        assert_eq!((grid.columns, grid.sheet_width, grid.inset), (6, 150., 0.));
+        let grid = Grid::new(1137., 150., 156., 48.);
+        assert_eq!(
+            (grid.columns, grid.sheet_width, grid.inset),
+            (5, 156., 16.5)
+        );
     }
 
     #[test]

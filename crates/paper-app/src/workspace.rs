@@ -1334,6 +1334,7 @@ impl Workspace {
                 div()
                     .id(("paper-menu", card_index))
                     .flex_none()
+                    .mx(px(self.grid.inset))
                     .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
                         this.drop_on_paper(&id, paths, window, cx)
                     }))

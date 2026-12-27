@@ -165,12 +165,11 @@ pub mod metrics {
     pub const NAME_FIELD_INSET: Pixels = px(6.);
     /// The library's margin around the cards, and the space between them.
     pub const LIBRARY_PADDING: Pixels = px(32.);
-    pub const CARD_GAP: f32 = 40.;
-    pub const ROW_GAP: Pixels = px(40.);
-    /// A card's sheet of paper: the least width it has in the grid, and the
-    /// most, which the one card of a narrow window stops at.
-    pub const SHEET_MIN_WIDTH: f32 = 184.;
-    pub const SHEET_MAX_WIDTH: f32 = 280.;
+    pub const CARD_GAP: f32 = 48.;
+    pub const ROW_GAP: Pixels = px(32.);
+    /// Keep titles legible without letting the sheets grow to fill a row.
+    pub const SHEET_MIN_WIDTH: f32 = 150.;
+    pub const SHEET_MAX_WIDTH: f32 = 156.;
     /// Cards and panels.
     pub const CARD_RADIUS: Pixels = px(8.);
     /// The label column of the inspector's Details section.

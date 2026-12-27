@@ -56,9 +56,9 @@ const ARC_STEPS: usize = 4;
 /// the sheet.
 const FRAME_OUTSET: Pixels = px(20.);
 /// The most lines of a title printed on a sheet.
-const TITLE_LINES: usize = 4;
+const TITLE_LINES: usize = 5;
 /// The lines of text drawn under a sheet's figure, as shares of its width.
-const TEXT_LINES: [f32; 4] = [1., 0.94, 1., 0.62];
+const TEXT_LINES: [f32; 3] = [1., 0.94, 0.62];
 
 /// The names of a paper's collections and tags, which the workspace looks
 /// up from the item's ids.
@@ -77,8 +77,8 @@ impl Labels {
 
 /// One card: the paper as a sheet of paper, then two lines about it.
 ///
-/// The sheet is the paper's first page in small: its title and authors are
-/// printed on it, over its first figure and a few lines of text. The star
+/// The sheet is the paper's first page in small: its title is printed
+/// over its first figure and a few lines of text. The star
 /// of a favorite and the dot of an unread paper sit on its top corners, its
 /// page count near the bottom, and how far it was read along the bottom
 /// edge. A sheet is white under every theme, as the figures are, so what is
@@ -104,9 +104,8 @@ pub fn card(
     let mut sheet = div()
         .absolute()
         .size_full()
-        .px(metrics::INSET)
-        .pt(metrics::PADDING)
-        .pb(metrics::INSET)
+        .px(metrics::GAP)
+        .py(metrics::INSET)
         .flex()
         .flex_col()
         .items_center()
@@ -118,9 +117,9 @@ pub fn card(
         // edge is the line around it, so it needs no second shadow there.
         .shadow(vec![BoxShadow {
             color: ink.opacity(0.22),
-            offset: point(px(0.), px(8.)),
-            blur_radius: px(22.),
-            spread_radius: px(-6.),
+            offset: point(px(0.), metrics::SNUG),
+            blur_radius: metrics::PADDING,
+            spread_radius: -metrics::TIGHT,
             inset: false,
         }])
         .overflow_hidden()
@@ -136,27 +135,13 @@ pub fn card(
                 .line_clamp(TITLE_LINES)
                 .text_ellipsis()
                 .child(item.title.clone()),
-        )
-        .when(!item.authors.is_empty(), |sheet| {
-            sheet.child(
-                div()
-                    .w_full()
-                    .flex_none()
-                    .mt(metrics::HAIR)
-                    .text_label()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_center()
-                    .text_color(ink.opacity(0.5))
-                    .truncate()
-                    .child(item.authors.clone()),
-            )
-        });
+        );
     // The figure takes the room the title leaves.
     let figure = div()
         .w_full()
         .flex_1()
         .min_h_0()
-        .my(metrics::GAP)
+        .my(metrics::SNUG)
         .flex()
         .items_center()
         .justify_center();
@@ -297,8 +282,8 @@ pub fn card(
         .flex_none()
         .flex()
         .flex_col()
-        .gap(metrics::GAP)
-        // The frame of the selected card, around its sheet and its line.
+        .gap(metrics::SNUG)
+        // The frame of the selected card, around its sheet and caption.
         .when(selected, |card| {
             card.child(
                 div()
@@ -381,8 +366,16 @@ fn turned_page(sheet: Bounds<Pixels>, depth: f32, grow: f32) -> Vec<Point<Pixels
         right + grow - radius,
         bottom + grow - radius,
     );
-    // The centers of the corners' curves, from the top left one.
-    [(left, top), (right, top), (right, bottom), (left, bottom)]
+    // Only the top and right edges show. Close the path just inside the
+    // front sheet rather than painting the entire page behind it.
+    let turn = |(x, y): (f32, f32)| {
+        let (x, y) = (x - pivot.0, y - pivot.1);
+        point(
+            px(pivot.0 + x * cos - y * sin),
+            px(pivot.1 + x * sin + y * cos - depth * PAGE_LIFT),
+        )
+    };
+    [(left, top), (right, top), (right, bottom)]
         .into_iter()
         .enumerate()
         .flat_map(|(corner, center)| {
@@ -392,19 +385,17 @@ fn turned_page(sheet: Bounds<Pixels>, depth: f32, grow: f32) -> Vec<Point<Pixels
                 (center.0 + radius * x, center.1 + radius * y)
             })
         })
-        .map(|(x, y)| {
-            let (x, y) = (x - pivot.0, y - pivot.1);
-            point(
-                px(pivot.0 + x * cos - y * sin),
-                px(pivot.1 + x * sin + y * cos - depth * PAGE_LIFT),
-            )
-        })
+        .map(turn)
+        .chain([
+            point(sheet.right() - SHEET_RADIUS, sheet.top() + SHEET_RADIUS),
+            turn((left - radius, top + f32::from(FRAME_OUTSET))),
+        ])
         .collect()
 }
 
-/// A sheet is a Letter page: 8.5 by 11.
+/// Keep room for a five-line title and a figure even in a narrow pane.
 fn sheet_height(width: f32) -> f32 {
-    (width * 11. / 8.5).round()
+    (width * 5. / 4.).round().max(metrics::SHEET_MIN_WIDTH)
 }
 
 /// The button under the sheet of a paper whose lookup failed. A PDF nothing
