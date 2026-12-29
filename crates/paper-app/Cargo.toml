@@ -43,6 +43,15 @@ self-replace.workspace = true
 tar.workspace = true
 flate2.workspace = true
 
+# The Quick Look panel (`src/workspace/quick_look.rs`). GPUI already uses all
+# but objc2-quick-look-ui.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+objc2-quick-look-ui = { version = "0.3", default-features = false, features = ["std", "QLPreviewItem", "QLPreviewPanel", "objc2-app-kit"] }
+raw-window-handle = "0.6"
+
 [target.'cfg(windows)'.dependencies]
 zip.workspace = true
 

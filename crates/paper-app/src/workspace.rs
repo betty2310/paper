@@ -11,6 +11,8 @@
 
 mod panes;
 mod presentation;
+#[cfg(target_os = "macos")]
+pub mod quick_look;
 
 pub use panes::OpenIn;
 use panes::{ReaderTab, tab_title};
@@ -24,6 +26,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -63,6 +66,10 @@ use crate::{
     RevealPdf, ShowCommands, TagWithTopics, ToggleCommandPalette, ToggleFavorite, ToggleFullScreen,
     ToggleLeftPanel, ToggleNotePreview, ToggleRead, ToggleRightPanel, ZoomIn, ZoomOut,
 };
+
+/// The key context while the library's papers have the keyboard, and not a
+/// text field, a menu, or a dialog.
+pub const LIBRARY_CONTEXT: &str = "Library";
 
 /// What a reader tab's sidebar shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -298,6 +305,8 @@ pub struct Workspace {
     /// The reader tab in front, or `None` for the library.
     front: Option<usize>,
     presentation: Option<presentation::Presentation>,
+    #[cfg(target_os = "macos")]
+    quick_look: Option<quick_look::Panel>,
     /// Put the keyboard in the pane in use on the next frame.
     focus_pane: bool,
     platform: Rc<dyn Platform>,
@@ -493,6 +502,8 @@ impl Workspace {
             live_files: HashMap::new(),
             front: None,
             presentation: None,
+            #[cfg(target_os = "macos")]
+            quick_look: quick_look::Panel::new(window),
             focus_pane: false,
             platform,
             left_open: !saved.sidebar_collapsed,
@@ -530,6 +541,10 @@ impl Workspace {
                     reader.update(cx, |reader, _| reader.finish_text());
                 }
                 this.save_layout(cx);
+                #[cfg(target_os = "macos")]
+                this.quick_look
+                    .iter()
+                    .for_each(quick_look::Panel::remove_copy);
                 async {}
             }),
             #[cfg(feature = "bench")]
@@ -543,6 +558,8 @@ impl Workspace {
         ]);
         workspace.count_scopes();
         workspace.count_pages(cx);
+        #[cfg(target_os = "macos")]
+        cx.observe_self(Self::sync_quick_look).detach();
         // Closing the window drops the workspace before the app quits.
         cx.on_release(|this, cx| this.save_layout(cx)).detach();
         // Drafts compiled while Paper was closed or in the background show
@@ -924,6 +941,11 @@ impl Workspace {
     }
 
     fn close_front_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        // The menu's shortcut comes here also while the panel is in front.
+        #[cfg(target_os = "macos")]
+        if self.close_quick_look() {
+            return;
+        }
         match self.front {
             Some(tab) => self.close_front(tab, cx),
             None => window.remove_window(),
@@ -934,6 +956,21 @@ impl Workspace {
         if let (None, Some(selected)) = (self.front, self.selected) {
             self.open(selected, cx);
         }
+    }
+
+    /// Moves the selection with an arrow key: across or down the grid's
+    /// cards, or down the list's rows.
+    fn move_selection(&mut self, across: isize, down: isize, cx: &mut Context<Self>) {
+        let columns = match self.view {
+            LibraryView::Grid => self.grid.columns,
+            LibraryView::List if across != 0 => return,
+            LibraryView::List => 1,
+        };
+        self.selected = self
+            .selected
+            .map(|card| layout::step(card, across, down, columns, self.items.len()));
+        self.reveal_selected = true;
+        cx.notify();
     }
 
     fn toggle_left_panel(&mut self, _: &ToggleLeftPanel, _: &mut Window, cx: &mut Context<Self>) {
@@ -1308,6 +1345,19 @@ impl Workspace {
         self.tabs.len()
     }
 
+    /// Lies over `part` of the selected card or row, to tell Quick Look where
+    /// the paper is on screen.
+    #[cfg(target_os = "macos")]
+    fn place_marker(&self, selected: bool, part: Bounds<Pixels>) -> Option<Canvas<()>> {
+        let panel = self.quick_look.as_ref().filter(|_| selected)?;
+        Some(panel.place_marker(part))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn place_marker(&self, _: bool, _: Bounds<Pixels>) -> Option<Div> {
+        None
+    }
+
     fn render_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let cards = self.grid.row(index, self.items.len());
         let width = self.grid.sheet_width;
@@ -1330,6 +1380,7 @@ impl Workspace {
             });
             let menu = self.paper_menu(&item.id, cx);
             let id = item.id.clone();
+            let place = self.place_marker(selected, cards::sheet_bounds(width));
             line = line.child(
                 div()
                     .id(("paper-menu", card_index))
@@ -1340,6 +1391,7 @@ impl Workspace {
                     }))
                     .child(
                         cards::card(card_index, item, picture, width, selected, cx)
+                            .children(place)
                             .id(card_index)
                             .role(Role::ListItem)
                             .aria_label(item.title.clone())
@@ -1414,6 +1466,9 @@ impl Workspace {
                     &self.labels(item, cx),
                     self.selected == Some(index),
                     cx,
+                )
+                .children(
+                    self.place_marker(self.selected == Some(index), cards::list_icon_bounds()),
                 )
                 // A PDF dropped on a paper without one is attached to it.
                 .when(!has_pdf, |row| {
@@ -4074,6 +4129,10 @@ impl Render for Workspace {
         self.sync_pane_focus(window, cx);
         self.release_hidden_field(window, cx);
         self.release_hidden_strip(window, cx);
+        #[cfg(target_os = "macos")]
+        self.quick_look
+            .iter()
+            .for_each(quick_look::Panel::forget_place);
         let content_width = self.content_width(window);
         let center = content_width - 2. * f32::from(metrics::LIBRARY_PADDING);
         self.layout_rows(center.max(100.));
@@ -4129,18 +4188,26 @@ impl Render for Workspace {
             ),
         };
         let right_visible = self.right_visible();
+        let in_library = self.front.is_none() && self.focus.is_focused(window);
         // Each column runs the full height, and its top row moves the window.
         // The root is `relative`, so an overlay such as the command palette
         // can be its last child, placed with `absolute()` over the window.
         // The root paints nothing, so on macOS the window's blur shows
         // through the sidebar; each column paints its own color.
-        div()
+        let root = div()
             .relative()
             .size_full()
             .flex()
             .text_color(foreground)
             .text_body()
             .track_focus(&self.focus)
+            .when(in_library, |root| root.key_context(LIBRARY_CONTEXT));
+        #[cfg(target_os = "macos")]
+        let root = root.on_action(cx.listener(Self::quick_look));
+        root.on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.move_selection(-1, 0, cx)))
+            .on_action(cx.listener(|this, _: &SelectRight, _, cx| this.move_selection(1, 0, cx)))
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(0, -1, cx)))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_selection(0, 1, cx)))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::fit_width))

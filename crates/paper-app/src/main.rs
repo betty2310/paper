@@ -52,6 +52,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use paper_engine::{Engine, EngineOptions};
@@ -458,6 +459,10 @@ fn key_bindings() -> Vec<KeyBinding> {
         // above the field's own Return, which then never fires.
         KeyBinding::new("enter", OpenSelected, Some("!Input")),
         KeyBinding::new(primary!("enter"), OpenBeside, Some("!Input")),
+        KeyBinding::new("left", SelectLeft, Some(workspace::LIBRARY_CONTEXT)),
+        KeyBinding::new("right", SelectRight, Some(workspace::LIBRARY_CONTEXT)),
+        KeyBinding::new("up", SelectUp, Some(workspace::LIBRARY_CONTEXT)),
+        KeyBinding::new("down", SelectDown, Some(workspace::LIBRARY_CONTEXT)),
         KeyBinding::new(primary!("\\"), SplitRight, None),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -523,6 +528,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         ToggleFullScreen,
         None,
     ));
+    #[cfg(target_os = "macos")]
+    bindings.push(workspace::quick_look::key_binding());
     bindings.extend(reader::key_bindings());
     bindings.extend(palette::key_bindings());
     bindings

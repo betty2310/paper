@@ -398,6 +398,19 @@ fn sheet_height(width: f32) -> f32 {
     (width * 5. / 4.).round().max(metrics::SHEET_MIN_WIDTH)
 }
 
+/// Where the sheet is in a card `width` wide.
+pub fn sheet_bounds(width: f32) -> Bounds<Pixels> {
+    let size = size(px(width), px(sheet_height(width)));
+    Bounds::new(Point::default(), size)
+}
+
+/// Where the file icon is in a row of the list.
+pub fn list_icon_bounds() -> Bounds<Pixels> {
+    let top = (metrics::LIST_ROW_HEIGHT - metrics::ICON_SIZE) / 2.;
+    let size = size(metrics::ICON_SIZE, metrics::ICON_SIZE);
+    Bounds::new(point(LIST_DOT_GUTTER, top), size)
+}
+
 /// The button under the sheet of a paper whose lookup failed. A PDF nothing
 /// identified asks for its DOI; a DOI no source answered for is looked up
 /// again.

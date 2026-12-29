@@ -41,6 +41,18 @@ impl Grid {
     }
 }
 
+/// The card an arrow key goes to from `card`, one of `cards` in rows of
+/// `columns`. Left and right go on in the next row, and down goes to the
+/// last card when the row below is too short.
+pub fn step(card: usize, across: isize, down: isize, columns: usize, cards: usize) -> usize {
+    let last = cards.saturating_sub(1);
+    if down > 0 && card / columns == last / columns {
+        return card;
+    }
+    card.checked_add_signed(across + down * columns as isize)
+        .map_or(card, |next| next.min(last))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +108,25 @@ mod tests {
         assert_eq!(grid.row(0, 9), 0..4);
         assert_eq!(grid.row(2, 9), 8..9);
         assert_eq!(grid.row(3, 9), 9..9);
+    }
+
+    #[test]
+    fn an_arrow_key_stays_on_the_cards() {
+        // Rows of four: 0 to 3, 4 to 7, and 8 and 9.
+        for (card, across, down, next) in [
+            (0, 1, 0, 1),
+            (3, 1, 0, 4),
+            (4, -1, 0, 3),
+            (0, -1, 0, 0),
+            (9, 1, 0, 9),
+            (1, 0, 1, 5),
+            (5, 0, -1, 1),
+            (2, 0, -1, 2),
+            (5, 0, 1, 9),
+            (7, 0, 1, 9),
+            (8, 0, 1, 8),
+        ] {
+            assert_eq!(step(card, across, down, 4, 10), next, "{card}");
+        }
     }
 }
