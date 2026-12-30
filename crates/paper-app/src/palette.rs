@@ -19,6 +19,7 @@ use gpui_kit::*;
 use paper_engine::{
     CollectionNode, Engine, ItemKind, ItemQuery, ItemRow, LookupStatus, Scope, Tag,
 };
+use paper_pdf::text::{fold_char, is_accent};
 
 use crate::sidebar_menu::SidebarCommand;
 use crate::theme::{TypeScale as _, metrics};
@@ -228,7 +229,7 @@ impl CommandPalette {
                 // The search also matches abstracts and notes. A paper whose
                 // title holds more of the words comes first; the sort is
                 // stable, so the library's order breaks ties.
-                let words = lowercase_words(text);
+                let words = plain_words(text);
                 papers.sort_by_key(|paper| {
                     std::cmp::Reverse(word_prefix_ranges(&paper.title, &words).len())
                 });
@@ -243,7 +244,7 @@ impl CommandPalette {
                 papers
             }
         };
-        self.words = lowercase_words(paper_query.unwrap_or_default());
+        self.words = plain_words(paper_query.unwrap_or_default());
         let mut matches: Vec<(i32, usize, Vec<Range<usize>>)> = self
             .commands
             .iter()
@@ -871,7 +872,8 @@ fn scope_commands(
 }
 
 /// Matches `query` against `label` as Zed's palette does: the query's
-/// characters must appear in the label in order, ignoring case and spaces.
+/// characters must appear in the label in order, ignoring case, accents, and
+/// spaces.
 /// Of all the ways they appear, it picks the one that scores best: a match
 /// at a word start or right after the previous match scores more. Returns
 /// the score and the byte ranges of the matched characters. An empty query
@@ -880,19 +882,26 @@ fn fuzzy_match(query: &str, label: &str) -> Option<(i32, Vec<Range<usize>>)> {
     const MATCH: i32 = 1;
     const WORD_START: i32 = 8;
     const CONSECUTIVE: i32 = 4;
-    let query: Vec<char> = query
+    let query: Vec<char> = plain(query)
         .chars()
         .filter(|c| !c.is_whitespace())
-        .flat_map(char::to_lowercase)
         .collect();
     if query.is_empty() {
         return Some((0, Vec::new()));
     }
-    let chars: Vec<(usize, char)> = label.char_indices().collect();
-    let lower: Vec<char> = chars
-        .iter()
-        .map(|&(_, c)| c.to_lowercase().next().unwrap_or(c))
-        .collect();
+    // The label's letters, each with the bytes of the accents after it.
+    let mut chars: Vec<(Range<usize>, char)> = Vec::new();
+    for (start, c) in label.char_indices() {
+        let end = start + c.len_utf8();
+        let mut letter = None;
+        fold_char(c, |part| {
+            letter.get_or_insert(part);
+        });
+        match (letter, chars.last_mut()) {
+            (Some(letter), Some((bytes, _))) if is_accent(letter) => bytes.end = end,
+            (letter, _) => chars.push((start..end, letter.unwrap_or(c))),
+        }
+    }
     let word_start: Vec<bool> = (0..chars.len())
         .map(|j| j == 0 || !chars[j - 1].1.is_alphanumeric())
         .collect();
@@ -913,7 +922,7 @@ fn fuzzy_match(query: &str, label: &str) -> Option<(i32, Vec<Range<usize>>)> {
             {
                 earlier = Some((score, j - 2));
             }
-            if lower[j] != query[i] {
+            if chars[j].1 != query[i] {
                 continue;
             }
             let gain = MATCH + if word_start[j] { WORD_START } else { 0 };
@@ -945,11 +954,10 @@ fn fuzzy_match(query: &str, label: &str) -> Option<(i32, Vec<Range<usize>>)> {
     }
     let mut ranges: Vec<Range<usize>> = Vec::new();
     for position in positions {
-        let (start, c) = chars[position];
-        let end = start + c.len_utf8();
+        let bytes = chars[position].0.clone();
         match ranges.last_mut() {
-            Some(range) if range.end == start => range.end = end,
-            _ => ranges.push(start..end),
+            Some(range) if range.end == bytes.start => range.end = bytes.end,
+            _ => ranges.push(bytes),
         }
     }
     // A shorter label with the same matches is the closer one.
@@ -957,17 +965,31 @@ fn fuzzy_match(query: &str, label: &str) -> Option<(i32, Vec<Range<usize>>)> {
     Some((score, ranges))
 }
 
-fn lowercase_words(text: &str) -> Vec<String> {
-    text.split_whitespace().map(str::to_lowercase).collect()
+/// `text` in lowercase and without its accents, as the library search
+/// compares text.
+pub fn plain(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    for c in text.chars() {
+        fold_char(c, |part| {
+            if !is_accent(part) {
+                plain.push(part);
+            }
+        });
+    }
+    plain
+}
+
+fn plain_words(text: &str) -> Vec<String> {
+    plain(text).split_whitespace().map(str::to_string).collect()
 }
 
 /// The byte ranges of `text` where a word starts with one of `words`, which
-/// are lowercase. The library search matches each word as a prefix, so these
+/// are [`plain`]. The library search matches each word as a prefix, so these
 /// are the parts of a title that matched.
 fn word_prefix_ranges(text: &str, words: &[String]) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut previous: Option<char> = None;
-    for (start, c) in text.char_indices() {
+    for (start, c) in text.char_indices().filter(|&(_, c)| !is_accent(c)) {
         let at_word_start = c.is_alphanumeric() && previous.is_none_or(|p| !p.is_alphanumeric());
         previous = Some(c);
         if !at_word_start {
@@ -984,30 +1006,28 @@ fn word_prefix_ranges(text: &str, words: &[String]) -> Vec<Range<usize>> {
     ranges
 }
 
-/// The byte length of the part of `text` that `prefix` (lowercase) starts,
-/// ignoring case, or `None` when `text` does not start with it.
+/// The byte length of the part of `text` that `prefix` ([`plain`]) starts,
+/// ignoring case and accents, or `None` when `text` does not start with it.
 fn prefix_len(text: &str, prefix: &str) -> Option<usize> {
     let mut wanted = prefix.chars();
-    let mut len = 0;
-    let mut next = wanted.next()?;
-    for c in text.chars() {
-        for lower in c.to_lowercase() {
-            if lower != next {
-                return None;
-            }
-            match wanted.next() {
-                Some(after) => next = after,
-                None => return Some(len + c.len_utf8()),
-            }
+    for (at, c) in text.char_indices() {
+        if wanted.as_str().is_empty() && !is_accent(c) {
+            return Some(at);
         }
-        len += c.len_utf8();
+        let mut same = true;
+        fold_char(c, |part| {
+            same &= is_accent(part) || wanted.next() == Some(part)
+        });
+        if !same {
+            return None;
+        }
     }
-    None
+    wanted.as_str().is_empty().then_some(text.len())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{fuzzy_match, word_prefix_ranges};
+    use super::{fuzzy_match, plain_words, word_prefix_ranges};
 
     fn matched<'a>(label: &'a str, query: &str) -> Vec<&'a str> {
         let (_, ranges) = fuzzy_match(query, label).expect("matches");
@@ -1039,5 +1059,32 @@ mod tests {
         let parts: Vec<&str> = ranges.into_iter().map(|range| &title[range]).collect();
         // "u" starts no word: "You" only contains it.
         assert_eq!(parts, ["Att", "Need"]);
+    }
+
+    #[test]
+    fn matches_ignore_accents_as_the_library_search_does() {
+        assert_eq!(
+            matched("Go to Tag: Nhận dạng", "nhan dang"),
+            ["Nhận", "dạng"]
+        );
+        assert_eq!(
+            matched("Go to Tag: Đường đi", "tag duong"),
+            ["Tag", "Đường"]
+        );
+        // One title with "ậ" as one character, one with marks after the "a".
+        for title in [
+            "Mô hình nhận dạng",
+            "Mo\u{302} hi\u{300}nh nha\u{323}\u{302}n da\u{323}ng",
+        ] {
+            let parts = |query: &str| -> Vec<&str> {
+                word_prefix_ranges(title, &plain_words(query))
+                    .into_iter()
+                    .map(|range| &title[range])
+                    .collect()
+            };
+            let words: Vec<&str> = title.split(' ').collect();
+            assert_eq!(parts("nhan DẠNG"), words[2..]);
+            assert_eq!(parts("nha n"), [words[2].strip_suffix('n').unwrap()]);
+        }
     }
 }

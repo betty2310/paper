@@ -47,7 +47,9 @@ use crate::cards::{self, layout};
 use crate::events::{ChannelObserver, EngineEvent};
 use crate::notes::NoteEditor;
 use crate::open_files::is_pdf;
-use crate::palette::{COMMAND_PREFIX, CommandPalette, Membership, PaletteContext, PaletteEvent};
+use crate::palette::{
+    COMMAND_PREFIX, CommandPalette, Membership, PaletteContext, PaletteEvent, plain,
+};
 use crate::previews::Previews;
 use crate::progress::{PaperToast, PdfSearch, Toast, ToastAction, Tone};
 use crate::reader::{
@@ -2053,16 +2055,14 @@ impl Workspace {
             collections.push(field_row(input, Lucide::Folder, depth));
         }
         let filter = self.tag_filter.as_ref().map(|filter| &filter.input);
-        let wanted = filter.map_or(String::new(), |input| {
-            input.read(cx).value().trim().to_lowercase()
-        });
+        let wanted = filter.map_or(String::new(), |input| plain(input.read(cx).value().trim()));
         let mut tags: Vec<(&Tag, Scope)> = self
             .tags
             .iter()
             .map(|tag| (tag, Scope::Tag { id: tag.id.clone() }))
             // The tag being renamed shows whatever the filter, since its
             // field is in its chip.
-            .filter(|(tag, scope)| tag.name.to_lowercase().contains(&wanted) || renaming(scope))
+            .filter(|(tag, scope)| plain(&tag.name).contains(&wanted) || renaming(scope))
             .collect();
         // The engine lists tags by name, and tags with as many papers stay
         // in that order.

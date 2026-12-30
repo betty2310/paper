@@ -232,10 +232,12 @@ CREATE TABLE source_records (      -- raw API responses, for re-mapping later
   PRIMARY KEY (item_id, source)
 );
 
-CREATE VIRTUAL TABLE items_fts USING fts5(title, authors, container_title, abstract, note, annotation_text, content='');
+CREATE VIRTUAL TABLE items_fts USING fts5(   -- recreated in migration 5
+  item_id UNINDEXED, title, authors, container_title, abstract, tags, note, annotation_text,
+  tokenize = 'unicode61 remove_diacritics 2');
 ```
 
-The `items_fts` table is an external content index kept in sync by the library service after each write. Full text of PDFs is not indexed in the MVP but the extracted text can be cached under `cache/` for in-document search.
+The `items_fts` table is a search index kept in sync by the library service after each write. It ignores accents: the tokenizer takes them off letters, and the library writes the Vietnamese "đ", which is not a "d" with an accent in Unicode, as "d" in the index and in what is searched for. Full text of PDFs is not indexed in the MVP but the extracted text can be cached under `cache/` for in-document search.
 
 ## Threading model
 

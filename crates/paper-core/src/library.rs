@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, params, params_from_iter,
 };
@@ -27,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/002_citation_keys.sql"),
     include_str!("migrations/003_favorites.sql"),
     include_str!("migrations/004_topics.sql"),
+    include_str!("migrations/005_search_accents.sql"),
 ];
 
 /// Separator for names packed into one SQL string column.
@@ -2057,9 +2059,15 @@ fn fts_match_expression(text: &str) -> Option<String> {
     let terms: Vec<String> = text
         .split(|c: char| c.is_whitespace() || c == '"')
         .filter(|word| word.chars().any(char::is_alphanumeric))
-        .map(|word| format!("\"{word}\"*"))
+        .map(|word| format!("\"{}\"*", plain_d(word)))
         .collect();
     (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+/// `text` with "d" for the Vietnamese "đ", in the search index and in what is
+/// searched for. FTS5 takes the accents off the other letters itself.
+fn plain_d(text: &str) -> String {
+    text.replace('đ', "d").replace('Đ', "D")
 }
 
 // ----- connection -----
@@ -2080,6 +2088,12 @@ fn configure(conn: &Connection) -> Result<()> {
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.create_scalar_function(
+        "plain_d",
+        1,
+        FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| Ok(context.get::<Option<String>>(0)?.map(|text| plain_d(&text))),
+    )?;
     Ok(())
 }
 
@@ -2276,14 +2290,14 @@ fn reindex(tx: &Transaction<'_>, item_id: &str) -> Result<()> {
     tx.execute("DELETE FROM items_fts WHERE item_id = ?1", params![item_id])?;
     tx.execute(
         "INSERT INTO items_fts (item_id, title, authors, container_title, abstract, tags, note, annotation_text)
-         SELECT i.id, i.title,
-                (SELECT group_concat(trim(coalesce(given, '') || ' ' || coalesce(family, '') || ' ' || coalesce(literal, '')), ', ')
+         SELECT i.id, plain_d(i.title),
+                (SELECT plain_d(group_concat(trim(coalesce(given, '') || ' ' || coalesce(family, '') || ' ' || coalesce(literal, '')), ', '))
                  FROM creators c WHERE c.item_id = i.id),
-                trim(coalesce(i.container_title, '') || ' ' || coalesce(i.container_short, '')),
-                i.abstract,
-                (SELECT group_concat(t.name, ', ') FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id),
-                (SELECT markdown FROM notes n WHERE n.item_id = i.id AND n.deleted_at IS NULL),
-                (SELECT group_concat(coalesce(an.selected_text, '') || ' ' || coalesce(an.comment, ''), ' ')
+                plain_d(trim(coalesce(i.container_title, '') || ' ' || coalesce(i.container_short, ''))),
+                plain_d(i.abstract),
+                (SELECT plain_d(group_concat(t.name, ', ')) FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id),
+                (SELECT plain_d(markdown) FROM notes n WHERE n.item_id = i.id AND n.deleted_at IS NULL),
+                (SELECT plain_d(group_concat(coalesce(an.selected_text, '') || ' ' || coalesce(an.comment, ''), ' '))
                  FROM annotations an JOIN attachments at ON at.id = an.attachment_id
                  WHERE at.item_id = i.id AND an.deleted_at IS NULL)
          FROM items i WHERE i.id = ?1 AND i.deleted_at IS NULL",
@@ -2723,6 +2737,53 @@ mod tests {
             titles(&library, &search("transfor")).is_empty(),
             "the index follows tag changes"
         );
+    }
+
+    #[test]
+    fn search_ignores_accents_in_every_field() {
+        let library = Library::open_in_memory().unwrap();
+        let id = library
+            .insert_item(
+                &paper(
+                    "Mô hình nhận dạng tiếng nói",
+                    None,
+                    &[("Văn Đức", "Đặng")],
+                    None,
+                ),
+                LookupStatus::Done,
+            )
+            .unwrap();
+        library.set_tags(&id, &["Học sâu".into()]).unwrap();
+        library.save_note(&id, "Đọc lại đường cong lỗi").unwrap();
+        for text in [
+            "nhan dang",
+            "nhận dạng",
+            "NHAN DANG",
+            "dang duc",
+            "Đặng",
+            "hoc sau",
+            "doc duong",
+        ] {
+            assert_eq!(titles(&library, &search(text)).len(), 1, "{text}");
+        }
+        assert!(titles(&library, &search("nhan dong")).is_empty());
+    }
+
+    #[test]
+    fn libraries_from_before_the_accent_index_are_indexed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Connection::open(dir.path().join(LIBRARY_DB_NAME)).unwrap();
+        old.execute_batch(&format!(
+            "{} PRAGMA user_version = 4;
+             INSERT INTO items (id, kind, title, created_at, modified_at)
+               VALUES ('a', 'document', 'Đường nhận dạng', '2026', '2026');
+             INSERT INTO items_fts (item_id, title) VALUES ('a', 'Đường nhận dạng');",
+            MIGRATIONS[..4].concat()
+        ))
+        .unwrap();
+        drop(old);
+        let library = Library::open(dir.path()).unwrap();
+        assert_eq!(titles(&library, &search("duong nhan")), ["Đường nhận dạng"]);
     }
 
     #[test]
