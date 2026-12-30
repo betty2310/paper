@@ -6,6 +6,7 @@
 use std::ops::Range;
 
 use paper_ids::Identifier;
+use unicode_normalization::char::decompose_canonical;
 
 use crate::{Rect, TextChar};
 
@@ -151,18 +152,12 @@ pub fn identifiers(chars: &[TextChar]) -> Vec<(Range<usize>, Identifier)> {
 /// Case does not count, a run of spaces and line breaks counts as one
 /// space, and a word that a hyphen splits at a line end (PDFium's U+0002)
 /// counts as whole, so "foundation" finds "founda-" and "tion" on two
-/// lines. Matches do not overlap.
+/// lines. A letter typed without an accent finds it with any accent, and a
+/// letter typed with one finds only that, so "nhan dang" finds "nhận dạng"
+/// and "má" does not find "mà". Matches do not overlap.
 pub fn find(chars: &[TextChar], query: &str) -> Vec<Range<usize>> {
-    let needle: Vec<char> = fold(query.trim().chars().map(|ch| (ch, 0)))
-        .into_iter()
-        .map(|(ch, _)| ch)
-        .collect();
-    let haystack = fold(
-        chars
-            .iter()
-            .enumerate()
-            .map(|(index, char)| (char.ch, index)),
-    );
+    let needle = fold(query.trim().chars());
+    let haystack = fold(chars.iter().map(|char| char.ch));
     let mut found = Vec::new();
     if needle.is_empty() {
         return found;
@@ -170,8 +165,10 @@ pub fn find(chars: &[TextChar], query: &str) -> Vec<Range<usize>> {
     let mut at = 0;
     while at + needle.len() <= haystack.len() {
         let window = &haystack[at..at + needle.len()];
-        if window.iter().map(|(ch, _)| ch).eq(needle.iter()) {
-            found.push(window[0].1..window[needle.len() - 1].1 + 1);
+        if window.iter().zip(&needle).all(|(have, want)| {
+            have.ch == want.ch && (want.accents == 0 || have.accents == want.accents)
+        }) {
+            found.push(window[0].start..window[needle.len() - 1].end);
             at += needle.len();
         } else {
             at += 1;
@@ -180,25 +177,83 @@ pub fn find(chars: &[TextChar], query: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// Lowercase characters with the index each came from, spaces collapsed,
-/// and split hyphens joined, as [`find`] compares them.
-fn fold(chars: impl Iterator<Item = (char, usize)>) -> Vec<(char, usize)> {
-    let mut folded: Vec<(char, usize)> = Vec::new();
+/// One letter or other character of a text, as [`find`] compares it.
+struct Folded {
+    ch: char,
+    /// The accents on `ch`, one bit for each of U+0300 to U+036F, so the
+    /// order a PDF stores them in does not count.
+    accents: u128,
+    /// The characters it came from: the letter and the combining marks
+    /// after it.
+    start: usize,
+    end: usize,
+}
+
+/// The characters without case and with their accents apart, spaces
+/// collapsed, and split hyphens joined, as [`find`] compares them.
+fn fold(chars: impl Iterator<Item = char>) -> Vec<Folded> {
+    let mut folded: Vec<Folded> = Vec::with_capacity(chars.size_hint().0);
     let mut joined = false;
-    for (ch, index) in chars {
+    for (index, ch) in chars.enumerate() {
+        let letter = |ch| Folded {
+            ch,
+            accents: 0,
+            start: index,
+            end: index + 1,
+        };
         if ch == '\u{2}' {
             joined = true;
         } else if ch.is_whitespace() {
             // The line break after a split hyphen joins the word.
-            if !joined && folded.last().is_none_or(|(last, _)| *last != ' ') {
-                folded.push((' ', index));
+            if !joined && folded.last().is_none_or(|last| last.ch != ' ') {
+                folded.push(letter(' '));
             }
         } else {
             joined = false;
-            folded.extend(ch.to_lowercase().map(|lower| (lower, index)));
+            fold_char(ch, |part| match folded.last_mut() {
+                Some(last) if is_accent(part) && last.ch.is_ascii_alphabetic() => {
+                    last.accents |= 1 << (part as u32 - 0x300);
+                    last.end = index + 1;
+                }
+                _ => folded.push(letter(part)),
+            });
         }
     }
     folded
+}
+
+/// Gives `ch` to `emit` in lowercase, and an accented Latin letter as the
+/// plain letter and then its accents as combining marks. The Vietnamese "đ"
+/// is a letter of its own in Unicode; it comes as "d" and a stroke. Other
+/// scripts stay whole: a mark on their letters often makes another letter,
+/// as in the Russian "й".
+pub fn fold_char(ch: char, mut emit: impl FnMut(char)) {
+    if ch.is_ascii() {
+        emit(ch.to_ascii_lowercase());
+        return;
+    }
+    for lower in ch.to_lowercase() {
+        if lower == 'đ' {
+            emit('d');
+            emit('\u{335}');
+        } else {
+            let mut latin = None;
+            decompose_canonical(lower, |part| match latin {
+                None => {
+                    latin = Some(part.is_ascii_alphabetic());
+                    emit(if latin == Some(true) { part } else { lower });
+                }
+                Some(true) => emit(part),
+                Some(false) => {}
+            });
+        }
+    }
+}
+
+/// Whether `ch` is an accent that [`fold_char`] takes off a letter, or that
+/// a text stores after one.
+pub fn is_accent(ch: char) -> bool {
+    matches!(ch, '\u{300}'..='\u{36f}')
 }
 
 fn clamp(range: Range<usize>, len: usize) -> Range<usize> {
@@ -349,5 +404,33 @@ mod tests {
         assert_eq!(find(&chars("founda\u{2}tion"), "Foundation"), [0..11]);
         assert_eq!(find(&chars("non\u{2}\r\nbank"), "nonbank"), [0..10]);
         assert_eq!(find(&chars("aaaa"), "aa"), [0..2, 2..4], "no overlap");
+    }
+
+    #[allow(clippy::single_range_in_vec_init)]
+    #[test]
+    fn finds_accented_letters_by_plain_ones_however_they_are_stored() {
+        let chars = |text: &str| -> Vec<TextChar> {
+            text.chars().map(|ch| TextChar { ch, rect: None }).collect()
+        };
+        let whole = chars("Đường nhận dạng");
+        assert_eq!(find(&whole, "nhan dang"), [6..15]);
+        assert_eq!(find(&whole, "duong"), [0..5]);
+        // "ậ" as "a" and two marks, in Unicode's order and in the other one.
+        // The match ends after the marks of its last letter.
+        for stored in ["nha\u{323}\u{302}", "nha\u{302}\u{323}", "nh\u{e2}\u{323}"] {
+            let end = stored.chars().count();
+            let text = chars(&format!("{stored}n"));
+            assert_eq!(find(&text, "nha"), [0..end], "{stored:?}");
+            assert_eq!(find(&text, "nhậ"), [0..end], "{stored:?}");
+            assert_eq!(find(&text, "nhâ"), [], "{stored:?}");
+        }
+        // An accent that is typed counts, for "đ" too.
+        assert_eq!(find(&chars("ma má mà"), "ma"), [0..2, 3..5, 6..8]);
+        assert_eq!(find(&chars("ma má mà"), "má"), [3..5]);
+        assert_eq!(find(&chars("da đa"), "đa"), [3..5]);
+        // A mark makes another letter in other scripts.
+        assert_eq!(find(&chars("мой"), "мои"), []);
+        assert_eq!(find(&chars("각"), "가"), []);
+        assert_eq!(find(&chars("が"), "か"), []);
     }
 }
