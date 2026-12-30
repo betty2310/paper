@@ -2276,10 +2276,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Closes the name field and gives the keyboard back to the window.
+    /// Closes the name field and gives the keyboard back to the window, unless
+    /// another field, such as the tags' filter, has taken it.
     fn end_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<NameField> {
         let field = self.name_field.take()?;
-        window.focus(&self.focus, cx);
+        if field.input.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
         Some(field)
     }
