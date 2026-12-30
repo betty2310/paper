@@ -191,7 +191,8 @@ fn reads_pages_links_and_outline() {
     // box reaches below the baseline at y 50 and above the cap height.
     let text = pdf.text(document, 0).unwrap();
     let letters: String = text.iter().map(|char| char.ch).collect();
-    assert_eq!(letters, "Hi");
+    // The layout ends each line with a break.
+    assert_eq!(letters, "Hi\n");
     let near = |value: f32, expected: f32| (value - expected).abs() < 0.5;
     let h = text[0].rect.expect("H has a box");
     let i = text[1].rect.expect("i has a box");
@@ -200,7 +201,7 @@ fn reads_pages_links_and_outline() {
     for area in [h, i] {
         assert!(area.bottom < 50.0 && area.top > 64.0, "{area:?}");
     }
-    assert_eq!(pdf.text(document, 1).unwrap(), []);
+    assert!(pdf.text(document, 1).unwrap().is_empty());
 
     let item = |title: &str, depth, page| OutlineItem {
         title: title.into(),
@@ -242,7 +243,7 @@ fn repeated_characters(pdf: &Pdf) {
     let chars = pdf.text(id, 0).unwrap();
     assert_eq!(
         text_in(&chars, 0..chars.len()),
-        "http://nct.soict.hust.edu.vn/mmt/lab05/"
+        "http://nct.soict.hust.edu.vn/mmt/lab05/\n"
     );
     let matches = find(&chars, "//");
     assert_eq!(matches.len(), 1);
@@ -275,7 +276,11 @@ fn repeated_characters(pdf: &Pdf) {
         let content = format!("BT /F2 20 Tf 10 100 Td {objects} ET");
         let (id, _) = pdf.open_snapshot(pdf_bytes(&content).into()).unwrap();
         let chars = pdf.text(id, 0).unwrap();
-        assert_eq!(text_in(&chars, 0..chars.len()), expected, "{objects}");
+        assert_eq!(
+            text_in(&chars, 0..chars.len()),
+            format!("{expected}\n"),
+            "{objects}"
+        );
         pdf.close(id);
     }
 }

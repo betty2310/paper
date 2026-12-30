@@ -20,7 +20,11 @@ use pdfium_render::prelude::*;
 
 #[cfg(target_os = "macos")]
 mod kit;
+pub mod layout;
+mod tex;
 pub mod text;
+
+pub use layout::{Glyph, Layout};
 
 /// A PDFium failure, or a request for a document or page that is not there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,7 +151,7 @@ enum Request {
     },
     Outline(DocumentId, mpsc::Sender<Result<Vec<OutlineItem>>>),
     Links(DocumentId, usize, mpsc::Sender<Result<Vec<Link>>>),
-    Text(DocumentId, usize, mpsc::Sender<Result<Vec<TextChar>>>),
+    Text(DocumentId, usize, mpsc::Sender<Result<Layout>>),
     Close(DocumentId),
 }
 
@@ -288,8 +292,9 @@ impl Pdf {
         self.ask(|reply| Request::Links(document, page, reply))
     }
 
-    /// The characters of a page, for selection, copy, and highlights.
-    pub fn text(&self, document: DocumentId, page: usize) -> Result<Vec<TextChar>> {
+    /// The text of a page in reading order, for selection, copy, search,
+    /// and highlights.
+    pub fn text(&self, document: DocumentId, page: usize) -> Result<Layout> {
         self.ask(|reply| Request::Text(document, page, reply))
     }
 
@@ -513,25 +518,57 @@ fn distinguish_repeats(objects: PdfPageObjectsIterator<'_>) {
     }
 }
 
-fn text(page: &mut PdfPage<'_>) -> Result<Vec<TextChar>> {
+fn text(page: &mut PdfPage<'_>) -> Result<Layout> {
     // Discard the temporary sizes when with_page closes this page. Never
     // regenerate content in the document used for rendering.
     page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
     distinguish_repeats(page.objects().iter());
     let text = page.text()?;
-    let chars = text.chars();
-    Ok(chars
-        .iter()
-        .filter_map(|char| {
-            let ch = char.unicode_char()?;
-            let generated = char.is_generated().unwrap_or(false);
-            let rect = (!generated)
-                .then(|| char.loose_bounds().ok().map(rect))
-                .flatten()
-                .filter(|area| area.right > area.left && area.top > area.bottom);
-            Some(TextChar { ch, rect })
-        })
-        .collect())
+    let mut chars = Vec::new();
+    let mut glyphs = Vec::new();
+    // The code table of each character's font, when it is a TeX math font.
+    let mut codes = Vec::new();
+    for char in text.chars().iter() {
+        let Some(ch) = char.unicode_char() else {
+            continue;
+        };
+        let generated = char.is_generated().unwrap_or(false);
+        let rect = (!generated)
+            .then(|| char.loose_bounds().ok().map(rect))
+            .flatten()
+            .filter(|area| area.right > area.left && area.top > area.bottom);
+        let size = char.scaled_font_size().value;
+        let turned = char.angle_degrees().is_ok_and(|angle| {
+            let angle = angle.rem_euclid(360.);
+            angle > 5. && angle < 355.
+        });
+        glyphs.push(Glyph {
+            size,
+            baseline: char
+                .origin_y()
+                .map_or(rect.map_or(0., |rect| rect.bottom), |y| y.value),
+            // A turned character's size reads as 0.
+            sideways: rect.is_some() && (turned || size < 0.5),
+        });
+        // Only codes below 128 and Adobe's private bracket pieces stand
+        // for something else.
+        let suspect = rect.is_some() && (ch.is_ascii() || ('\u{f8eb}'..='\u{f8fe}').contains(&ch));
+        codes.push(suspect.then(|| tex::codes(&char.font_name())).flatten());
+        chars.push(TextChar { ch, rect });
+    }
+    let raw_extension = tex::extension_gives_codes(
+        chars
+            .iter()
+            .zip(&codes)
+            .filter(|(_, codes)| **codes == Some(tex::Codes::Extension))
+            .map(|(char, _)| char.ch),
+    );
+    for (char, codes) in chars.iter_mut().zip(codes) {
+        if let Some(codes) = codes {
+            char.ch = tex::symbol(codes, char.ch, raw_extension);
+        }
+    }
+    Ok(Layout::new(&chars, &glyphs))
 }
 
 fn outline(document: &PdfDocument<'_>) -> Vec<OutlineItem> {

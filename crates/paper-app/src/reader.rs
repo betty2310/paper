@@ -33,6 +33,7 @@ mod live;
 mod pan;
 mod pins;
 mod search;
+mod select;
 mod slide;
 mod text_boxes;
 mod thumbnails;
@@ -58,7 +59,8 @@ use paper_engine::{
     ReferenceSource, References,
 };
 use paper_pdf::{
-    Area, DocumentId, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, Renderer, TextChar, text,
+    Area, DocumentId, Layout, Link, LinkTarget, OutlineItem, PageSize, Pdf, Rect, Renderer,
+    TextChar, text,
 };
 
 use self::history::{History, Place};
@@ -67,6 +69,7 @@ pub use self::live::{Revision, Source};
 use self::pan::{AxisLock, Step};
 use self::pins::{Gesture, Pin};
 use self::search::Search;
+use self::select::{Selected, Selection};
 use self::text_boxes::TextEdit;
 use self::thumbnails::Thumbnails;
 use self::toolbar::Fields;
@@ -94,12 +97,14 @@ actions!(
         RemoveHighlight,
         /// Escape: ends Pin a Box, Add Text Box, typing in a text box, or the
         /// page number edit, clears the search, or clears the selection.
-        Dismiss
+        Dismiss,
+        /// Selects the text of every page.
+        SelectAll
     ]
 );
 
-/// The key context of a reader tab, for Escape, Remove Highlight, and Edit
-/// Text Box.
+/// The key context of a reader tab, for Escape, Remove Highlight, Edit
+/// Text Box, and Select All.
 pub const KEY_CONTEXT: &str = "Reader";
 
 /// The reader's shortcuts. The workspace sends those without a context to
@@ -125,6 +130,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
             Some(KEY_CONTEXT),
         ),
         KeyBinding::new("backspace", RemoveHighlight, Some(KEY_CONTEXT)),
+        KeyBinding::new(pick("cmd-a", "ctrl-a"), SelectAll, Some(KEY_CONTEXT)),
     ]
 }
 
@@ -293,21 +299,6 @@ struct View {
     bounds: Bounds<Pixels>,
 }
 
-/// Selected text on one page, between two caret positions in the page's
-/// characters. The anchor stays where the drag began.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Selection {
-    page: usize,
-    anchor: usize,
-    focus: usize,
-}
-
-impl Selection {
-    fn range(&self) -> Range<usize> {
-        self.anchor.min(self.focus)..self.anchor.max(self.focus)
-    }
-}
-
 /// Room left above a link's destination, in points, so the line it names
 /// is not flush with the reader's controls.
 const LANDING_ROOM: f32 = 8.;
@@ -416,8 +407,8 @@ pub struct Reader {
     visible: Range<usize>,
     /// The sidebar's Pages view.
     thumbnails: Thumbnails,
-    /// The characters of each page drawn so far, for selection.
-    texts: HashMap<usize, Arc<Vec<TextChar>>>,
+    /// The text of each page read so far, for selection and search.
+    texts: HashMap<usize, Arc<Layout>>,
     /// This PDF's highlights and text boxes in the library, oldest first.
     annotations: Vec<Annotation>,
     /// True while the next click on a page places a text box.
@@ -438,6 +429,8 @@ pub struct Reader {
     gesture: Option<Gesture>,
     /// The page the left button went down on, until it comes up.
     pressed: Option<usize>,
+    /// Where the pointer was last during a drag over text.
+    drag_at: Option<Point<Pixels>>,
     /// Focused when the user clicks a page, so ⌘C and ⇧⌘H reach the reader.
     focus: FocusHandle,
     /// The highlight the user clicked, and the copies of it underneath, or
@@ -475,6 +468,8 @@ pub struct Reader {
     _show: Option<Task<()>>,
     _hide: Option<Task<()>>,
     _settle: Option<Task<()>>,
+    /// Scrolls the view while a drag is at its edge.
+    _edge_scroll: Option<Task<()>>,
     /// Runs while a panel changes size or zoom.
     _pins_settle: Option<Task<()>>,
     _open: Task<()>,
@@ -670,6 +665,7 @@ impl Reader {
             pinning: false,
             gesture: None,
             pressed: None,
+            drag_at: None,
             focus: cx.focus_handle(),
             active: Vec::new(),
             page_bounds: Rc::default(),
@@ -693,6 +689,7 @@ impl Reader {
             _hide: None,
             _settle: None,
             _pins_settle: None,
+            _edge_scroll: None,
             _open: open,
             _references: references,
         }
@@ -1226,7 +1223,7 @@ impl Reader {
     fn cache_text(
         &mut self,
         page: usize,
-        chars: paper_pdf::Result<Vec<TextChar>>,
+        chars: paper_pdf::Result<Layout>,
         links: paper_pdf::Result<Vec<Link>>,
     ) {
         match chars {
@@ -1265,7 +1262,7 @@ impl Reader {
     }
 
     /// One click puts the caret down for a drag, two select a word, three a
-    /// line.
+    /// line. With Shift, a click moves the end of the selection to it.
     fn mouse_down(
         &mut self,
         page: usize,
@@ -1278,31 +1275,47 @@ impl Reader {
         self.close_card();
         self.close_text(cx);
         self.active.clear();
-        self.selection = None;
         self.pressed = None;
+        self.pressed_link = None;
+        if event.click_count == 1
+            && event.modifiers.shift
+            && let Some(selection) = self.selection
+            && let Some(focus) = self.caret_at(page, event.position, None)
+        {
+            // The far end stays, so a word or a line stays whole.
+            let (start, end) = selection.ends();
+            let anchor = if focus < start {
+                end
+            } else if focus > end {
+                start
+            } else {
+                selection.anchor
+            };
+            self.selection = Some(Selection { anchor, focus });
+            self.pressed = Some(page);
+            cx.notify();
+            return;
+        }
+        self.selection = None;
         let point = self.page_point(page, event.position);
         // A drag from a link still selects its text; only a click follows it.
         self.pressed_link = point
             .filter(|_| event.click_count == 1)
             .and_then(|(x, y)| self.link_at(page, x, y))
             .map(|link| (page, link));
-        let (Some((x, y)), Some(chars)) = (point, self.texts.get(&page)) else {
+        let (Some((x, y)), Some(layout)) = (point, self.texts.get(&page)) else {
             cx.notify();
             return;
         };
         let range = match event.click_count {
             1 => {
                 self.pressed = Some(page);
-                text::caret_at(chars, x, y).map(|caret| caret..caret)
+                layout.caret_at(x, y, None).map(|caret| caret..caret)
             }
-            2 => text::char_at(chars, x, y).map(|at| text::word_at(chars, at)),
-            _ => text::char_at(chars, x, y).map(|at| text::line_at(chars, at)),
+            2 => layout.char_at(x, y).map(|at| text::word_at(layout, at)),
+            _ => layout.char_at(x, y).map(|at| layout.line_at(at)),
         };
-        self.selection = range.map(|range| Selection {
-            page,
-            anchor: range.start,
-            focus: range.end,
-        });
+        self.selection = range.map(|range| Selection::on(page, range));
         // With ⌘, a drag draws a box to pin. A click does what it always
         // does.
         if event.click_count == 1 && event.modifiers.secondary(cx) {
@@ -1324,18 +1337,8 @@ impl Reader {
             cx.notify();
             return;
         }
-        let Some(selection) = self.selection else {
-            return;
-        };
-        let focus = self
-            .page_point(selection.page, event.position)
-            .zip(self.texts.get(&selection.page))
-            .and_then(|((x, y), chars)| text::caret_at(chars, x, y));
-        if let Some(focus) = focus
-            && focus != selection.focus
-        {
-            self.selection = Some(Selection { focus, ..selection });
-            cx.notify();
+        if self.selection.is_some() {
+            self.select_to(event.position, cx);
         }
     }
 
@@ -1345,13 +1348,11 @@ impl Reader {
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let pressed = self.pressed.take();
         let link = self.pressed_link.take();
+        self.drag_at = None;
         if pressed.is_none() && link.is_none() {
             return;
         }
-        if self
-            .selection
-            .is_some_and(|selection| !selection.range().is_empty())
-        {
+        if self.has_selection() {
             cx.notify();
             return;
         }
@@ -1735,20 +1736,6 @@ impl Reader {
         Some((anchor, card))
     }
 
-    /// The selected characters, when the selection is not empty.
-    fn selected(&self) -> Option<(usize, Arc<Vec<TextChar>>, Range<usize>)> {
-        let selection = self.selection?;
-        let chars = self.texts.get(&selection.page)?.clone();
-        let range = selection.range();
-        (!range.is_empty()).then_some((selection.page, chars, range))
-    }
-
-    pub fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, chars, range)) = self.selected() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text::text_in(&chars, range)));
-        }
-    }
-
     /// A color dot in the bar: it highlights the selection, or recolors the
     /// clicked highlight or text box.
     pub fn pick(&mut self, swatch: usize, cx: &mut Context<Self>) {
@@ -1788,41 +1775,63 @@ impl Reader {
         self.highlight(markup::last_color(cx), cx);
     }
 
-    /// Saves the selection as a highlight in the library: one quad per line
-    /// and the page text around it. No text gets two layers of ink: a
-    /// selection inside a highlight recolors that highlight, and one that
-    /// touches highlights and goes past them becomes one highlight with all
-    /// of their text and comments.
+    /// Saves the selection as a highlight in the library, one on each page
+    /// it has text on: one quad per line and the page text around it. No
+    /// text gets two layers of ink: a selection inside a highlight recolors
+    /// that highlight, and one that touches highlights and goes past them
+    /// becomes one highlight with all of their text and comments.
     fn highlight(&mut self, swatch: usize, cx: &mut Context<Self>) {
-        let Some((page, chars, range)) = self.selected() else {
-            return;
-        };
-        let mut touched = markup::highlights_on(&self.annotations, page, &chars[range.clone()]);
+        self.with_selected_text(cx, move |reader, cx| {
+            for part in reader.selected() {
+                reader.highlight_on(part, swatch, cx);
+            }
+        });
+    }
+
+    fn highlight_on(&mut self, part: Selected, swatch: usize, cx: &mut Context<Self>) {
+        let Selected {
+            page,
+            layout,
+            mut ranges,
+        } = part;
+        let mut touched = self.highlights_on(page, &layout, &ranges);
         if let [highlight] = touched[..]
-            && markup::covers(highlight, &chars[range.clone()])
+            && ranges
+                .iter()
+                .all(|range| markup::covers(highlight, &layout[range.clone()]))
         {
             let id = highlight.id.clone();
             self.selection = None;
             self.recolor(&[id], swatch, cx);
             return;
         }
-        let range = markup::grow(&touched, &chars, range);
+        // The cells of a table's column stay as they are.
+        if let [range] = &mut ranges[..] {
+            *range = markup::grow(&touched, &layout, range.clone());
+        }
         // Comments join in the order of the text.
-        touched.sort_by_key(|highlight| markup::start(highlight, &chars));
+        touched.sort_by_key(|highlight| markup::start(highlight, &layout));
         let comments: Vec<&str> = touched
             .iter()
             .filter_map(|highlight| highlight.comment.as_deref())
             .collect();
-        let lines = text::line_rects(&chars, range.clone());
-        let selected = text::text_in(&chars, range.clone());
-        if lines.is_empty() || selected.trim().is_empty() {
+        let lines: Vec<Rect> = ranges
+            .iter()
+            .flat_map(|range| text::line_rects(&layout, range.clone()))
+            .collect();
+        // As a person would type it, and on one line.
+        let selected = self.selected_text(&[Selected {
+            page,
+            layout: layout.clone(),
+            ranges: ranges.clone(),
+        }]);
+        let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+            return;
+        };
+        if lines.is_empty() || selected.is_empty() {
             return;
         }
-        let words: Vec<&str> = selected
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
+        let words: Vec<&str> = selected.split_whitespace().collect();
         let new = NewAnnotation {
             attachment_id: self.attachment_id.clone(),
             kind: AnnotationKind::Highlight,
@@ -1833,10 +1842,10 @@ impl Reader {
             selected_text: Some(words.join(" ")),
             comment: (!comments.is_empty()).then(|| comments.join("\n\n")),
             text_before: Some(text::text_in(
-                &chars,
-                range.start.saturating_sub(CONTEXT)..range.start,
+                &layout,
+                first.start.saturating_sub(CONTEXT)..first.start,
             )),
-            text_after: Some(text::text_in(&chars, range.end..range.end + CONTEXT)),
+            text_after: Some(text::text_in(&layout, last.end..last.end + CONTEXT)),
         };
         let replaced: Vec<String> = touched.iter().map(|old| old.id.clone()).collect();
         // The new one first: if it cannot be saved, the old ones stay.
@@ -1849,18 +1858,36 @@ impl Reader {
         }
     }
 
+    /// The highlights of `page` that the characters in `ranges` touch.
+    fn highlights_on(
+        &self,
+        page: usize,
+        layout: &Layout,
+        ranges: &[Range<usize>],
+    ) -> Vec<&Annotation> {
+        let mut touched: Vec<&Annotation> = Vec::new();
+        for range in ranges {
+            for highlight in markup::highlights_on(&self.annotations, page, &layout[range.clone()])
+            {
+                if !touched.iter().any(|known| known.id == highlight.id) {
+                    touched.push(highlight);
+                }
+            }
+        }
+        touched
+    }
+
     /// What Remove takes away: the clicked highlight or text box, or the
     /// highlights the selection touches.
     fn picked_highlights(&self) -> Vec<String> {
-        match self.selected() {
-            Some((page, chars, range)) => {
-                markup::highlights_on(&self.annotations, page, &chars[range])
-                    .into_iter()
-                    .map(|highlight| highlight.id.clone())
-                    .collect()
-            }
-            None => self.active.clone(),
+        if !self.has_selection() {
+            return self.active.clone();
         }
+        self.selected()
+            .iter()
+            .flat_map(|part| self.highlights_on(part.page, &part.layout, &part.ranges))
+            .map(|highlight| highlight.id.clone())
+            .collect()
     }
 
     /// Removes the picked highlights or text box. A comment is text the user
@@ -2035,16 +2062,29 @@ impl Reader {
                 }
             }
         }
-        if let Some((selected_page, chars, range)) = self.selected()
-            && selected_page == page
-        {
-            let lines: Vec<Bounds<Pixels>> = text::line_rects(&chars, range)
+        if let Some(part) = self.selected_on(page) {
+            // On whole device pixels: two lines that meet share an edge,
+            // with no seam between them.
+            let snap = |at: Pixels| px((f32::from(at) * self.device).round() / self.device);
+            let lines: Vec<Bounds<Pixels>> = part
+                .layout
+                .rects(&part.ranges)
                 .into_iter()
                 .map(to_box)
+                .map(|line| {
+                    Bounds::from_corners(
+                        point(snap(line.left()), snap(line.top())),
+                        point(snap(line.right()), snap(line.bottom())),
+                    )
+                })
                 .collect();
             let color = cx.theme().selection;
             selection.extend(lines.iter().map(|line| mark(*line, color)));
-            if self.pressed.is_none() {
+            // The bar is where the selection ends.
+            let ends_here = self
+                .selection
+                .is_some_and(|selection| selection.focus.page == page);
+            if self.pressed.is_none() && ends_here {
                 let highlights = self.picked_highlights().len();
                 bar = union(&lines).map(|bounds| (bounds, BarTarget::Selection { highlights }));
             }
@@ -2485,8 +2525,16 @@ impl Render for Reader {
                 .relative()
                 .key_context(KEY_CONTEXT)
                 .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
+                    if this.focus.is_focused(window) {
+                        this.select_all(cx);
+                    } else {
+                        // The text field in focus selects its own text.
+                        window.dispatch_action(Box::new(input::SelectAll), cx);
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
-                    if this.selected().is_some() {
+                    if this.has_selection() {
                         this.copy(cx);
                     } else {
                         // The text field in focus copies its own selection.

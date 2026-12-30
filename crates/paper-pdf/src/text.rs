@@ -1,7 +1,8 @@
-//! Text selection on one page: which character is under a point, the
-//! rectangles of the selected lines, and the selected text. Pure geometry on
-//! the characters `Pdf::text` returns, so the reader and the tests need no
-//! PDFium.
+//! Text on one page: the character nearest a point, the word around a
+//! character, the rectangles of the selected lines, the text of a range, and
+//! what a search finds. Pure geometry on the characters `Pdf::text` returns,
+//! so the reader and the tests need no PDFium. [`crate::layout`] finds the
+//! lines and blocks, and the caret under the pointer.
 
 use std::ops::Range;
 
@@ -26,36 +27,6 @@ pub fn char_at(chars: &[TextChar], x: f32, y: f32) -> Option<usize> {
         .filter_map(|(index, char)| char.rect.map(|rect| (index, distance(&rect))))
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(index, _)| index)
-}
-
-/// The caret position for `(x, y)`: the boundary before the nearest
-/// character, or after it when the point is past its middle. A drag selects
-/// the characters between two carets, so a click without a drag selects
-/// nothing.
-pub fn caret_at(chars: &[TextChar], x: f32, y: f32) -> Option<usize> {
-    let index = char_at(chars, x, y)?;
-    let rect = chars[index].rect?;
-    Some(if x > (rect.left + rect.right) / 2. {
-        index + 1
-    } else {
-        index
-    })
-}
-
-/// The line around character `index`, from PDFium's line break before it to
-/// the one after it, for a triple click.
-pub fn line_at(chars: &[TextChar], index: usize) -> Range<usize> {
-    let is_break = |char: &TextChar| matches!(char.ch, '\r' | '\n');
-    let index = index.min(chars.len());
-    let start = chars[..index]
-        .iter()
-        .rposition(is_break)
-        .map_or(0, |at| at + 1);
-    let end = chars[index..]
-        .iter()
-        .position(is_break)
-        .map_or(chars.len(), |at| index + at);
-    start..end
 }
 
 /// The word around character `index`: letters, digits, and the marks inside
@@ -307,17 +278,6 @@ mod tests {
         assert_eq!(char_at(&chars, 20., 96.5), Some(8));
         assert_eq!(char_at(&chars, 3., 90.), Some(7), "inside e");
         assert_eq!(char_at(&[], 0., 0.), None);
-    }
-
-    #[test]
-    fn puts_the_caret_on_the_nearer_side_of_a_character() {
-        let chars = page();
-        // "c" spans x 18 to 24: its left half puts the caret before it, its
-        // right half after it.
-        assert_eq!(caret_at(&chars, 20., 105.), Some(3));
-        assert_eq!(caret_at(&chars, 22., 105.), Some(4));
-        assert_eq!(line_at(&chars, 3), 0..5, "line one, without its break");
-        assert_eq!(line_at(&chars, 8), 7..12, "the last line ends the page");
     }
 
     #[test]
