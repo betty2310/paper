@@ -417,6 +417,9 @@ pub struct Reader {
     /// The height of each text box in the last frame, in points.
     text_heights: Rc<RefCell<HashMap<String, f32>>>,
     selection: Option<Selection>,
+    /// The selection whose bar an action closed. The bar shows again for
+    /// another selection.
+    bar_closed: Option<Selection>,
     /// The boxes pinned over the pages, the front one last.
     pins: Vec<Pin>,
     /// The page and box of each pin as saved last.
@@ -659,6 +662,7 @@ impl Reader {
             text_edit: None,
             text_heights: Rc::default(),
             selection: None,
+            bar_closed: None,
             pins: Vec::new(),
             saved_pins: Vec::new(),
             next_pin: 0,
@@ -1277,6 +1281,7 @@ impl Reader {
         self.active.clear();
         self.pressed = None;
         self.pressed_link = None;
+        self.bar_closed = None;
         if event.click_count == 1
             && event.modifiers.shift
             && let Some(selection) = self.selection
@@ -1751,6 +1756,12 @@ impl Reader {
         }
     }
 
+    /// Takes the bar off the selection, which stays selected.
+    pub fn close_bar(&mut self, cx: &mut Context<Self>) {
+        self.bar_closed = self.selection;
+        cx.notify();
+    }
+
     fn recolor(&mut self, ids: &[String], swatch: usize, cx: &mut Context<Self>) {
         let patch = AnnotationPatch {
             color: Some(markup::SWATCHES[swatch].hex.to_string()),
@@ -2084,7 +2095,7 @@ impl Reader {
             let ends_here = self
                 .selection
                 .is_some_and(|selection| selection.focus.page == page);
-            if self.pressed.is_none() && ends_here {
+            if self.pressed.is_none() && ends_here && self.selection != self.bar_closed {
                 let highlights = self.picked_highlights().len();
                 bar = union(&lines).map(|bounds| (bounds, BarTarget::Selection { highlights }));
             }

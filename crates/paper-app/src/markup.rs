@@ -5,17 +5,17 @@
 
 use std::ops::Range;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use paper_engine::{Annotation, AnnotationKind, PagePoint, Quad};
 use paper_pdf::{Rect, TextChar};
 
-use crate::CopyAsLatex;
 use crate::reader::{Reader, RemoveHighlight, contains};
+use crate::{CopyAsLatex, CopySelection};
 
 pub struct Swatch {
     pub name: &'static str,
@@ -443,8 +443,8 @@ pub enum BarTarget {
     TextBox { color: String },
 }
 
-/// Five color dots, a divider, and Copy with LaTeX, Remove, or both, in a
-/// small card.
+/// Five color dots, a divider, and the icons of Copy and Copy as LaTeX,
+/// Remove, or all three, in a small card.
 pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
     let theme = cx.theme();
     let (accent, separator, hover_ring) =
@@ -514,17 +514,26 @@ pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
             )
             .test_support()
     });
+    // An action on the selection closes the bar: that is what shows a copy
+    // was made.
     let copy = highlighting.then(|| {
         Button::new("markup-copy")
-            .label("Copy")
-            .tooltip("Copy the selected text")
+            .icon(IconName::Copy)
+            .tooltip_with_action(
+                "Copy the selected text",
+                &CopySelection,
+                Some(crate::reader::KEY_CONTEXT),
+            )
             .ghost()
             .small()
-            .on_click(cx.listener(|reader, _, _, cx| reader.copy(cx)))
+            .on_click(cx.listener(|reader, _, _, cx| {
+                reader.copy(cx);
+                reader.close_bar(cx);
+            }))
     });
     let latex = highlighting.then(|| {
         Button::new("markup-latex")
-            .label("LaTeX")
+            .icon(Lucide::Sigma)
             .tooltip_with_action(
                 "Copy the selected formula as LaTeX",
                 &CopyAsLatex,
@@ -532,7 +541,10 @@ pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
             )
             .ghost()
             .small()
-            .on_click(cx.listener(|reader, _, window, cx| reader.copy_latex(window, cx)))
+            .on_click(cx.listener(|reader, _, window, cx| {
+                reader.copy_latex(window, cx);
+                reader.close_bar(cx);
+            }))
     });
     let remove = (highlights > 0).then(|| {
         let label = match (target, highlights) {
