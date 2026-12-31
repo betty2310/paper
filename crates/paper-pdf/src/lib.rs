@@ -18,13 +18,14 @@ use std::thread;
 
 use pdfium_render::prelude::*;
 
+mod formula;
 #[cfg(target_os = "macos")]
 mod kit;
 pub mod layout;
 mod tex;
 pub mod text;
 
-pub use layout::{Glyph, Layout};
+pub use layout::{Font, Glyph, Layout};
 
 /// A PDFium failure, or a request for a document or page that is not there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,10 +529,28 @@ fn text(page: &mut PdfPage<'_>) -> Result<Layout> {
     let mut glyphs = Vec::new();
     // The code table of each character's font, when it is a TeX math font.
     let mut codes = Vec::new();
+    // The first half of a character beyond U+FFFF, which PDFium gives as
+    // two characters in the same place.
+    let mut high = None;
     for char in text.chars().iter() {
-        let Some(ch) = char.unicode_char() else {
+        let value = char.unicode_value();
+        let ch = match (value, high.take()) {
+            (0xd800..=0xdbff, _) => {
+                high = Some(value);
+                continue;
+            }
+            (0xdc00..=0xdfff, Some(high)) => {
+                char::from_u32(0x10000 + ((high - 0xd800) << 10) + (value - 0xdc00))
+            }
+            _ => char.unicode_char(),
+        };
+        let Some(ch) = ch else {
             continue;
         };
+        // A letter in one of Unicode's math alphabets reads as the plain
+        // letter, as the letters of TeX's math fonts do.
+        let styled = (ch >= '\u{1d400}').then(|| tex::styled(ch)).flatten();
+        let ch = styled.map_or(ch, |(plain, _)| plain);
         let generated = char.is_generated().unwrap_or(false);
         let rect = (!generated)
             .then(|| char.loose_bounds().ok().map(rect))
@@ -542,6 +561,13 @@ fn text(page: &mut PdfPage<'_>) -> Result<Layout> {
             let angle = angle.rem_euclid(360.);
             angle > 5. && angle < 355.
         });
+        let name = char.font_name();
+        let bold = matches!(
+            char.font_weight(),
+            Some(
+                PdfFontWeight::Weight700Bold | PdfFontWeight::Weight800 | PdfFontWeight::Weight900
+            )
+        ) || name.to_ascii_lowercase().contains("bold");
         glyphs.push(Glyph {
             size,
             baseline: char
@@ -549,11 +575,25 @@ fn text(page: &mut PdfPage<'_>) -> Result<Layout> {
                 .map_or(rect.map_or(0., |rect| rect.bottom), |y| y.value),
             // A turned character's size reads as 0.
             sideways: rect.is_some() && (turned || size < 0.5),
+            font: styled.map_or_else(
+                || {
+                    tex::font(
+                        &name,
+                        char.font_is_fixed_pitch(),
+                        bold,
+                        char.font_is_italic(),
+                    )
+                },
+                |(_, font)| font,
+            ),
+            ink: (!generated)
+                .then(|| char.tight_bounds().ok().map(self::rect))
+                .flatten(),
         });
         // Only codes below 128 and Adobe's private bracket pieces stand
         // for something else.
         let suspect = rect.is_some() && (ch.is_ascii() || ('\u{f8eb}'..='\u{f8fe}').contains(&ch));
-        codes.push(suspect.then(|| tex::codes(&char.font_name())).flatten());
+        codes.push(suspect.then(|| tex::codes(&name)).flatten());
         chars.push(TextChar { ch, rect });
     }
     let raw_extension = tex::extension_gives_codes(
@@ -568,7 +608,46 @@ fn text(page: &mut PdfPage<'_>) -> Result<Layout> {
             char.ch = tex::symbol(codes, char.ch, raw_extension);
         }
     }
-    Ok(Layout::new(&chars, &glyphs))
+    Ok(Layout::with_rules(&chars, &glyphs, rules(page)))
+}
+
+/// The thin horizontal lines drawn on a page: the bars of fractions, the
+/// roofs of roots, and the lines over and under parts of a formula.
+fn rules(page: &PdfPage<'_>) -> Vec<Rect> {
+    let mut rules = Vec::new();
+    for object in page.objects().iter() {
+        let (Some(path), Ok(bounds), Ok(matrix)) =
+            (object.as_path_object(), object.bounds(), object.matrix())
+        else {
+            continue;
+        };
+        // PDFium's bounds of a stroked line reach the line's width past
+        // its ends, which is as much as a full stop is from the end of a
+        // root. They only tell which of a figure's many paths to look at;
+        // the points the path is drawn through are exact.
+        if bounds.width().value <= 1.5 || bounds.height().value >= 4. {
+            continue;
+        }
+        let mut rule: Option<Rect> = None;
+        for segment in path.segments().iter() {
+            let (x, y) = matrix.apply_to_points(segment.x(), segment.y());
+            let (x, y) = (x.value, y.value);
+            let rect = rule.get_or_insert(Rect {
+                left: x,
+                bottom: y,
+                right: x,
+                top: y,
+            });
+            rect.left = rect.left.min(x);
+            rect.right = rect.right.max(x);
+            rect.bottom = rect.bottom.min(y);
+            rect.top = rect.top.max(y);
+        }
+        rules.extend(
+            rule.filter(|rule| rule.right - rule.left > 1.5 && rule.top - rule.bottom < 1.5),
+        );
+    }
+    rules
 }
 
 fn outline(document: &PdfDocument<'_>) -> Vec<OutlineItem> {

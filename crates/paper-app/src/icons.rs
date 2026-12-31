@@ -83,6 +83,8 @@ gpui_kit::assets::icon_assets!(
         // The reader's pinned boxes and text boxes.
         Pin,
         Type,
+        // Copy as LaTeX.
+        Sigma,
     ]
 );
 

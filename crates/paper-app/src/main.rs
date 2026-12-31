@@ -88,6 +88,8 @@ actions!(
         /// Makes the window fill the screen, or ends that.
         ToggleFullScreen,
         CopySelection,
+        /// Copies the selected formula as LaTeX source.
+        CopyAsLatex,
         HighlightSelection,
         OpenSettings,
         /// Checks for a new version at once.
@@ -397,6 +399,7 @@ fn init_menus(cx: &mut App) {
         ]),
         Menu::new("Edit").items([
             MenuItem::action("Copy", CopySelection),
+            MenuItem::action("Copy as LaTeX", CopyAsLatex),
             MenuItem::action("Select All", reader::SelectAll),
             MenuItem::separator(),
             MenuItem::action("Highlight Selection", HighlightSelection),
@@ -495,6 +498,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("b"), ToggleLeftPanel, None),
         KeyBinding::new(primary!("alt-b"), ToggleRightPanel, None),
         KeyBinding::new(primary!("c"), CopySelection, None),
+        KeyBinding::new(primary!("alt-c"), CopyAsLatex, None),
         KeyBinding::new(primary!("shift-h"), HighlightSelection, None),
         KeyBinding::new(primary!("k"), ToggleCommandPalette, None),
         KeyBinding::new(primary!("shift-p"), ShowCommands, None),

@@ -22,11 +22,36 @@ use std::ops::{Deref, Range};
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::{Rect, TextChar};
+use crate::{Rect, TextChar, formula};
+
+/// The kind of font a character is set in, which says what a letter is in
+/// a formula: an upright "d" is not the variable d, and a capital of TeX's
+/// symbol font is calligraphic.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Font {
+    #[default]
+    Roman,
+    Bold,
+    Italic,
+    Sans,
+    Typewriter,
+    /// TeX's math italic, with the Greek letters.
+    MathItalic,
+    BoldMathItalic,
+    /// TeX's symbols: operators, relations, arrows, and calligraphic
+    /// capitals.
+    Symbols,
+    /// TeX's extension font: big brackets and operators that hang from
+    /// their baseline.
+    Extension,
+    Blackboard,
+    Script,
+    Fraktur,
+}
 
 /// What PDFium knows of a character beside its box, which tells a raised
 /// "2" from the line above and the stamp in the margin from the text.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Glyph {
     /// The font size in points, as the page shows it.
     pub size: f32,
@@ -34,6 +59,10 @@ pub struct Glyph {
     pub baseline: f32,
     /// Turned text, such as the stamp arXiv prints up the left margin.
     pub sideways: bool,
+    pub font: Font,
+    /// The box of the glyph's ink, which says how far a big bracket hangs
+    /// below its baseline.
+    pub ink: Option<Rect>,
 }
 
 impl Glyph {
@@ -44,7 +73,7 @@ impl Glyph {
         Glyph {
             size: height / 0.9,
             baseline: rect.bottom + 0.24 * height,
-            sideways: false,
+            ..Glyph::default()
         }
     }
 }
@@ -125,6 +154,10 @@ pub struct Layout {
     upright: usize,
     /// How often each word stands on the page, for [`Layout::count`].
     words: HashMap<String, u32>,
+    /// What PDFium knows of each of `chars`, and the lines drawn on the
+    /// page, for [`Layout::latex`].
+    glyphs: Vec<Glyph>,
+    rules: Vec<Rect>,
 }
 
 impl Deref for Layout {
@@ -140,16 +173,7 @@ impl From<Vec<TextChar>> for Layout {
     fn from(chars: Vec<TextChar>) -> Self {
         let glyphs = chars
             .iter()
-            .map(|char| {
-                char.rect.map_or(
-                    Glyph {
-                        size: 0.,
-                        baseline: 0.,
-                        sideways: false,
-                    },
-                    Glyph::of,
-                )
-            })
+            .map(|char| char.rect.map_or(Glyph::default(), Glyph::of))
             .collect::<Vec<_>>();
         Layout::new(&chars, &glyphs)
     }
@@ -160,6 +184,8 @@ impl From<Vec<TextChar>> for Layout {
 #[derive(Debug, Clone)]
 struct Piece {
     chars: Vec<TextChar>,
+    /// The glyph of each of `chars`.
+    glyphs: Vec<Glyph>,
     baseline: f32,
     size: f32,
     left: f32,
@@ -186,6 +212,7 @@ impl Piece {
     fn new(char: TextChar, rect: Rect, glyph: Glyph, cell: bool) -> Self {
         Piece {
             chars: vec![char],
+            glyphs: vec![glyph],
             baseline: glyph.baseline,
             size: glyph.size,
             left: rect.left,
@@ -238,6 +265,7 @@ impl Piece {
             self.tops.push(rect.top);
         }
         self.chars.push(char);
+        self.glyphs.push(glyph);
         self.left = self.left.min(rect.left);
         self.right = self.right.max(rect.right);
         self.last = rect;
@@ -248,6 +276,8 @@ impl Piece {
     fn join(&mut self, other: Piece) {
         self.chars.push(SPACE);
         self.chars.extend(other.chars);
+        self.glyphs.push(Glyph::default());
+        self.glyphs.extend(other.glyphs);
         self.left = self.left.min(other.left);
         self.right = self.right.max(other.right);
         self.last = other.last;
@@ -303,6 +333,12 @@ impl Layout {
     /// The layout of a page's `chars`, which come in PDFium's order with
     /// its spaces and line breaks, each with its `glyphs` entry.
     pub fn new(chars: &[TextChar], glyphs: &[Glyph]) -> Self {
+        Self::with_rules(chars, glyphs, Vec::new())
+    }
+
+    /// [`Layout::new`] of a page with the thin horizontal lines `rules`
+    /// drawn on it: the bars of its fractions and the roofs of its roots.
+    pub fn with_rules(chars: &[TextChar], glyphs: &[Glyph], rules: Vec<Rect>) -> Self {
         let (mut pieces, sideways) = pieces(chars, glyphs);
         let widths = code_widths(&pieces);
         let tables = join_rows(&mut pieces, &widths);
@@ -324,7 +360,10 @@ impl Layout {
             }
         }
 
-        let mut layout = Layout::default();
+        let mut layout = Layout {
+            rules,
+            ..Layout::default()
+        };
         for stack in &stacks {
             layout.add(stack, &pieces);
         }
@@ -346,8 +385,14 @@ impl Layout {
             match stack.kind {
                 Kind::Code { advance, .. } => {
                     self.chars.extend(spaced(piece, stack.left, advance));
+                    // The spaces of a listing leave its glyphs behind, and
+                    // code is no formula.
+                    self.glyphs.resize(self.chars.len(), Glyph::default());
                 }
-                _ => self.chars.extend(&piece.chars),
+                _ => {
+                    self.chars.extend(&piece.chars);
+                    self.glyphs.extend(&piece.glyphs);
+                }
             }
             let rect = piece.rect();
             let (_, row, column) = piece.table.unwrap_or_default();
@@ -366,6 +411,7 @@ impl Layout {
                 piece.table.is_some() && pieces[next].table.map(|cell| cell.1) == Some(row)
             });
             self.chars.push(if same_row { SPACE } else { BREAK });
+            self.glyphs.push(Glyph::default());
             bounds = Some(bounds.map_or(rect, |bounds| union(bounds, rect)));
         }
         if let Some(rect) = bounds {
@@ -408,6 +454,7 @@ impl Layout {
                 kind: Kind::Sideways,
             });
         }
+        self.glyphs.resize(self.chars.len(), Glyph::default());
     }
 }
 
@@ -437,6 +484,7 @@ fn pieces(chars: &[TextChar], glyphs: &[Glyph]) -> (Vec<Piece>, Vec<TextChar>) {
                 _ => {
                     if let Some(piece) = pieces.last_mut() {
                         piece.chars.push(*char);
+                        piece.glyphs.push(*glyph);
                     }
                 }
             }
@@ -457,6 +505,7 @@ fn pieces(chars: &[TextChar], glyphs: &[Glyph]) -> (Vec<Piece>, Vec<TextChar>) {
                 let gap = rect.left - piece.right;
                 if space || (broke && gap > 0.15 * piece.size) {
                     piece.chars.push(SPACE);
+                    piece.glyphs.push(Glyph::default());
                 }
                 piece.push(*char, rect, *glyph);
             }
@@ -1517,6 +1566,210 @@ impl Layout {
     pub fn text(&self, ranges: &[Range<usize>]) -> String {
         text(&[(self, ranges)], &|word| self.count(word))
     }
+
+    /// How many of the characters at `indexes` are letters of words of
+    /// text: two or more upright letters in a row that are not the name of
+    /// an operator, as "sin" and "max" are, or three or more in the text's
+    /// italic, where two may be a product of variables.
+    fn word_letters(&self, indexes: &[usize]) -> usize {
+        let letter = |at: usize| {
+            let text = matches!(
+                self.glyphs[at].font,
+                Font::Roman | Font::Bold | Font::Italic | Font::Sans | Font::Typewriter
+            );
+            text && self.chars[at].ch.is_alphabetic()
+        };
+        let is_word = |word: &[usize]| {
+            let text: String = word.iter().map(|&at| self.chars[at].ch).collect();
+            let least = match self.glyphs[word[0]].font {
+                Font::Italic => 3,
+                _ => 2,
+            };
+            word.len() >= least && !formula::is_operator(&text)
+        };
+        indexes
+            .chunk_by(|&a, &b| {
+                a + 1 == b && letter(a) && letter(b) && self.glyphs[a].font == self.glyphs[b].font
+            })
+            .filter(|word| letter(word[0]) && is_word(word))
+            .map(|word| word.len())
+            .sum()
+    }
+
+    /// The LaTeX of the formula that `ranges` select, between "$$" when the
+    /// formula stands on lines of its own and between "$" when it is part
+    /// of a line. `None` when the characters cannot be read as a formula
+    /// with confidence; see [`crate::formula`].
+    ///
+    /// The numerator of a fraction and the limits of a sum are lines of
+    /// their own, before or after the line they belong to. A drag along
+    /// that line may not reach them, and it may reach the lines that the
+    /// reading order has between them and the line. So the formula is what
+    /// the selection holds on the rows the drag starts and ends on, and
+    /// what the formula's structure ties to that from around it.
+    pub fn latex(&self, ranges: &[Range<usize>]) -> Option<String> {
+        let printed = |at: usize| self.chars[at].rect.is_some();
+        let parts: Vec<(usize, Range<usize>)> = self
+            .parts(ranges)
+            .into_iter()
+            .filter(|(_, part)| part.end <= self.upright && part.clone().any(printed))
+            .collect();
+        let (first, last) = (parts.first()?, parts.last()?);
+        let first_size = self.lines[first.0].size.max(self.lines[last.0].size);
+        // The rows the selection paints where it starts and where it ends:
+        // a row holds the pieces of a formula that the drag reached.
+        let rows = self.rects(ranges);
+        let row_of = |(line, part): &(usize, Range<usize>)| {
+            let rect = self.lines[*line].rect;
+            let char = part.clone().find_map(|at| self.chars[at].rect)?;
+            let (x, y) = ((char.left + char.right) / 2., (rect.bottom + rect.top) / 2.);
+            let row = rows
+                .iter()
+                .find(|row| x >= row.left && x <= row.right && y >= row.bottom && y <= row.top);
+            Some(row.map_or(rect, |row| union(*row, rect)))
+        };
+        let (top, bottom) = (row_of(first)?, row_of(last)?);
+        let (mut low, mut high) = (top.bottom.min(bottom.bottom), top.top.max(bottom.top));
+        // A raised exponent is a line of its own that reaches out of the
+        // row it lies on. A line of text has room between it and the row.
+        let mut grew = true;
+        while std::mem::take(&mut grew) {
+            for (line, _) in &parts {
+                let line = &self.lines[*line];
+                let rect = line.rect;
+                let touches = rect.bottom < high + 0.15 * line.size
+                    && rect.top > low - 0.15 * line.size
+                    && line.size < 0.85 * first_size;
+                if touches && (rect.bottom < low || rect.top > high) {
+                    (low, high) = (low.min(rect.bottom), high.max(rect.top));
+                    grew = true;
+                }
+            }
+        }
+        let on_rows = |line: &Line, low: f32, high: f32| {
+            let shared = line.rect.top.min(high) - line.rect.bottom.max(low);
+            shared >= 0.5 * (line.rect.top - line.rect.bottom)
+        };
+        let mut picked = vec![false; self.upright];
+        for (line, part) in &parts {
+            if on_rows(&self.lines[*line], low, high) {
+                picked[part.clone()].fill(true);
+            }
+        }
+        // On lines of its own: nothing else is printed on them but the
+        // number of the equation, or a little more of the formula when the
+        // drag ends short of its end. A line of text has words on it, and
+        // a drag over less than most of a line means that part of it.
+        let displayed = parts
+            .iter()
+            .filter(|(line, _)| on_rows(&self.lines[*line], low, high))
+            .all(|(line, part)| {
+                let rest: Vec<usize> = self.lines[*line]
+                    .range
+                    .clone()
+                    .filter(|&at| !part.contains(&at) && printed(at))
+                    .collect();
+                let text: String = rest.iter().map(|&at| self.chars[at].ch).collect();
+                let held = part.clone().filter(|&at| printed(at)).count();
+                formula::is_number(&text)
+                    || (self.word_letters(&rest) == 0 && 2 * held >= 3 * rest.len())
+            });
+        let extent = |picked: &[bool]| {
+            (0..self.upright)
+                .filter(|&at| picked[at])
+                .filter_map(|at| self.chars[at].rect)
+                .reduce(union)
+        };
+        if displayed {
+            // A displayed formula is all that is printed on its rows,
+            // wherever the reading order has its pieces: a drag that ends
+            // between two of them selects only the first. A piece is on
+            // the rows and at most a wide space from the others. The
+            // lines of a paragraph in the next column are not pieces.
+            let em = self.lines[first.0].size.max(self.lines[last.0].size);
+            let seeds: Vec<usize> = parts.iter().map(|(line, _)| *line).collect();
+            let mut whole = vec![false; self.lines.len()];
+            let mut grew = true;
+            while std::mem::take(&mut grew) {
+                let ends = extent(&picked)?;
+                // An integral sign is taller than its line, and its
+                // limits are beside its ends.
+                (low, high) = (low.min(ends.bottom), high.max(ends.top));
+                for (at, line) in self.lines[..self.upright_lines()].iter().enumerate() {
+                    let rect = line.rect;
+                    let shared = rect.top.min(high) - rect.bottom.max(low);
+                    let gap = (rect.left - ends.right).max(ends.left - rect.right);
+                    let seed = seeds.contains(&at) && on_rows(line, low, high);
+                    let block = &self.blocks[line.block];
+                    // A line of a paragraph starts where the paragraph
+                    // does. A piece that the layout took into the
+                    // paragraph before it starts further in.
+                    let paragraph = block.lines.len() > 2
+                        && block.rect.right - block.rect.left > 8. * em
+                        && rect.left - block.rect.left < 2. * em;
+                    let piece = !paragraph
+                        && gap < 1.1 * em
+                        && (shared >= 0.5 * (rect.top - rect.bottom) || shared > 0.1 * line.size);
+                    if !whole[at] && (seed || piece) {
+                        whole[at] = true;
+                        picked[line.range.clone()].fill(true);
+                        (low, high) = (low.min(rect.bottom), high.max(rect.top));
+                        grew = true;
+                    }
+                }
+            }
+        }
+        // Nearly all words: a sentence, not a formula. A formula may name
+        // its functions in words, as "softmax" is.
+        let held: Vec<usize> = (0..self.upright)
+            .filter(|&at| picked[at] && printed(at))
+            .collect();
+        if 5 * self.word_letters(&held) > 4 * held.len() {
+            return None;
+        }
+        let pair = |at: usize| (self.chars[at], self.glyphs[at]);
+        let chars: Vec<(TextChar, Glyph)> = (0..self.upright)
+            .filter(|&at| picked[at])
+            .map(pair)
+            .collect();
+        let bounds = extent(&picked)?;
+        // The room around the selection that the rest of its formula is
+        // in: a nested fraction is a few lines high.
+        let em = chars.iter().map(|(_, glyph)| glyph.size).fold(0., f32::max);
+        let room = Rect {
+            left: bounds.left - em,
+            bottom: bounds.bottom - 4. * em,
+            right: bounds.right + em,
+            top: bounds.top + 4. * em,
+        };
+        let inside = |rect: Rect| {
+            let (x, y) = ((rect.left + rect.right) / 2., (rect.bottom + rect.top) / 2.);
+            x >= room.left && x <= room.right && y >= room.bottom && y <= room.top
+        };
+        let around: Vec<(TextChar, Glyph)> = (0..self.upright)
+            .filter(|&at| !picked[at])
+            // An accent may have no width, and so no box.
+            .filter(|&at| {
+                self.chars[at]
+                    .rect
+                    .or(self.glyphs[at].ink)
+                    .is_some_and(inside)
+            })
+            .map(pair)
+            .collect();
+        let rules: Vec<Rect> = self
+            .rules
+            .iter()
+            .copied()
+            .filter(|rule| inside(*rule))
+            .collect();
+        let tex = formula::latex(&chars, &around, &rules, displayed)?;
+        Some(if displayed {
+            format!("$${tex}$$")
+        } else {
+            format!("${tex}$")
+        })
+    }
 }
 
 /// The text of the selected `ranges` of some pages, in their order, as a
@@ -1754,11 +2007,7 @@ mod tests {
         fn made_up(&mut self, text: &str) {
             for ch in text.chars() {
                 self.chars.push(TextChar { ch, rect: None });
-                self.glyphs.push(Glyph {
-                    size: 0.,
-                    baseline: 0.,
-                    sideways: false,
-                });
+                self.glyphs.push(Glyph::default());
             }
         }
 
@@ -1768,7 +2017,7 @@ mod tests {
             let glyph = Glyph {
                 size,
                 baseline,
-                sideways: false,
+                ..Glyph::default()
             };
             let mut at = left;
             let mut space = false;
@@ -2095,7 +2344,7 @@ mod tests {
         let small = |baseline: f32| Glyph {
             size: 7.,
             baseline,
-            sideways: false,
+            ..Glyph::default()
         };
         page.glyph('2', end, 3.5, small(703.6));
         page.end();
@@ -2209,6 +2458,7 @@ mod tests {
                 size: 0.,
                 baseline: 680.,
                 sideways: true,
+                ..Glyph::default()
             });
         }
         let layout = page.layout();

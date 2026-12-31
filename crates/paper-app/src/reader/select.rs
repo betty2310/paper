@@ -6,6 +6,8 @@ use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use paper_pdf::{Layout, layout};
 
@@ -193,6 +195,40 @@ impl Reader {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
         });
+    }
+
+    /// Copy as LaTeX (⌥⌘C): the selected formula as LaTeX source between
+    /// dollar signs, which a notification shows. A selection that the page
+    /// cannot give as a formula with confidence, or one over several
+    /// pages, is copied as text, as Copy does, and the notification says
+    /// so.
+    pub fn copy_latex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const TITLE: &str = "Copy as LaTeX";
+        // The longest formula a notification shows in full.
+        const SHOWN: usize = 160;
+        let latex = match self.selected().as_slice() {
+            [one] if self.selection.is_some_and(|all| all.pages().count() == 1) => {
+                one.layout.latex(&one.ranges)
+            }
+            _ => None,
+        };
+        let Some(latex) = latex else {
+            self.copy(cx);
+            window.push_notification(
+                Notification::warning(
+                    "Paper could not read the selection as a formula, so it copied the text.",
+                )
+                .title(TITLE),
+                cx,
+            );
+            return;
+        };
+        let shown = match latex.char_indices().nth(SHOWN) {
+            Some((end, _)) => format!("{}\u{2026}", &latex[..end]),
+            None => latex.clone(),
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(latex));
+        window.push_notification(Notification::success(shown).title(TITLE), cx);
     }
 
     /// Select All (⌘A): the text of every page.

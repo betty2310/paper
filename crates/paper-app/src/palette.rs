@@ -25,12 +25,12 @@ use crate::sidebar_menu::SidebarCommand;
 use crate::theme::{TypeScale as _, metrics};
 use crate::workspace::OpenIn;
 use crate::{
-    AddByDoi, AddDoiToPaper, AttachPdf, CheckForUpdates, ChooseBeside, CloseTab, CopyBibtex,
-    CopyDoi, DeletePaper, EditPaper, ExportPdf, FindPdf, FitWidth, ImportPdfs, KeepAsDocument,
-    MergeDuplicates, NewCollection, NewPaper, NextTab, OpenBeside, OpenPdf, OpenSelected,
-    OpenSettings, PreviousTab, Quit, RenamePaper, RetryLookup, RevealPdf, SeparatePanes,
-    SplitRight, SwapPanes, SwitchPane, TagWithTopics, ToggleFavorite, ToggleFullScreen, ToggleRead,
-    ZoomIn, ZoomOut,
+    AddByDoi, AddDoiToPaper, AttachPdf, CheckForUpdates, ChooseBeside, CloseTab, CopyAsLatex,
+    CopyBibtex, CopyDoi, DeletePaper, EditPaper, ExportPdf, FindPdf, FitWidth, ImportPdfs,
+    KeepAsDocument, MergeDuplicates, NewCollection, NewPaper, NextTab, OpenBeside, OpenPdf,
+    OpenSelected, OpenSettings, PreviousTab, Quit, RenamePaper, RetryLookup, RevealPdf,
+    SeparatePanes, SplitRight, SwapPanes, SwitchPane, TagWithTopics, ToggleFavorite,
+    ToggleFullScreen, ToggleRead, ZoomIn, ZoomOut,
 };
 
 const KEY_CONTEXT: &str = "Palette";
@@ -558,6 +558,7 @@ fn commands(engine: &Engine, context: &PaletteContext, cx: &App) -> Vec<PaletteC
             action("Fit Width", IconName::Maximize, FitWidth),
             action("Pin a Box", Lucide::Pin, crate::reader::PinBox),
             action("Add Text Box", Lucide::Type, crate::reader::AddTextBox),
+            action("Copy Selection as LaTeX", Lucide::Sigma, CopyAsLatex),
             action("Present", Lucide::Presentation, crate::Present),
         ]);
         match context.split {

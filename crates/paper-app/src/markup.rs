@@ -14,6 +14,7 @@ use gpui_kit::*;
 use paper_engine::{Annotation, AnnotationKind, PagePoint, Quad};
 use paper_pdf::{Rect, TextChar};
 
+use crate::CopyAsLatex;
 use crate::reader::{Reader, RemoveHighlight, contains};
 
 pub struct Swatch {
@@ -433,7 +434,8 @@ fn paint_stroke(
 #[derive(Clone, PartialEq)]
 pub enum BarTarget {
     /// The dots highlight the selection, in place of the highlights it
-    /// touches; Copy copies it. The trash removes those highlights, if any.
+    /// touches; Copy copies it, and LaTeX copies its formula as LaTeX. The
+    /// trash removes those highlights, if any.
     Selection { highlights: usize },
     /// The dots recolor the highlight; the trash removes it.
     Highlight { color: String },
@@ -441,7 +443,8 @@ pub enum BarTarget {
     TextBox { color: String },
 }
 
-/// Five color dots, a divider, and Copy, Remove, or both, in a small card.
+/// Five color dots, a divider, and Copy with LaTeX, Remove, or both, in a
+/// small card.
 pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
     let theme = cx.theme();
     let (accent, separator, hover_ring) =
@@ -519,6 +522,18 @@ pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
             .small()
             .on_click(cx.listener(|reader, _, _, cx| reader.copy(cx)))
     });
+    let latex = highlighting.then(|| {
+        Button::new("markup-latex")
+            .label("LaTeX")
+            .tooltip_with_action(
+                "Copy the selected formula as LaTeX",
+                &CopyAsLatex,
+                Some(crate::reader::KEY_CONTEXT),
+            )
+            .ghost()
+            .small()
+            .on_click(cx.listener(|reader, _, window, cx| reader.copy_latex(window, cx)))
+    });
     let remove = (highlights > 0).then(|| {
         let label = match (target, highlights) {
             (BarTarget::TextBox { .. }, _) => "Delete the text box".to_string(),
@@ -555,6 +570,7 @@ pub fn bar(target: &BarTarget, cx: &mut Context<Reader>) -> impl IntoElement {
                 .bg(separator),
         )
         .children(copy)
+        .children(latex)
         .children(remove)
 }
 

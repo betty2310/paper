@@ -76,7 +76,7 @@ use self::toolbar::Fields;
 use crate::markup::{self, BarTarget, LastColor};
 use crate::theme::metrics;
 use crate::works::{self, Card, CardAction, CardHandler};
-use crate::{CopySelection, Find, HighlightSelection};
+use crate::{CopyAsLatex, CopySelection, Find, HighlightSelection};
 
 actions!(
     reader,
@@ -2539,6 +2539,11 @@ impl Render for Reader {
                     } else {
                         // The text field in focus copies its own selection.
                         window.dispatch_action(Box::new(input::Copy), cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &CopyAsLatex, window, cx| {
+                    if this.has_selection() {
+                        this.copy_latex(window, cx);
                     }
                 }))
                 .on_action(

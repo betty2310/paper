@@ -5,6 +5,129 @@
 //! minus as U+0000. The fonts' code tables are fixed (Knuth, The TeXbook,
 //! appendix F), so the code tells the symbol.
 
+use unicode_normalization::UnicodeNormalization;
+
+use crate::layout::Font;
+
+/// The kind of the font called `name`, as PDFium names it. TeX's fonts say
+/// it in their names. For any other font, `fixed`, `bold`, and `italic`
+/// are what the PDF says of it.
+pub(crate) fn font(name: &str, fixed: bool, bold: bool, italic: bool) -> Font {
+    let name = name
+        .split_once('+')
+        .map_or(name, |(_, name)| name)
+        .to_ascii_lowercase();
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
+    if starts(&[
+        "cmex",
+        "lmmathextension",
+        "txex",
+        "ntxex",
+        "pxex",
+        "tex-mathx",
+        "esint",
+        "mtex",
+    ]) {
+        Font::Extension
+    } else if starts(&[
+        "cmsy",
+        "cmbsy",
+        "lmmathsymbols",
+        "txsy",
+        "ntxsy",
+        "pxsy",
+        "mtsy",
+        "tex-matha",
+        "tex-mathb",
+        "msam",
+    ]) {
+        Font::Symbols
+    } else if starts(&["cmmib"]) {
+        Font::BoldMathItalic
+    } else if starts(&[
+        "cmmi",
+        "lmmathitalic",
+        "txmi",
+        "ntxmi",
+        "pxmi",
+        "mtmi",
+        "rtxmi",
+    ]) && !starts(&["txmia", "ntxmia"])
+        || name.contains("mathmi")
+    {
+        Font::MathItalic
+    } else if starts(&["msbm", "bbm", "bbold", "dsrom", "txmia", "ntxmia"]) {
+        Font::Blackboard
+    } else if starts(&["rsfs", "eusm", "mtms", "boondox"]) {
+        Font::Script
+    } else if starts(&["eufm", "eufb"]) {
+        Font::Fraktur
+    } else if starts(&["cmb"]) {
+        Font::Bold
+    } else if starts(&["cmti", "cmsl"]) {
+        Font::Italic
+    } else if starts(&["cmss"]) {
+        Font::Sans
+    } else if starts(&["cmtt"]) {
+        Font::Typewriter
+    } else if starts(&["cmr", "cmcsc"]) || name.contains("mathrm") {
+        Font::Roman
+    } else if fixed {
+        Font::Typewriter
+    } else if bold {
+        Font::Bold
+    } else if italic {
+        Font::Italic
+    } else {
+        Font::Roman
+    }
+}
+
+/// The plain letter or digit that `ch` is a styled form of, and its style:
+/// Unicode has the alphabets of mathematics as characters of their own,
+/// most of them from U+1D400 on, and newer fonts use these.
+pub(crate) fn styled(ch: char) -> Option<(char, Font)> {
+    use Font::*;
+    // The alphabets in Unicode's order. Its script is what TeX calls
+    // calligraphic, which is how the symbol font's capitals are written.
+    const LETTERS: [Font; 13] = [
+        Bold,
+        MathItalic,
+        BoldMathItalic,
+        Symbols,
+        Symbols,
+        Fraktur,
+        Blackboard,
+        Fraktur,
+        Sans,
+        Sans,
+        Sans,
+        Sans,
+        Typewriter,
+    ];
+    const GREEK: [Font; 5] = [Bold, MathItalic, BoldMathItalic, Sans, Sans];
+    const DIGITS: [Font; 5] = [Bold, Blackboard, Sans, Sans, Typewriter];
+    let font = match ch {
+        // The letters that Unicode had before it had the alphabets.
+        'ℂ' | 'ℍ' | 'ℕ' | 'ℙ' | 'ℚ' | 'ℝ' | 'ℤ' => Blackboard,
+        'ℬ' | 'ℰ' | 'ℱ' | 'ℋ' | 'ℐ' | 'ℒ' | 'ℳ' | 'ℛ' | 'ℊ' | 'ℯ' | 'ℴ' => {
+            Symbols
+        }
+        'ℭ' | 'ℌ' | 'ℑ' | 'ℜ' | 'ℨ' => Fraktur,
+        'ℎ' => MathItalic,
+        '\u{1d400}'..='\u{1d6a3}' => LETTERS[(ch as usize - 0x1d400) / 52],
+        '\u{1d6a4}' | '\u{1d6a5}' => MathItalic,
+        '\u{1d6a8}'..='\u{1d7c9}' => GREEK[(ch as usize - 0x1d6a8) / 58],
+        '\u{1d7ce}'..='\u{1d7ff}' => DIGITS[(ch as usize - 0x1d7ce) / 10],
+        _ => return None,
+    };
+    let mut plain = std::iter::once(ch).nfkc();
+    match (plain.next(), plain.next()) {
+        (Some(plain), None) => Some((plain, font)),
+        _ => None,
+    }
+}
+
 /// The code table of a TeX math font.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Codes {
@@ -141,6 +264,34 @@ mod tests {
         for table in [ITALIC, SYMBOLS, EXTENSION] {
             assert_eq!(table.chars().count(), 128);
         }
+    }
+
+    #[test]
+    fn knows_the_kind_of_a_font() {
+        assert_eq!(font("ABCDEF+CMMI10", false, false, true), Font::MathItalic);
+        assert_eq!(font("CMMIB10", false, true, true), Font::BoldMathItalic);
+        assert_eq!(font("CMSY7", false, false, false), Font::Symbols);
+        assert_eq!(font("CMEX10", false, false, false), Font::Extension);
+        assert_eq!(font("MSBM10", false, false, false), Font::Blackboard);
+        assert_eq!(font("CMBX12", false, false, false), Font::Bold);
+        assert_eq!(font("CMR10", false, false, false), Font::Roman);
+        // Not TeX's: the PDF says what it is.
+        assert_eq!(font("Courier", true, true, false), Font::Typewriter);
+        assert_eq!(font("Times-Bold", false, true, false), Font::Bold);
+        assert_eq!(font("Times-Italic", false, false, true), Font::Italic);
+    }
+
+    #[test]
+    fn reads_the_letters_of_unicodes_math_alphabets() {
+        assert_eq!(styled('𝛼'), Some(('α', Font::MathItalic)));
+        assert_eq!(styled('𝑥'), Some(('x', Font::MathItalic)));
+        assert_eq!(styled('𝐱'), Some(('x', Font::Bold)));
+        assert_eq!(styled('𝒩'), Some(('N', Font::Symbols)));
+        assert_eq!(styled('ℝ'), Some(('R', Font::Blackboard)));
+        assert_eq!(styled('𝟙'), Some(('1', Font::Blackboard)));
+        assert_eq!(styled('𝚤'), Some(('ı', Font::MathItalic)));
+        assert_eq!(styled('x'), None);
+        assert_eq!(styled('∑'), None);
     }
 
     #[test]
