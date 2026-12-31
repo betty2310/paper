@@ -1659,21 +1659,53 @@ impl Layout {
         // On lines of its own: nothing else is printed on them but the
         // number of the equation, or a little more of the formula when the
         // drag ends short of its end. A line of text has words on it, and
-        // a drag over less than most of a line means that part of it.
-        let displayed = parts
-            .iter()
-            .filter(|(line, _)| on_rows(&self.lines[*line], low, high))
-            .all(|(line, part)| {
-                let rest: Vec<usize> = self.lines[*line]
-                    .range
-                    .clone()
-                    .filter(|&at| !part.contains(&at) && printed(at))
-                    .collect();
-                let text: String = rest.iter().map(|&at| self.chars[at].ch).collect();
-                let held = part.clone().filter(|&at| printed(at)).count();
-                formula::is_number(&text)
-                    || (self.word_letters(&rest) == 0 && 2 * held >= 3 * rest.len())
-            });
+        // a drag over less than most of the lines means that part of them.
+        // The pieces count together: the bracket and the letter after a
+        // fraction are a line of two characters, and a drag that ends
+        // between them holds half of it. A word that the drag starts or
+        // ends in, as "softmax" is, is not a word of a sentence.
+        let (mut held, mut rest) = (0, Vec::new());
+        for (line, part) in &parts {
+            if !on_rows(&self.lines[*line], low, high) {
+                continue;
+            }
+            let joins = |a: usize, b: usize| {
+                self.chars[a].ch.is_alphabetic()
+                    && self.chars[b].ch.is_alphabetic()
+                    && self.glyphs[a].font == self.glyphs[b].font
+            };
+            let cut = |at: usize| {
+                if at < part.start {
+                    (at..part.start).all(|at| joins(at, at + 1))
+                } else {
+                    (part.end..=at).all(|at| joins(at - 1, at))
+                }
+            };
+            let outside: Vec<usize> = self.lines[*line]
+                .range
+                .clone()
+                .filter(|&at| !part.contains(&at) && printed(at))
+                .collect();
+            let text: String = outside.iter().map(|&at| self.chars[at].ch).collect();
+            held += part.clone().filter(|&at| printed(at)).count();
+            if !formula::is_number(&text) {
+                held += outside.iter().filter(|&&at| cut(at)).count();
+                rest.extend(outside.into_iter().filter(|&at| !cut(at)));
+            }
+        }
+        let displayed = self.word_letters(&rest) == 0 && 2 * held >= 3 * rest.len();
+        // Nearly all words: a sentence, not a formula. A formula may name
+        // its functions in words, as "softmax" is. A sentence stays one
+        // when the formula at its end comes to it from its row.
+        let words = |picked: &[bool]| {
+            let held: Vec<usize> = (0..self.upright)
+                .filter(|&at| picked[at] && printed(at))
+                .collect();
+            5 * self.word_letters(&held) > 4 * held.len()
+        };
+        if words(&picked) {
+            return None;
+        }
         let extent = |picked: &[bool]| {
             (0..self.upright)
                 .filter(|&at| picked[at])
@@ -1719,12 +1751,7 @@ impl Layout {
                 }
             }
         }
-        // Nearly all words: a sentence, not a formula. A formula may name
-        // its functions in words, as "softmax" is.
-        let held: Vec<usize> = (0..self.upright)
-            .filter(|&at| picked[at] && printed(at))
-            .collect();
-        if 5 * self.word_letters(&held) > 4 * held.len() {
+        if displayed && words(&picked) {
             return None;
         }
         let pair = |at: usize| (self.chars[at], self.glyphs[at]);

@@ -1988,6 +1988,39 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_that_starts_late_and_ends_early_takes_all_of_it() {
+        // "softmax(a / c)V" on lines of its own. The bracket and the "V"
+        // after the fraction are a line of two characters. The drag
+        // starts in "softmax" and ends between the bracket and the "V".
+        let mut page = Page::default();
+        page.set(
+            100.,
+            530.,
+            10.,
+            Font::Roman,
+            "The weights of the values are",
+        );
+        page.end();
+        page.set(200., 500., 10., Font::Roman, "softmax(");
+        page.end();
+        page.set(244., 507., 10., Font::MathItalic, "a");
+        page.end();
+        page.rule(242., 252., 502.5);
+        page.set(244., 493., 10., Font::MathItalic, "c");
+        page.end();
+        page.set(254., 500., 10., Font::Roman, ")");
+        page.set(259., 500., 10., Font::MathItalic, "V");
+        page.end();
+        page.set(100., 470., 10., Font::Roman, "which the next section uses.");
+        page.end();
+        let tex = page.drag((211., 503.), (258., 503.));
+        assert_eq!(
+            tex.as_deref(),
+            Some("$$\\text{softmax} ( \\frac{a}{c} ) V$$")
+        );
+    }
+
+    #[test]
     fn the_number_of_the_equation_is_left_out() {
         let mut page = Page::default();
         page.set(200., 500., 10., Font::MathItalic, "E");
