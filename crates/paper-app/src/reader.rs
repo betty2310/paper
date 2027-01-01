@@ -783,6 +783,12 @@ impl Reader {
         }
     }
 
+    /// Whether the PDF has no table of contents. One that is still opening
+    /// may have one.
+    pub fn lacks_outline(&self) -> bool {
+        matches!(&self.state, State::Open { outline, .. } if outline.is_empty())
+    }
+
     /// This PDF's highlights, notes, and text boxes, oldest first.
     pub fn annotations(&self) -> &[Annotation] {
         &self.annotations

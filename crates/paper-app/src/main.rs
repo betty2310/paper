@@ -438,6 +438,9 @@ fn view_menu() -> Vec<MenuItem> {
         MenuItem::action("Switch Pane", SwitchPane),
         MenuItem::separator(),
         MenuItem::action("Toggle Sidebar", ToggleLeftPanel),
+        MenuItem::submenu(Menu::new("Reader Sidebar").items(
+            workspace::ReaderPanel::ALL.map(|panel| MenuItem::action(panel.label(), panel)),
+        )),
         MenuItem::action("Toggle Inspector", ToggleRightPanel),
         MenuItem::action("Toggle Note Preview", ToggleNotePreview),
     ];
@@ -497,6 +500,12 @@ fn key_bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new(primary!("b"), ToggleLeftPanel, None),
         KeyBinding::new(primary!("alt-b"), ToggleRightPanel, None),
+        KeyBinding::new(primary!("alt-2"), workspace::ReaderPanel::Pages, None),
+        KeyBinding::new(primary!("alt-3"), workspace::ReaderPanel::Contents, None),
+        KeyBinding::new(primary!("alt-4"), workspace::ReaderPanel::Highlights, None),
+        KeyBinding::new(primary!("alt-5"), workspace::ReaderPanel::Notes, None),
+        KeyBinding::new(primary!("alt-6"), workspace::ReaderPanel::References, None),
+        KeyBinding::new(primary!("alt-7"), workspace::ReaderPanel::Details, None),
         KeyBinding::new(primary!("c"), CopySelection, None),
         KeyBinding::new(primary!("alt-c"), CopyAsLatex, None),
         KeyBinding::new(primary!("shift-h"), HighlightSelection, None),

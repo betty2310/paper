@@ -1,4 +1,4 @@
-//! The right pane: everything about one paper. The kind, title, authors,
+//! The library inspector and reader Details view. The kind, title, authors,
 //! venue, and links come first, then the actions: one main button that
 //! opens the PDF where reading stopped, the Cite menu, and the star. Under
 //! them are what the paper needs (how its lookup stands, a notice when its
@@ -46,7 +46,7 @@ pub struct PdfFiles {
 #[allow(clippy::too_many_arguments)]
 pub fn inspector(
     detail: &ItemDetail,
-    marks: &[Annotation],
+    library_marks: Option<&[Annotation]>,
     favorite: bool,
     abstract_expanded: bool,
     collections: &[CollectionNode],
@@ -201,7 +201,7 @@ pub fn inspector(
                     .flex_wrap()
                     .items_center()
                     .gap(metrics::GAP)
-                    .when_some(pdf, |row, pdf| {
+                    .when_some(pdf.filter(|_| library_marks.is_some()), |row, pdf| {
                         // The main button: back to where reading stopped.
                         let label = match (pdf.last_page, pages) {
                             (Some(page), Some(pages)) => {
@@ -417,7 +417,8 @@ pub fn inspector(
 
     // What the user wrote on the PDF, in reading order. A row opens the PDF
     // at its page.
-    let marks: Vec<(&Annotation, String, Option<String>)> = marks
+    let marks: Vec<(&Annotation, String, Option<String>)> = library_marks
+        .unwrap_or_default()
         .iter()
         .filter_map(|mark| {
             let (text, comment) = mark_text(mark)?;

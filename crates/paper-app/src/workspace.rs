@@ -5,9 +5,8 @@
 //! The Library tab is always open and shows the paper cards; the sidebar
 //! lists the library's scopes and the inspector the selected paper. A reader
 //! tab shows a PDF; its sidebar switches between the PDF's pages, its
-//! contents, its highlights, the paper's notes, and its references, and it
-//! has no inspector. Both side panels can be hidden. A reader tab can show
-//! two PDFs side by side (see `panes.rs`).
+//! contents, highlights, notes, references, and details. Both side panels
+//! can be hidden. A reader tab can show two PDFs side by side (see `panes.rs`).
 
 mod panes;
 mod presentation;
@@ -74,31 +73,35 @@ use crate::{
 pub const LIBRARY_CONTEXT: &str = "Library";
 
 /// What a reader tab's sidebar shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ReaderPanel {
+#[derive(Action, Clone, Copy, Debug, PartialEq, Eq)]
+#[action(namespace = paper, no_json)]
+pub(crate) enum ReaderPanel {
     Pages,
     Contents,
     Highlights,
     Notes,
     References,
+    Details,
 }
 
 impl ReaderPanel {
-    const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Pages,
         Self::Contents,
         Self::Highlights,
         Self::Notes,
         Self::References,
+        Self::Details,
     ];
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Pages => "Pages",
             Self::Contents => "Contents",
             Self::Highlights => "Annotations",
             Self::Notes => "Notes",
             Self::References => "References",
+            Self::Details => "Details",
         }
     }
 
@@ -109,6 +112,7 @@ impl ReaderPanel {
             Self::Highlights => Lucide::Highlighter,
             Self::Notes => Lucide::StickyNote,
             Self::References => Lucide::Quote,
+            Self::Details => Lucide::Info,
         }
     }
 
@@ -117,7 +121,17 @@ impl ReaderPanel {
     fn scrolls(self) -> bool {
         match self {
             Self::Contents | Self::Highlights | Self::References => true,
-            Self::Pages | Self::Notes => false,
+            Self::Pages | Self::Notes | Self::Details => false,
+        }
+    }
+
+    /// The view a PDF shows for this choice: Pages in place of Contents when
+    /// it has no table of contents. The choice itself stays for other PDFs.
+    fn shown(self, lacks_outline: bool) -> Self {
+        if self == Self::Contents && lacks_outline {
+            Self::Pages
+        } else {
+            self
         }
     }
 }
@@ -331,9 +345,9 @@ pub struct Workspace {
     /// strip that leaves the screen gives back its bitmaps.
     strip: Option<WeakEntity<Reader>>,
     focus: FocusHandle,
-    /// The inspector's paper and the highlights and text boxes of its PDF,
+    /// The inspector's paper, favorite state, and library annotation summary,
     /// read once per paper and engine change instead of on each frame.
-    detail: Option<(ItemDetail, Vec<Annotation>)>,
+    detail: Option<(ItemDetail, bool, Vec<Annotation>)>,
     /// The engine counts the pages of new PDFs now, and whether the library
     /// changed since it began, so it looks once more when it ends.
     /// The paper to open next and the page (0 based) its reader starts at,
@@ -1927,7 +1941,7 @@ impl Workspace {
 
     /// The left panel. On the Library tab it lists the library's scopes,
     /// collections, and tags; on a reader tab it shows that PDF's pages,
-    /// contents, highlights, notes, or references.
+    /// contents, highlights, notes, references, or details.
     fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.front_reader().cloned() {
             Some(reader) => self.reader_sidebar(&reader, window, cx),
@@ -2541,6 +2555,12 @@ impl Workspace {
         .detach();
     }
 
+    fn show_reader_panel(&mut self, panel: ReaderPanel, cx: &mut Context<Self>) {
+        self.left_open = true;
+        self.reader_panel = panel;
+        cx.notify();
+    }
+
     fn reader_sidebar(
         &mut self,
         reader: &Entity<Reader>,
@@ -2554,6 +2574,8 @@ impl Workspace {
             theme.sidebar_accent,
             theme.list_hover,
         );
+        let lacks_outline = reader.read(cx).lacks_outline();
+        let active = self.reader_panel.shown(lacks_outline);
         let modes = div()
             .id("reader-panels")
             .role(Role::TabList)
@@ -2561,7 +2583,12 @@ impl Workspace {
             .flex()
             .gap(metrics::HAIR)
             .children(ReaderPanel::ALL.into_iter().map(|panel| {
-                let selected = self.reader_panel == panel;
+                let selected = active == panel;
+                let tooltip = if panel == ReaderPanel::Contents && lacks_outline {
+                    "This PDF has no table of contents. Show pages instead."
+                } else {
+                    panel.label()
+                };
                 div()
                     .id(panel.label())
                     .role(Role::Tab)
@@ -2575,11 +2602,10 @@ impl Workspace {
                     .when(selected, |mode| mode.bg(selected_bg))
                     .when(!selected, |mode| mode.hover(|mode| mode.bg(hover)))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(panel.label()).build(window, cx)
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.reader_panel = panel;
-                        cx.notify();
+                        this.show_reader_panel(panel, cx);
                     }))
                     .child(
                         Icon::new(panel.icon())
@@ -2588,26 +2614,30 @@ impl Workspace {
                     )
                     .test_support()
             }));
-        let panel = self.reader_panel;
-        let body = match panel {
+        let body = match active {
             ReaderPanel::Pages => reader.update(cx, |reader, cx| reader.thumbnail_strip(cx)),
             ReaderPanel::Contents => Self::contents(reader, cx),
             ReaderPanel::Highlights => Self::highlights(reader, cx),
             ReaderPanel::Notes => self.notes(reader, window, cx),
             ReaderPanel::References => crate::references::panel(reader, window, cx),
+            ReaderPanel::Details => div()
+                .id(("reader-details", reader.entity_id()))
+                .size_full()
+                .child(self.inspector(cx))
+                .into_any_element(),
         };
-        let label = group_label(panel.label(), cx)
+        let label = group_label(active.label(), cx)
             .flex()
             .items_center()
             .justify_between()
-            .when(panel == ReaderPanel::Notes, |label| {
+            .when(active == ReaderPanel::Notes, |label| {
                 label.child(self.note_preview_button(cx))
             })
             .when(
-                panel == ReaderPanel::Highlights && !reader.read(cx).annotations().is_empty(),
+                active == ReaderPanel::Highlights && !reader.read(cx).annotations().is_empty(),
                 |label| label.child(Self::export_pdf_button()),
             );
-        let body = if panel.scrolls() {
+        let body = if active.scrolls() {
             div()
                 .id("reader-panel")
                 .flex_1()
@@ -2640,7 +2670,11 @@ impl Workspace {
     fn release_hidden_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let strip = self
             .front_reader()
-            .filter(|_| self.left_open && self.reader_panel == ReaderPanel::Pages)
+            .filter(|reader| {
+                self.left_open
+                    && self.reader_panel.shown(reader.read(cx).lacks_outline())
+                        == ReaderPanel::Pages
+            })
             .map(Entity::downgrade);
         if strip == self.strip {
             return;
@@ -2658,9 +2692,6 @@ impl Workspace {
             let reader = reader.read(cx);
             (reader.outline().to_vec(), reader.current_page())
         };
-        if outline.is_empty() {
-            return empty_note("This PDF has no table of contents.", cx);
-        }
         let active = outline
             .iter()
             .rposition(|item| item.page.is_some_and(|page| page <= current));
@@ -3688,15 +3719,21 @@ impl Workspace {
     }
 
     fn inspector(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(item) = self.inspected(cx) else {
+        let Some(id) = self
+            .front_reader()
+            .map(|reader| reader.read(cx).item_id.clone())
+            .or_else(|| self.inspected(cx).map(|item| item.id.clone()))
+        else {
             return div().into_any_element();
         };
-        let (id, favorite) = (item.id.clone(), item.favorite);
         if self
             .detail
             .as_ref()
-            .is_none_or(|(detail, _)| detail.id != id)
+            .is_none_or(|(detail, _, _)| detail.id != id)
         {
+            let Some(item) = self.target(cx) else {
+                return div().into_any_element();
+            };
             self.abstract_expanded = false;
             self.detail = self.engine.item_detail(&id).ok().map(|detail| {
                 // The highlights and notes of its PDF, in reading order.
@@ -3706,14 +3743,12 @@ impl Workspace {
                     .find(|attachment| attachment.mime == "application/pdf")
                     .and_then(|pdf| self.engine.annotations(&pdf.id).ok())
                     .unwrap_or_default();
-                (detail, marks)
+                (detail, item.favorite, marks)
             });
         }
-        let Some((detail, marks)) = self.detail.clone() else {
+        let Some((detail, favorite, marks)) = &self.detail else {
             return div().into_any_element();
         };
-        let (collections, tags) = (self.collections.clone(), self.tags.clone());
-        let search = self.pdf_searches.get(&id).cloned();
         let files = detail
             .attachments
             .iter()
@@ -3727,13 +3762,13 @@ impl Workspace {
             });
         let copies = self.duplicate_group(&id).map_or(1, Vec::len);
         crate::inspector::inspector(
-            &detail,
-            &marks,
-            favorite,
+            detail,
+            self.front.is_none().then_some(marks.as_slice()),
+            *favorite,
             self.abstract_expanded,
-            &collections,
-            &tags,
-            search.as_ref(),
+            &self.collections,
+            &self.tags,
+            self.pdf_searches.get(&id),
             files.as_ref(),
             copies,
             cx,
@@ -4226,6 +4261,11 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_left_panel))
+            .when(!in_library, |root| {
+                root.on_action(cx.listener(|this, panel: &ReaderPanel, _, cx| {
+                    this.show_reader_panel(*panel, cx);
+                }))
+            })
             .on_action(cx.listener(Self::toggle_right_panel))
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(Self::find))
@@ -4732,4 +4772,21 @@ fn capture_after_first_frames(path: PathBuf, window: &mut Window, cx: &mut Conte
 fn capture_after_first_frames(_: PathBuf, _: &mut Window, _: &mut Context<Workspace>) {
     eprintln!("--capture needs `--features capture`");
     let _ = Duration::ZERO;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReaderPanel;
+
+    #[test]
+    fn only_contents_falls_back_to_pages_without_an_outline() {
+        let preference = ReaderPanel::Contents;
+        assert_eq!(preference.shown(true), ReaderPanel::Pages);
+        assert_eq!(preference.shown(false), ReaderPanel::Contents);
+        for panel in ReaderPanel::ALL {
+            if panel != preference {
+                assert_eq!(panel.shown(true), panel);
+            }
+        }
+    }
 }
